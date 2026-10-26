@@ -1,0 +1,85 @@
+"""ローマ字 → ひらがな。"""
+
+ROMAJI = {
+    "a": "あ", "i": "い", "u": "う", "e": "え", "o": "お",
+    "ka": "か", "ki": "き", "ku": "く", "ke": "け", "ko": "こ",
+    "sa": "さ", "si": "し", "shi": "し", "su": "す", "se": "せ", "so": "そ",
+    "ta": "た", "ti": "ち", "chi": "ち", "tu": "つ", "tsu": "つ", "te": "て", "to": "と",
+    "na": "な", "ni": "に", "nu": "ぬ", "ne": "ね", "no": "の",
+    "ha": "は", "hi": "ひ", "hu": "ふ", "fu": "ふ", "he": "へ", "ho": "ほ",
+    "ma": "ま", "mi": "み", "mu": "む", "me": "め", "mo": "も",
+    "ya": "や", "yu": "ゆ", "yo": "よ",
+    "ra": "ら", "ri": "り", "ru": "る", "re": "れ", "ro": "ろ",
+    "wa": "わ", "wo": "を", "wi": "うぃ", "we": "うぇ", "nn": "ん", "n'": "ん", "xn": "ん",
+    "ga": "が", "gi": "ぎ", "gu": "ぐ", "ge": "げ", "go": "ご",
+    "za": "ざ", "zi": "じ", "ji": "じ", "zu": "ず", "ze": "ぜ", "zo": "ぞ",
+    "da": "だ", "di": "ぢ", "du": "づ", "de": "で", "do": "ど",
+    "ba": "ば", "bi": "び", "bu": "ぶ", "be": "べ", "bo": "ぼ",
+    "pa": "ぱ", "pi": "ぴ", "pu": "ぷ", "pe": "ぺ", "po": "ぽ",
+    "va": "ゔぁ", "vi": "ゔぃ", "vu": "ゔ", "ve": "ゔぇ", "vo": "ゔぉ",
+    "fa": "ふぁ", "fi": "ふぃ", "fe": "ふぇ", "fo": "ふぉ",
+    "ja": "じゃ", "ju": "じゅ", "je": "じぇ", "jo": "じょ",
+    "sha": "しゃ", "shu": "しゅ", "she": "しぇ", "sho": "しょ",
+    "cha": "ちゃ", "chu": "ちゅ", "che": "ちぇ", "cho": "ちょ",
+    "tha": "てゃ", "thi": "てぃ", "thu": "てゅ", "the": "てぇ", "tho": "てょ",
+    "dha": "でゃ", "dhi": "でぃ", "dhu": "でゅ", "dhe": "でぇ", "dho": "でょ",
+    "twu": "とぅ", "dwu": "どぅ", "tsa": "つぁ", "tsi": "つぃ", "tse": "つぇ", "tso": "つぉ",
+    "xa": "ぁ", "xi": "ぃ", "xu": "ぅ", "xe": "ぇ", "xo": "ぉ", "xtu": "っ", "xtsu": "っ",
+    "xya": "ゃ", "xyu": "ゅ", "xyo": "ょ", "xwa": "ゎ",
+    "la": "ぁ", "li": "ぃ", "lu": "ぅ", "le": "ぇ", "lo": "ぉ", "ltu": "っ", "ltsu": "っ",
+    "lya": "ゃ", "lyu": "ゅ", "lyo": "ょ", "lwa": "ゎ",
+    "-": "ー", ",": "、", ".": "。", "/": "・", "[": "「", "]": "」", "?": "？", "!": "！",
+}
+for _c, _row in {"k": "き", "s": "し", "t": "ち", "n": "に", "h": "ひ", "m": "み", "r": "り",
+                 "g": "ぎ", "z": "じ", "d": "ぢ", "b": "び", "p": "ぴ", "c": "ち", "j": "じ"}.items():
+    for _v, _small in (("a", "ゃ"), ("u", "ゅ"), ("o", "ょ"), ("e", "ぇ"), ("i", "ぃ")):
+        ROMAJI.setdefault(f"{_c}y{_v}", _row + _small)
+PREFIXES = {k[:i] for k in ROMAJI for i in range(1, len(k))}
+
+
+class Romaji:
+    def __init__(self):
+        self.kana, self.pending = "", ""
+
+    def feed(self, ch):
+        self.pending += ch
+        while self.pending:
+            p = self.pending
+            if p in ROMAJI and p not in PREFIXES:
+                self.kana += ROMAJI[p]
+                self.pending = ""
+            elif p in PREFIXES or p in ROMAJI:  # まだ続きがありうる("n" など)
+                return
+            elif len(p) >= 2 and p[0] == p[1] and p[0] not in "aiueon":
+                self.kana += "っ"
+                self.pending = p[1:]
+            elif p[0] == "n":
+                self.kana += "ん"
+                self.pending = p[1:]
+            elif p[:-1] in ROMAJI:
+                self.kana += ROMAJI[p[:-1]]
+                self.pending = p[-1]
+            else:
+                self.kana += p[0]
+                self.pending = p[1:]
+
+    def flush(self):
+        self.kana += "ん" if self.pending == "n" else self.pending
+        self.pending = ""
+        return self.kana
+
+    def backspace(self):
+        if self.pending:
+            self.pending = self.pending[:-1]
+        else:
+            self.kana = self.kana[:-1]
+
+    def text(self):
+        return self.kana + self.pending
+
+    def empty(self):
+        return not self.kana and not self.pending
+
+
+def to_katakana(s):
+    return "".join(chr(ord(c) + 0x60) if "ぁ" <= c <= "ゖ" else c for c in s)

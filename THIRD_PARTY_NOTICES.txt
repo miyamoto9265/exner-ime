@@ -1,0 +1,48 @@
+Exner には次のソフトウェアとデータが含まれています。
+
+----------------------------------------------------------------------
+Mozc 辞書データ (Mozc 3.34.6239, mozcpy 経由)
+  https://github.com/google/mozc
+  BSD 3-Clause License — Copyright 2010-2026, Google Inc.
+  辞書データには IPAdic などに由来するデータが含まれ、それぞれのライセンスに従います。
+  詳細: https://github.com/google/mozc/tree/master/src/data/dictionary_oss
+
+mozcpy 0.3.0
+  https://github.com/ikegami-yukino/mozcpy
+  WTFPL — Copyright Yukino Ikegami
+
+MeCab 0.996 (Python バインディング mecab 0.996.15)
+  https://github.com/shogo82148/mecab
+  GPL-2.0 / LGPL-2.1 / BSD-3-Clause の選択。本ソフトウェアでは BSD 3-Clause License に従って利用します。
+  Copyright (c) 2001-2008, Taku Kudo
+  Copyright (c) 2004-2008, Nippon Telegraph and Telephone Corporation
+
+Python 3.13
+  https://www.python.org/
+  Python Software Foundation License
+
+PyInstaller (ブートローダー)
+  https://pyinstaller.org/
+  GPL-2.0 (配布物への同梱を認める例外付き)
+----------------------------------------------------------------------
+
+BSD 3-Clause License
+
+Redistribution and use in source and binary forms, with or without modification, are permitted provided
+that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this list of conditions and the
+   following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice, this list of conditions and
+   the following disclaimer in the documentation and/or other materials provided with the distribution.
+3. Neither the name of the copyright holder nor the names of its contributors may be used to endorse or
+   promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A
+PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY
+DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR
+OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH
+DAMAGE.
