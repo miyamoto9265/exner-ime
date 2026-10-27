@@ -10,18 +10,11 @@ API_HOST = "api.openai.com"
 MODEL = "gpt-6-luna"
 MIN_PROB, MIN_MARGIN = 0.8, 0.5  # 元の1位を入れ替える条件(実際に効いた修正はどれも 0.95 以上)
 CREDENTIAL = "ExnerIME/OpenAI"
-OLD_CREDENTIAL = "Sakiyomi/OpenAI"  # 0.2 までの名前
 
 
 def saved_key():
-    """資格情報マネージャーに保存したキー。旧名で保存したものは新しい名前に移す。"""
-    key = win32.cred_read(CREDENTIAL)
-    if not key:
-        key = win32.cred_read(OLD_CREDENTIAL)
-        if key:
-            win32.cred_write(CREDENTIAL, key)
-            win32.cred_delete(OLD_CREDENTIAL)
-    return key or ""
+    """資格情報マネージャーに保存したキー。"""
+    return win32.cred_read(CREDENTIAL) or ""
 
 
 def get_key():
