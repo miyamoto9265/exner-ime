@@ -1,8 +1,11 @@
+import ctypes
 import os
 import sys
 import tempfile
+import threading
 import time
 import unittest
+from ctypes import wintypes
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
@@ -53,6 +56,17 @@ class ConverterTest(unittest.TestCase):
         self.assertEqual([r for r, _ in segs], ["きょう", "ははいしゃに"])
         self.assertEqual(self.c.convert(["はいしゃに"], auto=False)[0][0], "はいしゃに")
 
+    def test_dictionary_path_with_spaces(self):
+        """Program Files のような空白入りの場所でも辞書を読めること(MeCab は空白で引数を区切る)。"""
+        import shutil
+        from exner import converter
+        src = converter._dict_dir()
+        spaced = os.path.join(tempfile.mkdtemp(), "Program Files", "dic")
+        shutil.copytree(src, spaced)
+        path = converter._without_spaces(spaced)
+        self.assertNotIn(" ", path)
+        self.assertTrue(os.path.exists(os.path.join(path, "sys.dic")))
+
     def test_kana_always_offered(self):
         cands = self.c.candidates("きのう")
         self.assertIn("きのう", cands)
@@ -64,81 +78,114 @@ class FakeSettings(Settings):
         super().__init__(os.path.join(tempfile.mkdtemp(), "settings.json"))
 
 
-class EngineTest(unittest.TestCase):
-    """キーを直接 on_key に渡し、アプリに送られた文字を記録して確かめる(画面と通信は使わない)。"""
+class FakeApp:
+    """入力方式の代わりに、パイプと同じ1行の命令を送り、返ってきた確定・入力中の文字で「文書」を作る。"""
 
+    def __init__(self, engine, client="1:1"):
+        self.e, self.client = engine, client
+        self.doc, self.comp = "", ""
+
+    def key(self, vk, mods=0):
+        if self.e.handle(self.client, f"TEST\t{vk}\t{mods}") != "1":
+            self.doc += chr(vk).lower() if 0x41 <= vk <= 0x5A else ""  # アプリにそのまま届く
+            return False
+        self.apply(self.e.handle(self.client, f"KEY\t{vk}\t{mods}\t{engine_mod.escape(self.doc)}"))
+        return True
+
+    def apply(self, resp):
+        eat, commit, comp = resp.split("\t")
+        self.doc += engine_mod.unescape(commit)
+        self.comp = engine_mod.unescape(comp)
+
+    def type(self, s):
+        for c in s:
+            self.key({" ": 0x20, ",": 0xBC, ".": 0xBE, "-": 0xBD}.get(c, ord(c.upper())))
+
+    def wait(self):
+        for _ in range(200):
+            if self.e.segments is not None and not self.e.waiting:
+                return
+            time.sleep(0.01)
+
+
+class EngineTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.converter = Converter()
 
     def setUp(self):
-        self.app_text = ""
-
-        def fake_send(text, backspaces=0):
-            self.app_text = self.app_text[:len(self.app_text) - backspaces] if backspaces else self.app_text
-            self.app_text += text
-
-        self.patches = [(win32, "send_text", fake_send), (engine_mod, "key_down", lambda vk: False),
-                        (win32, "foreground_is_own_process", lambda: False), (win32, "windows_ime", lambda *a: None),
-                        (ai, "rerank", lambda ctx, segs: None)]
-        self.saved = [(m, n, getattr(m, n)) for m, n, _ in self.patches]
-        for m, n, v in self.patches:
-            setattr(m, n, v)
+        self.saved_rerank = ai.rerank
+        ai.rerank = lambda ctx, segs: None
         engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
         settings = FakeSettings()
         settings["ai_enabled"] = False
-        self.e = engine_mod.Engine(self.converter, settings, lambda what: None)
-        self.e.set_enabled(True)
+        self.pushed = []
+        self.e = engine_mod.Engine(self.converter, settings, lambda what: None, self.pushed.append)
+        self.app = FakeApp(self.e)
 
     def tearDown(self):
-        for m, n, v in self.saved:
-            setattr(m, n, v)
+        ai.rerank = self.saved_rerank
 
-    def type(self, s):
-        for c in s:
-            vk = {" ": 0x20, ",": 0xBC, ".": 0xBE, "-": 0xBD}.get(c, ord(c.upper()))
-            self.assertTrue(self.e.on_key(vk))
-
-    def wait(self):
-        for _ in range(100):
-            if self.e.segments is not None and not self.e.waiting:
-                return
-            time.sleep(0.01)
-
-    def test_inline_kana_and_commit(self):
-        self.type("tesuto")
-        self.assertEqual(self.app_text, "てすと")
-        self.e.on_key(0x20)
-        self.wait()
-        self.assertEqual(self.app_text, "テスト")
-        self.e.on_key(0x0D)
-        self.assertEqual(self.app_text, "テスト")
-        self.assertFalse(self.e.composing())
+    def test_composition_and_commit(self):
+        self.app.type("tesuto")
+        self.assertEqual((self.app.doc, self.app.comp), ("", "てすと"))
+        self.app.key(0x20)
+        self.app.wait()
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        self.assertEqual(self.app.comp, "テスト")
+        self.app.key(0x0D)
+        self.assertEqual((self.app.doc, self.app.comp), ("テスト", ""))
         self.assertEqual(self.e.context, "テスト")
 
-    def test_escape_removes_inline_text(self):
-        self.type("abc")
-        self.e.on_key(0x1B)
-        self.assertEqual(self.app_text, "")
+    def test_escape_clears_composition(self):
+        self.app.type("abc")
+        self.app.key(0x1B)
+        self.assertEqual((self.app.doc, self.app.comp), ("", ""))
+
+    def test_hankaku_switches_to_english(self):
+        self.app.key(0xF3)  # 半角/全角
+        self.assertFalse(self.e.enabled)
+        self.assertFalse(self.app.key(ord("A")))  # 英字はアプリにそのまま届く
+        self.app.key(0xF4)
+        self.assertTrue(self.e.enabled)
+        self.assertTrue(self.app.key(ord("A")))
+
+    def test_toggle_commits_composition(self):
+        self.app.type("ka")
+        self.app.key(0xF3)
+        self.assertEqual((self.app.doc, self.app.comp), ("か", ""))
+
+    def test_ctrl_and_digits_pass_through(self):
+        self.assertFalse(self.app.key(ord("C"), engine_mod.CTRL))
+        self.assertFalse(self.app.key(0x31))
+        self.assertFalse(self.app.key(ord("A"), engine_mod.SHIFT))  # 大文字はそのまま
 
     def test_next_candidate_and_learning(self):
-        self.type("au")
-        self.e.on_key(0x20)
-        self.wait()
-        first = self.app_text
-        self.e.on_key(0x20)  # 次の候補
-        second = self.app_text
+        self.app.type("au ")
+        self.app.wait()
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        first = self.app.comp
+        self.app.key(0x20)  # 次の候補
+        second = self.app.comp
         self.assertNotEqual(first, second)
-        self.e.on_key(0x0D)
+        self.app.key(0x0D)
         self.assertEqual(self.e.learned["あう"][second], 1)
-        self.type("au")
-        self.e.on_key(0x20)
-        self.wait()
-        self.assertTrue(self.app_text.endswith(second))  # 覚えた変換が先頭に来る
+        self.app.type("au ")
+        self.app.wait()
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        self.assertEqual(self.app.comp, second)  # 覚えた変換が先頭に来る
 
-    def test_passthrough_when_off(self):
-        self.e.set_enabled(False)
-        self.assertFalse(self.e.on_key(ord("A")))
+    def test_document_context_is_used(self):
+        self.app.doc = "明日、駅前で"
+        self.app.type("a")
+        self.assertEqual(self.e.context, "明日、駅前で")
+
+    def test_other_client_resets(self):
+        self.app.type("ka")
+        other = FakeApp(self.e, "2:2")
+        other.type("sa")
+        self.assertEqual(self.e.display_text(), "さ")
+        self.assertEqual(self.e.handle("1:1", "STATE"), "0\t\t")
 
     def test_ai_needs_confidence(self):
         seg = engine_mod.Segment("あって", ["あって", "会って", "合って"])
@@ -148,6 +195,47 @@ class EngineTest(unittest.TestCase):
         engine_mod.Engine.apply_ai(seg, {"会う": 0.98, "合う": 0.01})
         self.assertEqual(seg.text, "会う")
         self.assertTrue(seg.ai_moved)
+
+    def test_late_ai_result_is_pushed(self):
+        self.e.settings["ai_enabled"] = True
+        ai.rerank = lambda ctx, segs: [{"会う": 0.98, "合う": 0.01} if r == "あう" else None for r, _ in segs]
+        self.app.type("au ")
+        for _ in range(200):
+            if self.pushed:
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.pushed[-1], "1:1")
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        self.assertEqual(self.app.comp, "会う")
+
+
+class PipeTest(unittest.TestCase):
+    """実際の名前付きパイプで、入力方式と同じやりとりができるか。"""
+
+    def test_round_trip(self):
+        server = win32.PipeServer(lambda client, line: f"{client}|{line}")
+        server.start()
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateFileW.restype = wintypes.HANDLE
+        for _ in range(100):
+            h = k32.CreateFileW(win32.pipe_name(), 0xC0000000, 0, None, 3, 0, None)
+            if h != win32.INVALID_HANDLE_VALUE:
+                break
+            time.sleep(0.02)
+        mode = wintypes.DWORD(2)
+        k32.SetNamedPipeHandleState(h, ctypes.byref(mode), None, None)
+
+        def call(text):
+            n = wintypes.DWORD()
+            data = text.encode("utf-8")
+            k32.WriteFile(h, data, len(data), ctypes.byref(n), None)
+            buf = ctypes.create_string_buffer(65536)
+            k32.ReadFile(h, buf, len(buf), ctypes.byref(n), None)
+            return buf.raw[:n.value].decode("utf-8")
+
+        self.assertEqual(call("HELLO\t12:34"), "OK")
+        self.assertEqual(call("KEY\t65\t0\t明日"), "12:34|KEY\t65\t0\t明日")
+        k32.CloseHandle(h)
 
 
 if __name__ == "__main__":

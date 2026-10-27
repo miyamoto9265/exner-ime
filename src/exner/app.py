@@ -23,7 +23,8 @@ class App:
     def __init__(self):
         self.settings = Settings()
         self.queue = queue.Queue()
-        self.engine = Engine(Converter(), self.settings, lambda what: self.queue.put((what,)))
+        self.server = win32.PipeServer(self.handle)
+        self.engine = Engine(Converter(), self.settings, lambda what: self.queue.put((what,)), self.server.push)
         self.root = tk.Tk()
         self.root.withdraw()
         self.settings_window = None
@@ -32,18 +33,23 @@ class App:
         self.flash = ModeFlash(self.root)
         self.tray = win32.TrayIcon(
             {"on": resource_path("assets", "tray_on.ico"), "off": resource_path("assets", "tray_off.ico")},
-            self.tray_menu, lambda cid: self.queue.put(("cmd", cid)), lambda: self.queue.put(("cmd", CMD_TOGGLE)))
+            self.tray_menu, lambda cid: self.queue.put(("cmd", cid)), lambda: self.queue.put(("cmd", CMD_SETTINGS)))
+
+    def handle(self, client, line):
+        return self.engine.handle(client, line)
 
     # ---- 起動
     def run(self):
         self.tray.start()
-        win32.KeyboardHook(self.engine.on_key, lambda: not self.engine.composing()).start()
-        threading.Thread(target=self.engine.guard_windows_ime, daemon=True, name="ime-guard").start()
+        self.server.start()
         threading.Thread(target=self.keep_warm, daemon=True, name="keep-warm").start()
-        self.engine.set_enabled(bool(self.settings["start_on"]))
         self.update_tray()
         if not self.settings["welcomed"]:
             self.settings["welcomed"] = True
+            try:
+                win32.install_layout()  # キーボード一覧に入れておく(インストーラでも入れるが、別のユーザー向け)
+            except OSError:
+                log.exception("could not add keyboard layout")
             self.root.after(300, self.open_settings, True)
         self.root.after(10, self.poll)
         self.root.mainloop()
@@ -51,7 +57,7 @@ class App:
     def keep_warm(self):
         """AI への接続が切れないよう、ときどき軽い通信をする。"""
         while True:
-            if self.engine.enabled and self.engine.ai_enabled:
+            if self.engine.ai_enabled:
                 ai.keep_warm()
             time.sleep(30)
 
@@ -63,14 +69,14 @@ class App:
                 msg = self.queue.get_nowait()
                 if msg[0] == "mode":
                     self.update_tray()
-                    self.flash.show(self.engine.enabled)
+                    self.flash.show(self.engine.enabled, self.engine.rect)
                 elif msg[0] == "cmd":
                     self.command(msg[1])
                 dirty = True
         except queue.Empty:
             pass
         if dirty:
-            self.candidates.render(self.engine.view(), self.engine.composing)
+            self.candidates.render(self.engine.view())
         self.root.after(10, self.poll)
 
     def command(self, cid):
@@ -84,7 +90,7 @@ class App:
             self.quit()
 
     def tray_menu(self):
-        return [(CMD_TOGGLE, "日本語入力", self.engine.enabled),
+        return [(CMD_TOGGLE, "日本語入力（半角/全角）", self.engine.enabled),
                 (CMD_AI, "AI で並べ替え", self.engine.ai_enabled),
                 None,
                 (CMD_SETTINGS, "設定…", False),
@@ -93,7 +99,7 @@ class App:
 
     def update_tray(self):
         on = self.engine.enabled
-        self.tray.update("on" if on else "off", f"{APP_NAME} — 日本語入力 {'オン' if on else 'オフ'}")
+        self.tray.update("on" if on else "off", f"{APP_NAME} — {'日本語' if on else '英字'}")
 
     def set_setting(self, key, value):
         self.settings[key] = value
@@ -115,12 +121,20 @@ class App:
 
 def main():
     setup_logging()
-    if "--remove-key" in sys.argv:  # アンインストール時に保存した API キーを消す
+    args = sys.argv[1:]
+    if "--remove-key" in args:  # アンインストール時: 保存した API キーを消す
         ai.set_key("")
         return
-    if not win32.single_instance(MUTEX_NAME):
-        win32.message_box(f"{APP_NAME} はすでに起動しています。\n画面右下の通知領域のアイコンから操作できます。", APP_NAME)
+    if "--setup" in args:  # インストール時(本人として): キーボード一覧に入れ、ログイン時に起動する
+        win32.install_layout()
+        win32.set_autostart(APP_NAME, True)
         return
+    if "--unsetup" in args:  # アンインストール時(本人として)
+        win32.install_layout(remove=True)
+        win32.set_autostart(APP_NAME, False)
+        return
+    if not win32.single_instance(MUTEX_NAME):
+        return  # 入力方式から何度か起動されることがあるので、黙って終わる
     try:
         App().run()
     except Exception:

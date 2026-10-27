@@ -16,9 +16,8 @@ DICT_PATH = os.path.join(ROAMING, "user_dict.json")
 LOG_PATH = os.path.join(LOCAL, "exner.log")
 
 DEFAULTS = {
-    "ai_enabled": True,      # AI で並べ替える(API キーがあるときだけ効く)
-    "hankaku_toggle": True,  # 半角/全角キーでオン/オフ
-    "start_on": True,        # 起動したら日本語入力をオンにする
+    "ai_enabled": True,  # AI で並べ替える(API キーがあるときだけ効く)
+    "start_on": True,    # 日本語入力から始める
     "welcomed": False,
 }
 

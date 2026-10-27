@@ -1,11 +1,14 @@
 """端末内のかな漢字変換 (Mozc の辞書を MeCab で引く。mozcpy 同梱の辞書を使う)。"""
+import ctypes
 import importlib.util
 import os
+import shutil
 import sys
 import threading
 
 import MeCab
 
+from .config import LOCAL
 from .romaji import to_katakana
 
 # 前の文節にくっつく語(助詞・助動詞・活用語尾など)。文節の区切りを決めるのに使う
@@ -23,9 +26,29 @@ FUNCTION_WORDS = {
 def _dict_dir():
     base = getattr(sys, "_MEIPASS", None)
     if base:
-        return os.path.join(base, "mozcpy", "dic")
-    spec = importlib.util.find_spec("mozcpy")
-    return os.path.join(list(spec.submodule_search_locations)[0], "dic")
+        path = os.path.join(base, "mozcpy", "dic")
+    else:
+        spec = importlib.util.find_spec("mozcpy")
+        path = os.path.join(list(spec.submodule_search_locations)[0], "dic")
+    return _without_spaces(path)
+
+
+def _without_spaces(path):
+    """MeCab は引数を空白で区切るので、"Program Files" のような空白入りの場所を渡せない。
+    短い名前 (PROGRA~1) に変え、それもできなければ空白のない場所に辞書を写す。"""
+    if " " not in path:
+        return path
+    buf = ctypes.create_unicode_buffer(1024)
+    if ctypes.windll.kernel32.GetShortPathNameW(path, buf, 1024) and " " not in buf.value:
+        return buf.value
+    copy = os.path.join(LOCAL, "dic")
+    marker = os.path.join(copy, "tag-version.txt")
+    if " " not in copy:
+        src_marker = os.path.join(path, "tag-version.txt")
+        if not (os.path.exists(marker) and open(marker).read() == open(src_marker).read()):
+            shutil.copytree(path, copy, dirs_exist_ok=True)
+        return copy
+    raise RuntimeError(f"辞書の場所に空白が含まれています: {path}")
 
 
 class Converter:

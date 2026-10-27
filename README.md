@@ -13,11 +13,12 @@
 ## はじめる
 
 1. [Releases](https://github.com/miyamoto9265/ai-ime/releases) から `Exner-<版>-setup.exe` を入れる
-2. **半角/全角** か **Ctrl+Shift+Space** でオン・オフ
+2. **Win+Space** で「Exner」を選ぶ
 3. AI を使うなら、設定に OpenAI の API キーを入れる（なくても使えます）
 
 | キー | |
 |---|---|
+| 半角/全角 | 日本語 / 英字 |
 | Space | 変換・次の候補 |
 | Enter | 確定 |
 | 1〜9 | 候補を選ぶ |
@@ -32,12 +33,15 @@ AI を使うときだけ、変換中の文と直前の文（最大 200 文字）
 
 ## 開発
 
+- `tip/` … Windows の入力方式 (TSF) の DLL。C++。キーを名前付きパイプで Exner.exe に渡す
+- `src/exner/` … 変換・AI・候補ウィンドウ。Python
+
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\pip install -r requirements.txt
+winget install JRSoftware.InnoSetup MartinStorsjo.LLVM-MinGW.UCRT
 .\.venv\Scripts\python -m unittest discover -s tests   # テスト
-$env:PYTHONPATH = "src"; .\.venv\Scripts\python -m exner   # 起動
-.\build.ps1                                            # dist\ にインストーラ (Inno Setup 6 が必要)
+.\build.ps1                                            # dist\ にインストーラ
 ```
 
-`tools/e2e.py` は実際にキーを送って確かめる自動テストです（数秒間、画面とキーボードを使います）。
+`tools/e2e.py` は、入力方式を Exner に切り替えて実際にキーを送る自動テストです（十数秒、画面とキーボードを使い、終わったら元の入力方式に戻します）。
