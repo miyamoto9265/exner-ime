@@ -7,7 +7,8 @@
 使い方: python tools/make_homophone_data.py [--sentences 20000] [--out data/homophones] [parquet ...]
   parquet を省くと、HF のキャッシュにある CulturaX の日本語を使う。
   必要: requirements-dev.txt (unidic-lite、pyarrow)
-出力(1行1文): {"doc", "context": 前の文(最大 200 字), "segments": [{"reading", "surface", "cands"}]}
+出力(1行1文): {"doc", "context": 前の文(最大 200 字), "segments": [{"reading", "surface", "cands", "scored"}]}
+  scored: 手元のモデルが採点する候補の数(上から)
 """
 import argparse
 import glob
@@ -78,7 +79,8 @@ class Builder:
                 if len(self.cands) > 200_000:
                     self.cands.clear()
                 self.cands[reading] = self.conv.candidates(reading)
-            segs.append({"reading": reading, "surface": surface, "cands": self.cands[reading]})
+            cands = self.cands[reading]
+            segs.append({"reading": reading, "surface": surface, "cands": cands, "scored": cands.scored})
         return segs if i == len(toks) else None
 
 

@@ -18,9 +18,24 @@ MARGIN = 2.0
 # 1(そのままの PMI)だと「帰納」「云いました」のような珍しい表記を持ち上げすぎる。
 # 0.5 なら hard_cases.json と入力の記録の計 145 文節で、手元で決めた 87 件のうち 86 件が正解だった
 PRIOR_WEIGHT = 0.5
-MAX_CANDS = 8      # 採点する候補の数(Mozc の順で上から)
+# 採点する候補の数の上限(上から。converter.Candidates.scored 件まで)。
+# dev で 12 にしても手元で決める割合・精度は変わらず、採点の時間だけが増えた
+MAX_CANDS = 8
 MAX_CONTEXT = 64   # 前の文脈として使うトークン数
 BOS = 1
+
+
+class Candidates(list):
+    """1つの文節の候補(converter が作る)。scored: 手元のモデルが採点する数(Mozc の上位とひらがな・カタカナ)。"""
+
+    def __init__(self, items=(), scored=None):
+        super().__init__(items)
+        self.scored = len(self) if scored is None else scored
+
+
+def scored(cands):
+    """採点する候補。辞書から足した珍しい候補まで採点すると、紛らわしい候補が増えて手元で決められる文節が減る。"""
+    return cands[:min(MAX_CANDS, getattr(cands, "scored", MAX_CANDS))]
 
 
 class Probs(dict):
@@ -76,7 +91,7 @@ class Model:
         """i 番目の文節の (候補, 文脈ありの対数確率, 文頭からの対数確率)。前後の文節は今の1位で埋める。"""
         left = context + "".join(c[0] for _, c in segments[:i])
         right = "".join(c[0] for _, c in segments[i + 1:])
-        cands = segments[i][1][:MAX_CANDS]
+        cands = scored(segments[i][1])
         ctx = [BOS] + self.encode(left)[-MAX_CONTEXT:] if left else [BOS]
         return cands, self.logprobs([(ctx, self.encode(c + right)) for c in cands]), self.prior(cands)
 
@@ -114,7 +129,7 @@ def decide(context, segments):
     if not _model:
         return result  # 無い、または読み込み中
     for i, (_, cands) in enumerate(segments):
-        if len(cands) < 2:
+        if len(scored(cands)) < 2:
             continue
         s = _model.scores(context, segments, i)
         top, second = sorted(s.values(), reverse=True)[:2]

@@ -88,13 +88,23 @@ class ConverterTest(unittest.TestCase):
             for w in words:
                 self.assertIn(w, cands, reading)
 
+    def test_local_model_scores_only_mozc_top_and_kana(self):
+        """辞書から足した珍しい語は選べるが、手元のモデルは採点しない(紛らわしい候補で決められる文節が減るため)。"""
+        cands = self.c.candidates("こうしょうを")
+        top = local_lm.scored(cands)
+        self.assertIn("交渉を", top)
+        self.assertNotIn("哄笑を", top)
+        self.assertLessEqual(len(top), local_lm.MAX_CANDS)
+        self.assertEqual(local_lm.scored(["a", "b", "c"]), ["a", "b", "c"])  # 普通のリストは MAX_CANDS まで
+
     def test_odd_splits_come_after_kana(self):
         """「か得る」「は死」のような切り方の候補は、1語の候補とひらがな・カタカナより後ろ。"""
-        for reading, word, odd in [("かえる", "蛙", "か得る"), ("はし", "箸", "は死"), ("びょういんから", "病院から", "病院殻")]:
+        for reading, word, odd in [("かえる", "蛙", "か得る"), ("はし", "箸", "は死"), ("きしゃ", "帰社", "き者")]:
             cands = self.c.candidates(reading)
             self.assertLess(cands.index(word), cands.index(odd), reading)
             self.assertLess(cands.index(to_katakana(reading)), cands.index(odd), reading)
         self.assertEqual(self.c.candidates("はし")[0], "はし")  # Mozc の1位はそのまま
+        self.assertEqual(self.c.candidates("つくりそだてる")[:2], ["創り育てる", "作り育てる"])  # 2語の変換は残す
 
 
 class FakeSettings(Settings):
