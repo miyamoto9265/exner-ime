@@ -13,8 +13,6 @@ AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
 AppPublisher=Exner IME
 DefaultDirName={autopf}\{#AppName}
-; 旧名 (Exner) のフォルダーは使い回さない
-UsePreviousAppDir=no
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 DisableDirPage=yes
@@ -67,20 +65,6 @@ Filename: "{app}\{#ExeName}.exe"; Parameters: "--remove-key"; Flags: runhidden w
 Type: filesandordirs; Name: "{app}"
 
 [Code]
-// 0.1 はユーザー単位で入れていたので、あれば先に静かに外す
-procedure RemoveUserInstall();
-var
-  Uninstaller: String;
-  Code: Integer;
-begin
-  if not RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6A1F3C2E-5B7D-4E8A-9C21-5A4B3D2E1F70}_is1',
-                             'UninstallString', Uninstaller) then
-    Uninstaller := ExpandConstant('{localappdata}\Programs\Exner\unins000.exe');
-  Uninstaller := RemoveQuotes(Uninstaller);
-  if FileExists(Uninstaller) then
-    Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code);
-end;
-
 // 使われていない古い版の DLL を消す(使用中のものは消えずに残るが、害はない)
 procedure RemoveOldDlls();
 var
@@ -88,8 +72,6 @@ var
   Dir: String;
 begin
   Dir := ExpandConstant('{app}');
-  DeleteFile(Dir + '\ExnerTIP64.dll');
-  DeleteFile(Dir + '\ExnerTIP32.dll');
   if FindFirst(Dir + '\0.*', Found) then
   try
     repeat
@@ -106,24 +88,11 @@ var
   Code: Integer;
 begin
   Exec(ExpandConstant('{cmd}'), '/C taskkill /IM {#ExeName}.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  Exec(ExpandConstant('{cmd}'), '/C taskkill /IM Exner.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Result := '';
-end;
-
-// 旧名 (Exner) で入れたフォルダーとレジストリを消す(使用中の DLL は消えずに残るが、害はない)
-procedure RemoveExner();
-begin
-  DelTree(ExpandConstant('{autopf}\Exner'), True, True, True);
-  RegDeleteKeyIncludingSubkeys(HKLM64, 'Software\Exner');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssInstall then
-    RemoveUserInstall();
   if CurStep = ssPostInstall then
-  begin
     RemoveOldDlls();
-    RemoveExner();
-  end;
 end;
