@@ -22,6 +22,24 @@ FUNCTION_WORDS = {
     "、", "。", "！", "？", "ー", "っ", "い", "く", "け", "さん", "ちゃん", "くん", "さま", "たち",
 }
 
+NBEST = 50  # Mozc から取る変換結果の数(同じ表記が何度も出るので、候補はこれよりずっと少ない)
+SEP, EOS, READ = "\x1f", "\x1e", "\x1d"
+PREFIXES = {"お", "ご", "おん"}
+
+
+def _is_content(word):
+    """漢字・カタカナ・英数字を含む語。ひらがなと記号だけの語は助詞や活用語尾とみなす。"""
+    return any(ch.isalnum() and not "ぁ" <= ch <= "ゖ" for ch in word)
+
+
+def _content_words(words):
+    """変換結果の中の内容語の数。先頭のひらがなの語の後ろに内容語が続くとき(「か得る」「は死」)は、
+    先頭の語も1語と数える。"""
+    k = sum(map(_is_content, words))
+    if k and not _is_content(words[0]) and words[0] not in PREFIXES:
+        k += 1
+    return k
+
 
 def _dict_dir():
     base = getattr(sys, "_MEIPASS", None)
@@ -55,21 +73,61 @@ class Converter:
     def __init__(self):
         args = "-d " + _dict_dir().replace("\\", "\\\\") + " -r nul"
         self.lock = threading.Lock()
-        self.surface = MeCab.Tagger(args)              # 読み → 変換結果
+        # 読み → 変換結果。語ごとに「読み READ 表記 SEP」で出す
+        # (MeCab は引数を空白で区切るので、区切りに空白は使えない)
+        self.surface = MeCab.Tagger(
+            args + f" --node-format=%m{READ}%H{SEP} --unk-format=%m{READ}%M{SEP} --eos-format={EOS}")
         self.wakati = MeCab.Tagger(args + " -Owakati")  # 読みを語に分ける
         for t in (self.surface, self.wakati):
             t.parse("")
 
-    def candidates(self, reading, n=10):
-        """1つの文節の読みに対する候補(よく使う順)。ひらがな・カタカナも必ず入れる。"""
+    def candidates(self, reading, n=NBEST):
+        """1つの文節の読みに対する候補(よく使う順)。ひらがな・カタカナも必ず入れる。
+        1. Mozc の N-best。ただし「か得る」「は死」のような、内容語の数が Mozc の1位より多い候補は最後に回す
+        2. ひらがな・カタカナ
+        3. Mozc の1位の先頭の内容語と同じ読みの、辞書にあるすべての語(後ろは1位のまま)。
+           N-best に入らない珍しい語も、これで必ず選べる
+        4. 1 で最後に回した候補(「過労＋死」のような複合語もここに入る)"""
         with self.lock:
-            out = self.surface.parseNBest(n, reading).replace(" \n", "\n").splitlines()
+            out = self.surface.parseNBest(n, reading)
+        natural, odd, first = [], [], None
+        for parse in out.split(EOS):
+            words = [w.strip().split(READ) for w in parse.split(SEP) if w.strip()]
+            if not words:
+                continue
+            surfaces = [s for _, s in words]
+            k = _content_words(surfaces)
+            if first is None:
+                first, limit = words, max(1, k)  # Mozc の1位は必ず先頭に残す
+            (natural if k <= limit else odd).append("".join(surfaces))
         seen = []
-        for c in out + [reading, to_katakana(reading)]:
-            c = c.strip()
-            if c and c not in seen:
+        for c in natural + [reading, to_katakana(reading)] + self._dictionary_words(reading, first or []) + odd:
+            if c not in seen:
                 seen.append(c)
         return seen
+
+    def _dictionary_words(self, reading, first):
+        """first(Mozc の1位の [読み, 表記] の列)の先頭の内容語を、同じ読みの辞書の語に入れ替えたもの(よく使う順)。
+        1位がひらがなだけなら、読み全体と、2文字以上の先頭の語(「ときには」の「とき」)を入れ替える。"""
+        head = next((i + 1 for i, (_, s) in enumerate(first) if _is_content(s)), None)
+        if head is None:
+            heads = [len(first)] + ([1] if len(first) > 1 and len(first[0][0]) >= 2 else [])
+        else:
+            heads = [head]
+        tails = {len("".join(r for r, _ in first[:h]).encode("utf-8")): "".join(s for _, s in first[h:])
+                 for h in heads}
+        lattice = MeCab.Lattice()
+        lattice.set_sentence(reading)
+        words = {}
+        with self.lock:
+            self.surface.parse(lattice)
+            node = lattice.begin_nodes(0)
+            while node:
+                if node.length in tails and node.stat == 0:  # 0: 辞書にある語
+                    w = node.feature + tails[node.length]
+                    words[w] = min(node.wcost, words.get(w, node.wcost))
+                node = node.bnext
+        return sorted(words, key=words.get)
 
     def segment(self, kana):
         """読みを文節に分ける。内容語の後ろに続く助詞などは前の文節にくっつける。"""
