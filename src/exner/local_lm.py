@@ -62,24 +62,28 @@ class Model:
 
     def prior(self, cands):
         with self.lock:
-            missing = [c for c in cands if c not in self.priors]
+            found = {c: self.priors[c] for c in cands if c in self.priors}
+        missing = [c for c in cands if c not in found]
         if missing:
-            values = self.logprobs([([BOS], self.encode(c)) for c in missing])
+            found.update(zip(missing, self.logprobs([([BOS], self.encode(c)) for c in missing])))
             with self.lock:
-                self.priors.update(zip(missing, values))
+                self.priors.update((c, found[c]) for c in missing)
                 while len(self.priors) > 5000:
                     self.priors.popitem(last=False)
-        with self.lock:
-            return [self.priors[c] for c in cands]
+        return [found[c] for c in cands]
 
-    def scores(self, context, segments, i):
-        """i 番目の文節の候補ごとの点数。前後の文節は今の1位で埋める。"""
+    def parts(self, context, segments, i):
+        """i 番目の文節の (候補, 文脈ありの対数確率, 文頭からの対数確率)。前後の文節は今の1位で埋める。"""
         left = context + "".join(c[0] for _, c in segments[:i])
         right = "".join(c[0] for _, c in segments[i + 1:])
         cands = segments[i][1][:MAX_CANDS]
         ctx = [BOS] + self.encode(left)[-MAX_CONTEXT:] if left else [BOS]
-        cond = self.logprobs([(ctx, self.encode(c + right)) for c in cands])
-        return {c: a - PRIOR_WEIGHT * b for c, a, b in zip(cands, cond, self.prior(cands))}
+        return cands, self.logprobs([(ctx, self.encode(c + right)) for c in cands]), self.prior(cands)
+
+    def scores(self, context, segments, i):
+        """i 番目の文節の候補ごとの点数。"""
+        cands, cond, prior = self.parts(context, segments, i)
+        return {c: a - PRIOR_WEIGHT * b for c, a, b in zip(cands, cond, prior)}
 
 
 _model = None
