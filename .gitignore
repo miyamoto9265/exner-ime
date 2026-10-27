@@ -6,3 +6,4 @@ models/
 dist/
 .*_out.txt
 .probe_*
+data/
