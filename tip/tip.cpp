@@ -1,8 +1,8 @@
-// Sakiyomi の入力方式本体 (TSF テキストサービス)。
+// Exner IME の入力方式本体 (TSF テキストサービス)。
 //
-// 各アプリに読み込まれ、キー入力を名前付きパイプで Sakiyomi.exe (変換と AI を担当) に渡す。
+// 各アプリに読み込まれ、キー入力を名前付きパイプで ExnerIME.exe (変換と AI を担当) に渡す。
 // 返ってきた「確定する文字」と「入力中の文字」を、TSF の作法でアプリの文書に反映する。
-// Sakiyomi.exe とつながらないときは、キーをそのままアプリに渡す(英字が打てなくなることはない)。
+// ExnerIME.exe とつながらないときは、キーをそのままアプリに渡す(英字が打てなくなることはない)。
 #define INITGUID
 #include "common.h"
 #include <initguid.h>
@@ -14,8 +14,8 @@ LONG g_refs = 0;
 
 namespace {
 
-const wchar_t *kMsgWndClass = L"SakiyomiTipMessageWindow";
-const UINT WM_SAKIYOMI_REFRESH = WM_APP + 1;
+const wchar_t *kMsgWndClass = L"ExnerTipMessageWindow";
+const UINT WM_EXNER_REFRESH = WM_APP + 1;
 const DWORD kCallTimeoutMs = 800;
 const int kContextChars = 120;
 
@@ -72,12 +72,12 @@ std::vector<std::wstring> Split(const std::wstring &s) {
     return parts;
 }
 
-// ------------------------------------------------------------------ Sakiyomi.exe とのやりとり
+// ------------------------------------------------------------------ ExnerIME.exe とのやりとり
 
 std::wstring PipeName() {
     DWORD session = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &session);
-    return L"\\\\.\\pipe\\Sakiyomi." + std::to_wstring(session);
+    return L"\\\\.\\pipe\\ExnerIME." + std::to_wstring(session);
 }
 
 // メッセージ単位の名前付きパイプ。待ちすぎてアプリを固めないよう、必ず時間切れを付ける
@@ -175,7 +175,7 @@ bool IsOwnProcess() {
     wchar_t path[MAX_PATH];
     GetModuleFileNameW(nullptr, path, MAX_PATH);
     const wchar_t *name = wcsrchr(path, L'\\');
-    return name && _wcsicmp(name + 1, L"Sakiyomi.exe") == 0;
+    return name && _wcsicmp(name + 1, L"ExnerIME.exe") == 0;
 }
 
 bool IsAppContainer() {
@@ -187,7 +187,7 @@ bool IsAppContainer() {
     return is != 0;
 }
 
-// Sakiyomi.exe が動いていなければ起動する(インストール先はレジストリに書いてある)
+// ExnerIME.exe が動いていなければ起動する(インストール先はレジストリに書いてある)
 void LaunchBackend() {
     static DWORD last = 0;
     DWORD now = GetTickCount();
@@ -196,10 +196,10 @@ void LaunchBackend() {
     if (IsAppContainer()) return;
     wchar_t dir[MAX_PATH];
     DWORD size = sizeof(dir);
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\Sakiyomi", L"InstallDir", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\ExnerIME", L"InstallDir", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
                      nullptr, dir, &size) != ERROR_SUCCESS)
         return;
-    std::wstring exe = std::wstring(dir) + L"\\Sakiyomi.exe";
+    std::wstring exe = std::wstring(dir) + L"\\ExnerIME.exe";
     STARTUPINFOW si = {sizeof(si)};
     PROCESS_INFORMATION pi = {};
     std::wstring cmd = L"\"" + exe + L"\"";
@@ -236,11 +236,11 @@ public:
         return r;
     }
     STDMETHODIMP GetGUID(GUID *pguid) override {
-        *pguid = GUID_SakiyomiAttrInput;
+        *pguid = GUID_ExnerAttrInput;
         return S_OK;
     }
     STDMETHODIMP GetDescription(BSTR *desc) override {
-        *desc = SysAllocString(L"Sakiyomi 入力中");
+        *desc = SysAllocString(L"Exner IME 入力中");
         return *desc ? S_OK : E_OUTOFMEMORY;
     }
     STDMETHODIMP GetAttributeInfo(TF_DISPLAYATTRIBUTE *pda) override {
@@ -406,7 +406,7 @@ public:
         ITfCategoryMgr *cat = nullptr;
         if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER, IID_ITfCategoryMgr,
                                        (void **)&cat))) {
-            cat->RegisterGUID(GUID_SakiyomiAttrInput, &attrAtom_);
+            cat->RegisterGUID(GUID_ExnerAttrInput, &attrAtom_);
             cat->Release();
         }
         CreateMessageWindow();
@@ -517,7 +517,7 @@ public:
         return S_OK;
     }
     STDMETHODIMP GetDisplayAttributeInfo(REFGUID guid, ITfDisplayAttributeInfo **info) override {
-        if (guid != GUID_SakiyomiAttrInput) {
+        if (guid != GUID_ExnerAttrInput) {
             *info = nullptr;
             return E_INVALIDARG;
         }
@@ -752,7 +752,7 @@ void TextService::Apply(TfEditCookie ec, ITfContext *ctx, const std::wstring &co
     if (attr) attr->Release();
 }
 
-// AI の結果が後から届いたときなど、Sakiyomi.exe から知らせが来たら入力中の文字を取り直す
+// AI の結果が後から届いたときなど、ExnerIME.exe から知らせが来たら入力中の文字を取り直す
 void TextService::Refresh() {
     if (!comp_ || !compCtx_) return;
     std::wstring resp;
@@ -766,7 +766,7 @@ void TextService::Refresh() {
 }
 
 LRESULT CALLBACK TextService::MsgWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_SAKIYOMI_REFRESH) {
+    if (msg == WM_EXNER_REFRESH) {
         auto *ts = (TextService *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
         if (ts) ts->Refresh();
         return 0;
@@ -774,7 +774,7 @@ LRESULT CALLBACK TextService::MsgWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-// Sakiyomi.exe からの知らせを待つ。切れたらつなぎ直す
+// ExnerIME.exe からの知らせを待つ。切れたらつなぎ直す
 DWORD WINAPI TextService::EventsThread(void *param) {
     auto *ts = (TextService *)param;
     Pipe events;
@@ -789,7 +789,7 @@ DWORD WINAPI TextService::EventsThread(void *param) {
         }
         std::wstring msg;
         if (!events.Receive(msg, 5000, ts->stopEvents_)) continue;
-        if (msg == L"REFRESH" && ts->msgWnd_) PostMessageW(ts->msgWnd_, WM_SAKIYOMI_REFRESH, 0, 0);
+        if (msg == L"REFRESH" && ts->msgWnd_) PostMessageW(ts->msgWnd_, WM_EXNER_REFRESH, 0, 0);
     }
     ts->Release();
     return 0;
@@ -857,7 +857,7 @@ BOOL WINAPI DllMain(HINSTANCE inst, DWORD reason, LPVOID) {
 }
 
 STDAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **ppv) {
-    if (clsid != CLSID_Sakiyomi) {
+    if (clsid != CLSID_Exner) {
         *ppv = nullptr;
         return CLASS_E_CLASSNOTAVAILABLE;
     }
@@ -869,11 +869,11 @@ STDAPI DllCanUnloadNow() { return g_refs <= 0 ? S_OK : S_FALSE; }
 STDAPI DllRegisterServer() {
     wchar_t path[MAX_PATH];
     GetModuleFileNameW(g_hInst, path, MAX_PATH);
-    std::wstring key = L"Software\\Classes\\CLSID\\" + GuidString(CLSID_Sakiyomi);
+    std::wstring key = L"Software\\Classes\\CLSID\\" + GuidString(CLSID_Exner);
     HKEY h = nullptr;
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &h, nullptr) != ERROR_SUCCESS)
         return SELFREG_E_CLASS;
-    RegSetValueExW(h, nullptr, 0, REG_SZ, (const BYTE *)L"Sakiyomi", sizeof(L"Sakiyomi"));
+    RegSetValueExW(h, nullptr, 0, REG_SZ, (const BYTE *)L"Exner IME", sizeof(L"Exner IME"));
     RegCloseKey(h);
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, (key + L"\\InprocServer32").c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &h,
                         nullptr) != ERROR_SUCCESS)
@@ -887,15 +887,15 @@ STDAPI DllRegisterServer() {
     ITfInputProcessorProfileMgr *mgr = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
                                    IID_ITfInputProcessorProfileMgr, (void **)&mgr))) {
-        const wchar_t *desc = L"Sakiyomi";
-        hr = mgr->RegisterProfile(CLSID_Sakiyomi, SAKIYOMI_LANGID, GUID_SakiyomiProfile, desc, (ULONG)wcslen(desc),
+        const wchar_t *desc = L"Exner IME";
+        hr = mgr->RegisterProfile(CLSID_Exner, EXNER_LANGID, GUID_ExnerProfile, desc, (ULONG)wcslen(desc),
                                   path, (ULONG)wcslen(path), 0, nullptr, 0, TRUE, 0);
         mgr->Release();
     }
     ITfCategoryMgr *cat = nullptr;
     if (SUCCEEDED(hr) && SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER,
                                                     IID_ITfCategoryMgr, (void **)&cat))) {
-        for (const GUID &c : kCategories) cat->RegisterCategory(CLSID_Sakiyomi, c, CLSID_Sakiyomi);
+        for (const GUID &c : kCategories) cat->RegisterCategory(CLSID_Exner, c, CLSID_Exner);
         cat->Release();
     }
     if (SUCCEEDED(init)) CoUninitialize();
@@ -907,16 +907,16 @@ STDAPI DllUnregisterServer() {
     ITfCategoryMgr *cat = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER, IID_ITfCategoryMgr,
                                    (void **)&cat))) {
-        for (const GUID &c : kCategories) cat->UnregisterCategory(CLSID_Sakiyomi, c, CLSID_Sakiyomi);
+        for (const GUID &c : kCategories) cat->UnregisterCategory(CLSID_Exner, c, CLSID_Exner);
         cat->Release();
     }
     ITfInputProcessorProfileMgr *mgr = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
                                    IID_ITfInputProcessorProfileMgr, (void **)&mgr))) {
-        mgr->UnregisterProfile(CLSID_Sakiyomi, SAKIYOMI_LANGID, GUID_SakiyomiProfile, 0);
+        mgr->UnregisterProfile(CLSID_Exner, EXNER_LANGID, GUID_ExnerProfile, 0);
         mgr->Release();
     }
     if (SUCCEEDED(init)) CoUninitialize();
-    RegDeleteTreeW(HKEY_LOCAL_MACHINE, (L"Software\\Classes\\CLSID\\" + GuidString(CLSID_Sakiyomi)).c_str());
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, (L"Software\\Classes\\CLSID\\" + GuidString(CLSID_Exner)).c_str());
     return S_OK;
 }

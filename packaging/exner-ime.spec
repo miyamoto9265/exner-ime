@@ -7,7 +7,7 @@ mozc_dic = os.path.join(list(importlib.util.find_spec("mozcpy").submodule_search
 site = os.path.dirname(os.path.dirname(mozc_dic))
 
 a = Analysis(
-    [os.path.join(ROOT, "src", "sakiyomi", "__main__.py")],
+    [os.path.join(ROOT, "src", "exner", "__main__.py")],
     pathex=[os.path.join(ROOT, "src")],
     binaries=[(os.path.join(site, "libmecab.dll"), ".")],
     datas=[(mozc_dic, os.path.join("mozcpy", "dic")),
@@ -21,9 +21,9 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [],
     exclude_binaries=True,
-    name="Sakiyomi",
+    name="ExnerIME",
     console=False,
     icon=os.path.join(ROOT, "assets", "app.ico"),
     version=os.path.join(ROOT, "packaging", "version_info.txt"),
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="Sakiyomi")
+coll = COLLECT(exe, a.binaries, a.datas, name="ExnerIME")

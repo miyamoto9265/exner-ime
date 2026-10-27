@@ -9,10 +9,10 @@ from ctypes import wintypes
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from sakiyomi import ai, engine as engine_mod, win32  # noqa: E402
-from sakiyomi.config import Settings  # noqa: E402
-from sakiyomi.converter import Converter  # noqa: E402
-from sakiyomi.romaji import Romaji  # noqa: E402
+from exner import ai, engine as engine_mod, win32  # noqa: E402
+from exner.config import Settings  # noqa: E402
+from exner.converter import Converter  # noqa: E402
+from exner.romaji import Romaji  # noqa: E402
 
 
 def kana(s):
@@ -59,7 +59,7 @@ class ConverterTest(unittest.TestCase):
     def test_dictionary_path_with_spaces(self):
         """Program Files のような空白入りの場所でも辞書を読めること(MeCab は空白で引数を区切る)。"""
         import shutil
-        from sakiyomi import converter
+        from exner import converter
         src = converter._dict_dir()
         spaced = os.path.join(tempfile.mkdtemp(), "Program Files", "dic")
         shutil.copytree(src, spaced)

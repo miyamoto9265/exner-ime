@@ -1,7 +1,7 @@
 """入力の状態とキー処理。
 
 アプリに読み込まれた入力方式 (tip/tip.cpp) から、名前付きパイプでキーが届く。
-  TEST  … このキーを Sakiyomi が受け取るか(状態は変えない)
+  TEST  … このキーを Exner IME が受け取るか(状態は変えない)
   KEY   … キーを処理し、「確定する文字」と「入力中の文字」を返す
   STATE … いまの状態を返す(AI の結果が後から届いたとき、入力方式が取りに来る)
 AI の通信はワーカー、画面は UI スレッドで行う。
@@ -60,7 +60,7 @@ class Engine:
         """on_change(what): 画面を更新してほしいとき。push(client): 入力方式に状態を取りに来てほしいとき。"""
         self.converter, self.settings, self.on_change, self.push = converter, settings, on_change, push
         self.lock = threading.RLock()
-        self.pool = ThreadPoolExecutor(4, thread_name_prefix="sakiyomi")
+        self.pool = ThreadPoolExecutor(4, thread_name_prefix="exner")
         self.enabled = bool(settings["start_on"])  # 日本語入力か英字か
         self.context, self.client = "", None
         self.cache = OrderedDict()  # (読みのタプル, 文脈, 自動で区切るか) → 変換と AI の結果

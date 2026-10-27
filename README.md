@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/app.png" width="96" alt=""></p>
 
-<h1 align="center">Sakiyomi</h1>
+<h1 align="center">Exner IME</h1>
 <p align="center">文脈で選ぶ日本語入力</p>
 
 ---
@@ -12,8 +12,8 @@
 
 ## はじめる
 
-1. [Releases](https://github.com/miyamoto9265/ai-ime/releases) から `Sakiyomi-<版>-setup.exe` を入れる
-2. **Win+Space** で「Sakiyomi」を選ぶ
+1. [Releases](https://github.com/miyamoto9265/ai-ime/releases) から `exner-ime-<版>-setup.exe` を入れる
+2. **Win+Space** で「Exner IME」を選ぶ
 3. AI を使うなら、設定に OpenAI の API キーを入れる（なくても使えます）
 
 | キー | |
@@ -33,8 +33,8 @@ AI を使うときだけ、変換中の文と直前の文（最大 200 文字）
 
 ## 開発
 
-- `tip/` … Windows の入力方式 (TSF) の DLL。C++。キーを名前付きパイプで Sakiyomi.exe に渡す
-- `src/sakiyomi/` … 変換・AI・候補ウィンドウ。Python
+- `tip/` … Windows の入力方式 (TSF) の DLL。C++。キーを名前付きパイプで ExnerIME.exe に渡す
+- `src/exner/` … 変換・AI・候補ウィンドウ。Python
 
 ```powershell
 python -m venv .venv
@@ -44,4 +44,4 @@ winget install JRSoftware.InnoSetup MartinStorsjo.LLVM-MinGW.UCRT
 .\build.ps1                                            # dist\ にインストーラ
 ```
 
-`tools/e2e.py` は、入力方式を Sakiyomi に切り替えて実際にキーを送る自動テストです（十数秒、画面とキーボードを使い、終わったら元の入力方式に戻します）。
+`tools/e2e.py` は、入力方式を Exner IME に切り替えて実際にキーを送る自動テストです（十数秒、画面とキーボードを使い、終わったら元の入力方式に戻します）。

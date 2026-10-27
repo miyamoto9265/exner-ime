@@ -16,7 +16,7 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 $common = @("-O2", "-std=c++17", "-municode", "-static", "-DUNICODE", "-D_UNICODE", "-Wall", "-Wno-unknown-pragmas")
 $libs = @("-lole32", "-loleaut32", "-luuid", "-ladvapi32", "-luser32")
 
-foreach ($arch in @(@{t = "x86_64"; name = "SakiyomiTIP64.dll" }, @{t = "i686"; name = "SakiyomiTIP32.dll" })) {
+foreach ($arch in @(@{t = "x86_64"; name = "ExnerTIP64.dll" }, @{t = "i686"; name = "ExnerTIP32.dll" })) {
     $cc = "$($arch.t)-w64-mingw32-clang++"
     $res = "$Out\tip_$($arch.t).res.o"
     & "$($arch.t)-w64-mingw32-windres" "$PSScriptRoot\tip.rc" -O coff -o $res

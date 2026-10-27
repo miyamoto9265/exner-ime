@@ -8,12 +8,26 @@ from logging.handlers import RotatingFileHandler
 
 from . import APP_NAME
 
-_home = os.environ.get("SAKIYOMI_HOME")  # テスト用に保存先を差し替える
+_home = os.environ.get("EXNER_HOME")  # テスト用に保存先を差し替える
 ROAMING = _home or os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
 LOCAL = _home or os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), APP_NAME)
 SETTINGS_PATH = os.path.join(ROAMING, "settings.json")
 DICT_PATH = os.path.join(ROAMING, "user_dict.json")
-LOG_PATH = os.path.join(LOCAL, "sakiyomi.log")
+LOG_PATH = os.path.join(LOCAL, "exner.log")
+OLD_NAME = "Sakiyomi"  # 0.2 までの名前
+
+
+def migrate_old_name():
+    """旧名のフォルダー(設定・覚えた変換)があれば、新しい名前に移す。"""
+    if _home:
+        return
+    for new in (ROAMING, LOCAL):
+        old = os.path.join(os.path.dirname(new), OLD_NAME)
+        if os.path.isdir(old) and not os.path.exists(new):
+            try:
+                os.rename(old, new)
+            except OSError:
+                pass
 
 DEFAULTS = {
     "ai_enabled": True,  # AI で並べ替える(API キーがあるときだけ効く)
@@ -60,5 +74,5 @@ def setup_logging():
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     root.addHandler(handler)
-    if sys.stderr is not None and os.environ.get("SAKIYOMI_DEBUG"):
+    if sys.stderr is not None and os.environ.get("EXNER_DEBUG"):
         root.addHandler(logging.StreamHandler())

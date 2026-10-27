@@ -1,7 +1,7 @@
-// Sakiyomi を、いまのユーザーのキーボード一覧に入れる・外す・切り替える小さな道具。
+// Exner IME を、いまのユーザーのキーボード一覧に入れる・外す・切り替える小さな道具。
 //   tipctl add       … 一覧に入れる(インストール後に、管理者ではなく本人として実行する)
 //   tipctl remove    … 一覧から外す
-//   tipctl activate  … いま使う入力方式を Sakiyomi にする(テスト用)
+//   tipctl activate  … いま使う入力方式を Exner IME にする(テスト用)
 //   tipctl status    … 一覧に入っているか(0/1 を表示)
 //   tipctl save / restore <save の出力> … いまの入力方式を控える・戻す(テスト用)
 #define INITGUID
@@ -20,8 +20,8 @@ static std::wstring GuidString(REFGUID g) {
 
 static std::wstring TipString() {
     wchar_t lang[8];
-    swprintf(lang, 8, L"%04X", SAKIYOMI_LANGID);
-    return std::wstring(lang) + L":" + GuidString(CLSID_Sakiyomi) + GuidString(GUID_SakiyomiProfile);
+    swprintf(lang, 8, L"%04X", EXNER_LANGID);
+    return std::wstring(lang) + L":" + GuidString(CLSID_Exner) + GuidString(GUID_ExnerProfile);
 }
 
 static int InstallLayout(DWORD flags) {
@@ -36,8 +36,8 @@ static int Activate() {
     if (FAILED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
                                 IID_ITfInputProcessorProfileMgr, (void **)&mgr)))
         return 2;
-    HRESULT hr = mgr->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, SAKIYOMI_LANGID, CLSID_Sakiyomi,
-                                      GUID_SakiyomiProfile, nullptr, TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE);
+    HRESULT hr = mgr->ActivateProfile(TF_PROFILETYPE_INPUTPROCESSOR, EXNER_LANGID, CLSID_Exner,
+                                      GUID_ExnerProfile, nullptr, TF_IPPMF_FORSESSION | TF_IPPMF_DONTCARECURRENTINPUTLANGUAGE);
     mgr->Release();
     return SUCCEEDED(hr) ? 0 : 1;
 }
@@ -81,7 +81,7 @@ static int Status() {
                                 IID_ITfInputProcessorProfileMgr, (void **)&mgr)))
         return 2;
     TF_INPUTPROCESSORPROFILE p = {};
-    HRESULT hr = mgr->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR, SAKIYOMI_LANGID, CLSID_Sakiyomi, GUID_SakiyomiProfile,
+    HRESULT hr = mgr->GetProfile(TF_PROFILETYPE_INPUTPROCESSOR, EXNER_LANGID, CLSID_Exner, GUID_ExnerProfile,
                                  nullptr, &p);
     mgr->Release();
     bool enabled = SUCCEEDED(hr) && (p.dwFlags & TF_IPP_FLAG_ENABLED);
