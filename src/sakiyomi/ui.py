@@ -42,28 +42,20 @@ class CandidateWindow:
         self.footer.pack(fill="x", pady=(0, 4))
         self.visible, self.anchor = False, None
 
-    def capture_anchor(self, composing):
-        if self.anchor is None and composing():
-            x, top, h = win32.caret_rect()
-            self.anchor = (x - h // 2, top, h)  # アプリに1文字目が入った直後なので、そのぶん左へ戻す
-
-    def render(self, view, composing):
+    def render(self, view):
+        """view が None なら隠す。位置は入力方式が知らせてきた入力中の文字の位置(なければキャレット)。"""
         if view is None:
-            self.anchor = None
-        if view is None or view.get("typing"):
             if self.visible:
                 win32.hide(self.hwnd)
             self.visible = False
-            if view and self.anchor is None:
-                self.root.after(30, self.capture_anchor, composing)
             return
-        if self.anchor is None:
-            self.capture_anchor(composing)
-            if self.anchor is None:
-                return
-        x, top, h = self.anchor
+        if view["rect"]:
+            left, top, right, bottom = view["rect"]
+            x, h = left, bottom - top
+        else:
+            x, top, h = win32.caret_rect()
 
-        # 文節が複数あるときだけ、どの文節を選んでいるかを小さく出す(アプリ内では下線を引けないため)
+        # 文節が複数あるときだけ、どの文節を選んでいるかを小さく出す
         if view["segs"]:
             while len(self.seg_labels) < len(view["segs"]):
                 self.seg_labels.append(tk.Label(self.segs, font=(FONT, 9), padx=3, pady=1, bd=0))
@@ -101,9 +93,9 @@ class CandidateWindow:
         w, wh = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
         w = max(w, 150)
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        px, py = min(max(0, x), sw - w), top + h + 8
+        px, py = min(max(0, x), sw - w), top + h + 4
         if py + wh > sh - 8:
-            py = top - wh - 6
+            py = top - wh - 4
         self.win.geometry(f"{w}x{wh}+{px}+{py}")
         win32.place(self.hwnd, px, py, w, wh)
         self.visible = True
@@ -120,10 +112,13 @@ class ModeFlash:
         self.label.pack(padx=6, pady=4)
         self.timer = None
 
-    def show(self, enabled):
+    def show(self, enabled, rect=None):
         self.label.config(text="あ" if enabled else "A")
         self.win.update_idletasks()
-        x, top, h = win32.caret_rect()
+        if rect:
+            x, top, h = rect[0], rect[1], rect[3] - rect[1]
+        else:
+            x, top, h = win32.caret_rect()
         w, wh = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
         self.win.geometry(f"{w}x{wh}+{x}+{top + h + 8}")
         win32.place(self.hwnd, x, top + h + 8, w, wh)
@@ -158,8 +153,8 @@ class SettingsWindow:
         if welcome:
             ttk.Label(f, text=f"{APP_NAME} へようこそ", font=(FONT, 14, "bold")).pack(anchor="w")
             ttk.Label(f, style="Body.TLabel", wraplength=wrap, justify="left",
-                      text="半角/全角キーかCtrl+Shift+Spaceで、日本語入力のオン・オフを切り替えます。"
-                           "通知領域のアイコンからも操作できます。").pack(anchor="w", pady=(4, 14))
+                      text="Win+Spaceか、タスクバーの入力方式の一覧から「Sakiyomi」を選ぶと使えます。"
+                           "日本語と英字は半角/全角キーで切り替えます。").pack(anchor="w", pady=(4, 14))
 
         ttk.Label(f, text="AI による並べ替え", style="Head.TLabel").pack(anchor="w")
         ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
@@ -181,14 +176,10 @@ class SettingsWindow:
         self.refresh_key_status()
 
         ttk.Separator(f).pack(fill="x", pady=14)
-        ttk.Label(f, text="操作", style="Head.TLabel").pack(anchor="w")
-        self.hankaku_var = tk.BooleanVar(value=app.settings["hankaku_toggle"])
-        ttk.Checkbutton(f, text="半角/全角キーで切り替える（Ctrl+Shift+Spaceはいつでも使えます）",
-                        variable=self.hankaku_var,
-                        command=lambda: app.set_setting("hankaku_toggle", self.hankaku_var.get())).pack(anchor="w", pady=(4, 0))
+        ttk.Label(f, text="起動", style="Head.TLabel").pack(anchor="w")
         self.start_var = tk.BooleanVar(value=app.settings["start_on"])
-        ttk.Checkbutton(f, text="起動したら日本語入力をオンにする", variable=self.start_var,
-                        command=lambda: app.set_setting("start_on", self.start_var.get())).pack(anchor="w", pady=(2, 0))
+        ttk.Checkbutton(f, text="日本語入力から始める（オフなら英字から）", variable=self.start_var,
+                        command=lambda: app.set_setting("start_on", self.start_var.get())).pack(anchor="w", pady=(4, 0))
         self.auto_var = tk.BooleanVar(value=win32.autostart_enabled(APP_NAME))
         ttk.Checkbutton(f, text="Windows の起動時に開始する", variable=self.auto_var,
                         command=lambda: win32.set_autostart(APP_NAME, self.auto_var.get())).pack(anchor="w", pady=(2, 0))
@@ -197,7 +188,7 @@ class SettingsWindow:
         ttk.Label(f, text="学習とプライバシー", style="Head.TLabel").pack(anchor="w")
         ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
                   text="かな漢字変換はこのPCの中だけで行います。AIで並べ替えるときは、変換中の文と"
-                       "直前に入力した文（最大200文字）をOpenAIに送ります。入力した文章を記録することはありません。"
+                       "その直前の文章（最大200文字）をOpenAIに送ります。入力した文章を記録することはありません。"
                        "選び直した変換は、このPCに覚えておきます。").pack(anchor="w", pady=(2, 8))
         ttk.Button(f, text="覚えた変換を消去", command=self.clear_learned).pack(anchor="w")
 

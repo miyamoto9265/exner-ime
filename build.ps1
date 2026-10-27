@@ -1,6 +1,6 @@
-# Sakiyomi の exe とインストーラを作る。
+﻿# Sakiyomi の exe とインストーラを作る。
 #   準備: python -m venv .venv; .\.venv\Scripts\pip install -r requirements.txt
-#         winget install JRSoftware.InnoSetup
+#         winget install JRSoftware.InnoSetup MartinStorsjo.LLVM-MinGW.UCRT
 #   実行: .\build.ps1      → dist\Sakiyomi-<版>-setup.exe
 # 外部コマンドは標準エラーに進み具合を書くので、失敗は終了コードで判断する
 $ErrorActionPreference = "Continue"
@@ -12,6 +12,9 @@ Write-Host "Sakiyomi $version"
 
 & $python -m unittest discover -s tests -q 2>&1 | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "テストに失敗しました" }
+
+& "$PSScriptRoot\tip\build.ps1" | Out-Host
+if (-not (Test-Path build\tip\SakiyomiTIP32.dll)) { throw "入力方式の DLL を作れませんでした" }
 
 & $python -m PyInstaller packaging\sakiyomi.spec --noconfirm --clean `
     --distpath build\pyinstaller\dist --workpath build\pyinstaller\work 2>&1 | Select-Object -Last 3 | Out-Host

@@ -1,27 +1,48 @@
 """入力の状態とキー処理。
 
-キー処理はフックのスレッドで短く済ませ、AI の通信はワーカー、画面は UI スレッドで行う。
-未確定の文字はアプリに仮に打っておき、変わった部分だけ BackSpace で消して打ち直す。
+アプリに読み込まれた入力方式 (tip/tip.cpp) から、名前付きパイプでキーが届く。
+  TEST  … このキーを Sakiyomi が受け取るか(状態は変えない)
+  KEY   … キーを処理し、「確定する文字」と「入力中の文字」を返す
+  STATE … いまの状態を返す(AI の結果が後から届いたとき、入力方式が取りに来る)
+AI の通信はワーカー、画面は UI スレッドで行う。
 """
 import json
 import logging
 import os
 import threading
-import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from . import ai, win32
+from . import ai
 from .config import DICT_PATH
 from .romaji import Romaji, to_katakana
-from .win32 import (VK_BACK, VK_CONTROL, VK_DOWN, VK_ESCAPE, VK_F6, VK_F7, VK_F9, VK_HANKAKU, VK_LEFT, VK_LWIN,
-                    VK_MENU, VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP, CURSOR_KEYS, key_down)
 
 log = logging.getLogger(__name__)
 
+VK_BACK, VK_TAB, VK_RETURN, VK_ESCAPE, VK_SPACE = 0x08, 0x09, 0x0D, 0x1B, 0x20
+VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_F6, VK_F7, VK_F9 = 0x25, 0x26, 0x27, 0x28, 0x75, 0x76, 0x78
+VK_OEM_3 = 0xC0
+VK_HANKAKU = {0x19, 0xF3, 0xF4}  # 半角/全角キー(キーボードや状態で届くコードが違う)
+SHIFT, CTRL, ALT, WIN, CAPS = 1, 2, 4, 8, 16
 OEM_CHARS = {0xBD: "-", 0xBC: ",", 0xBE: ".", 0xBF: "/", 0xDB: "[", 0xDD: "]"}
 SHIFT_CHARS = {0xBF: "?", 0x31: "!"}
 CONTEXT_CHARS = 200
+
+
+def escape(s):
+    return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+
+
+def unescape(s):
+    out, i = [], 0
+    while i < len(s):
+        if s[i] == "\\" and i + 1 < len(s):
+            out.append({"t": "\t", "n": "\n", "r": "\r"}.get(s[i + 1], s[i + 1]))
+            i += 2
+        else:
+            out.append(s[i])
+            i += 1
+    return "".join(out)
 
 
 class Segment:
@@ -35,15 +56,16 @@ class Segment:
 
 
 class Engine:
-    def __init__(self, converter, settings, on_change):
-        self.converter, self.settings, self.on_change = converter, settings, on_change
+    def __init__(self, converter, settings, on_change, push=lambda client: None):
+        """on_change(what): 画面を更新してほしいとき。push(client): 入力方式に状態を取りに来てほしいとき。"""
+        self.converter, self.settings, self.on_change, self.push = converter, settings, on_change, push
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(4, thread_name_prefix="sakiyomi")
-        self.enabled = False
-        self.context, self.last_hwnd = "", None
-        self.cache = OrderedDict()  # (読みのタプル, 文脈) → 変換と AI の結果
+        self.enabled = bool(settings["start_on"])  # 日本語入力か英字か
+        self.context, self.client = "", None
+        self.cache = OrderedDict()  # (読みのタプル, 文脈, 自動で区切るか) → 変換と AI の結果
         self.prefetch_timer = None
-        self.shown = ""  # アプリに仮に打ってある未確定の文字
+        self.rect = None  # 入力中の文字の画面上の位置 (左, 上, 右, 下)
         try:
             with open(DICT_PATH, encoding="utf-8") as f:
                 self.learned = json.load(f)
@@ -59,10 +81,65 @@ class Engine:
         self.romaji = Romaji()
         self.segments, self.focus, self.key = None, 0, None
         self.waiting, self.commit_when_ready = False, False
-        self.ai_note, self.hold_text = "", ""
+        self.ai_note, self.hold_text, self.pending_commit = "", "", ""
 
     def composing(self):
         return self.segments is not None or self.waiting or not self.romaji.empty()
+
+    # ---- 入力方式とのやりとり
+    def handle(self, client, line):
+        """パイプで届いた1行を処理して応答を返す。"""
+        parts = line.split("\t")
+        cmd = parts[0]
+        with self.lock:
+            if cmd == "TEST":
+                return "1" if self.wants(int(parts[1]), int(parts[2])) else "0"
+            if cmd == "KEY":
+                if client != self.client:  # 別のアプリ・入力欄から来た: 前の入力は打ち切る
+                    self.reset()
+                    self.client, self.context = client, ""
+                if not self.composing() and len(parts) > 3 and parts[3]:
+                    self.context = unescape(parts[3])[-CONTEXT_CHARS:]  # 文書の実際の文章
+                eat = self.on_key(int(parts[1]), int(parts[2]))
+                return self.state(eat)
+            if cmd == "STATE":
+                return self.state(True) if client == self.client else "0\t\t"
+            if cmd == "RECT":
+                if client == self.client:
+                    self.rect = tuple(int(v) for v in parts[1:5])
+                    self.on_change("view")
+                return "OK"
+            if cmd in ("FOCUS", "ENDED"):
+                if client == self.client:
+                    self.reset()  # 入力中だった文字はアプリにそのまま残る
+                    if cmd == "FOCUS":
+                        self.context = ""
+                    self.on_change("view")
+                return "OK"
+        return "OK"
+
+    def state(self, eat):
+        commit, self.pending_commit = self.pending_commit, ""
+        self.on_change("view")
+        return f"{1 if eat else 0}\t{escape(commit)}\t{escape(self.display_text())}"
+
+    def display_text(self):
+        if self.segments is not None:
+            return "".join(s.text for s in self.segments)
+        if self.waiting and self.hold_text:  # 文節の区切り直し中は前の表示のまま
+            return self.hold_text
+        return self.romaji.text()
+
+    def view(self):
+        """候補ウィンドウの中身。ひらがなを打っている間は出さない(普通の IME と同じ)。"""
+        with self.lock:
+            if not self.composing() or self.segments is None:
+                return None
+            seg = self.segments[self.focus]
+            cands = [(i + 1, c, i == seg.idx, seg.ai_moved and i == 0) for i, c in enumerate(seg.cands[:9])]
+            segs = [(s.text, i == self.focus) for i, s in enumerate(self.segments)] if len(self.segments) > 1 else []
+            return {"segs": segs, "cands": cands, "note": self.ai_note, "rect": self.rect,
+                    "page": f"{seg.idx + 1}/{len(seg.cands)}"}
 
     # ---- オン/オフ
     def set_enabled(self, enabled):
@@ -71,147 +148,83 @@ class Engine:
                 return
             if self.composing():
                 self.commit()
+                if self.client:
+                    self.push(self.client)
             self.enabled = enabled
-            self.reset()
-        if not enabled:  # オフにしたら Windows の IME に戻す
-            self.pool.submit(win32.windows_ime, win32.user32.GetForegroundWindow(), True)
         self.on_change("mode")
 
-    def guard_windows_ime(self):
-        """オンの間、手前のウィンドウの Windows IME をオフに保つ(オンだと送った文字が化ける)。"""
-        while True:
-            if self.enabled and not win32.foreground_is_own_process():
-                try:
-                    hwnd = win32.user32.GetForegroundWindow()
-                    if win32.windows_ime(hwnd):
-                        win32.windows_ime(hwnd, False)
-                except Exception:
-                    log.exception("IME guard failed")
-            time.sleep(0.25)
+    # ---- キー
+    @staticmethod
+    def is_toggle(vk, mods):
+        return vk in VK_HANKAKU or (vk == VK_OEM_3 and mods & ALT)  # 半角/全角、英語配列なら Alt+`
 
-    # ---- 仮表示
-    def display_text(self):
-        if not self.enabled:
-            return ""
-        if self.segments is not None:
-            return "".join(s.text for s in self.segments)
-        if self.waiting and self.hold_text:  # 文節の区切り直し中は前の表示のまま
-            return self.hold_text
-        return self.romaji.text()
-
-    def sync(self):
-        """アプリ内の未確定の文字を display_text() に合わせる。変わった部分だけ消して打ち直す。"""
-        target, shown = self.display_text(), self.shown
-        p = 0
-        while p < min(len(shown), len(target)) and shown[p] == target[p]:
-            p += 1
-        if p < len(shown) or p < len(target):
-            win32.send_text(target[p:], backspaces=len(shown) - p)
-            self.shown = target
-
-    def refresh(self):
-        with self.lock:
-            self.sync()
-        self.on_change("view")
-
-    def view(self):
-        """候補ウィンドウの中身。ひらがなを打っている間は出さない(普通の IME と同じ)。"""
-        with self.lock:
-            if not self.enabled or not self.composing():
-                return None
-            if self.segments is None:
-                return {"typing": True} if not self.waiting else {"segs": [], "cands": [], "note": ""}
-            seg = self.segments[self.focus]
-            cands = [(i + 1, c, i == seg.idx, seg.ai_moved and i == 0) for i, c in enumerate(seg.cands[:9])]
-            segs = [(s.text, i == self.focus) for i, s in enumerate(self.segments)] if len(self.segments) > 1 else []
-            return {"segs": segs, "cands": cands, "note": self.ai_note,
-                    "page": f"{seg.idx + 1}/{len(seg.cands)}"}
-
-    # ---- キー入力 (戻り値 True = アプリに渡さない)
-    def on_key(self, vk):
-        ctrl, shift, alt = key_down(VK_CONTROL), key_down(VK_SHIFT), key_down(VK_MENU)
-        win = key_down(VK_LWIN) or key_down(VK_RWIN)
-        if win32.foreground_is_own_process():  # 設定画面などでは素通し
-            return False
-        if (ctrl and shift and vk == VK_SPACE) or (vk in VK_HANKAKU and self.settings["hankaku_toggle"]
-                                                     and not (ctrl or alt or win)):
-            self.set_enabled(not self.enabled)
+    def wants(self, vk, mods):
+        """このキーを受け取るか。受け取らないキーはそのままアプリに届く。"""
+        if self.is_toggle(vk, mods):
             return True
         if not self.enabled:
             return False
+        if self.composing():
+            return True  # 入力中のキーはすべてこちらで扱う
+        if mods & (CTRL | ALT | WIN):
+            return False
+        if vk == VK_F9:
+            return True
+        ch = self.char_of(vk, mods)
+        return ch is not None and not ch.isdigit() and not ch.isupper()  # 数字・大文字はそのまま英数で
+
+    def on_key(self, vk, mods):
+        if not self.wants(vk, mods):
+            return False
+        if self.is_toggle(vk, mods):
+            self.set_enabled(not self.enabled)
+            return True
         if vk == VK_F9:
             self.settings["ai_enabled"] = not self.ai_enabled
             self.on_change("mode")
-            self.refresh()
             return True
-        hwnd = win32.user32.GetForegroundWindow()
-        if hwnd != self.last_hwnd:
-            with self.lock:
-                # 別のウィンドウに移った: 仮表示の文字は前のウィンドウにそのまま残し、確定扱いにする
-                self.shown = ""
-                self.reset()
-            self.context, self.last_hwnd = "", hwnd
-            self.on_change("view")
-        with self.lock:
-            composing = self.composing()
-            if ctrl or alt or win:
-                if composing:
-                    self.commit()
-                self.context = ""  # 貼り付けなどで文章が変わるかもしれない
-                return False
-            if self.waiting and self.segments is None:  # 変換結果待ち
-                if vk in (VK_RETURN, VK_TAB):
-                    self.commit_when_ready = True  # 届いたらそのまま確定(かなで確定しない)
-                elif vk == VK_ESCAPE:
-                    self.waiting, self.key = False, None
-                self.refresh()
-                return True
-            if self.segments is not None:
-                return self.on_key_converting(vk, shift)
-            ch = self.char_of(vk, shift)
-            if ch is not None and (composing or not (ch.isdigit() or ch.isupper())):
-                if ch.isupper():
-                    self.romaji.flush()
-                    self.romaji.kana += ch
-                else:
-                    self.romaji.feed(ch)
-                self.schedule_prefetch()
-                self.refresh()
-                return True
-            if not composing:
-                # 文脈を実際の文章に合わせる
-                if vk == VK_BACK:
-                    self.context = self.context[:-1]
-                elif vk == VK_RETURN:
-                    self.context += "\n"
-                elif vk in CURSOR_KEYS:
-                    self.context = ""
-                return False
-            if vk == VK_BACK:
-                self.romaji.backspace()
-                self.schedule_prefetch()
+        if mods & (CTRL | ALT | WIN):
+            return True  # 入力中の Ctrl などは無視する(誤って確定・削除しない)
+        if self.waiting and self.segments is None:  # 変換結果待ち
+            if vk in (VK_RETURN, VK_TAB):
+                self.commit_when_ready = True  # 届いたらそのまま確定(かなで確定しない)
             elif vk == VK_ESCAPE:
-                self.reset()
-            elif vk == VK_SPACE:
-                self.start_conversion([self.romaji.flush()])
-            elif vk in (VK_RETURN, VK_TAB):
-                self.commit_text(self.romaji.flush())
-            elif vk == VK_F7:
-                self.commit_text(to_katakana(self.romaji.flush()))
-            elif vk == VK_F6:
-                self.commit_text(self.romaji.flush())
-            else:
-                return True
-            self.refresh()
+                self.waiting, self.key = False, None
             return True
+        if self.segments is not None:
+            self.on_key_converting(vk, mods)
+            return True
+        ch = self.char_of(vk, mods)
+        if ch is not None:
+            if ch.isupper():
+                self.romaji.flush()
+                self.romaji.kana += ch
+            else:
+                self.romaji.feed(ch)
+            self.schedule_prefetch()
+        elif vk == VK_BACK:
+            self.romaji.backspace()
+            self.schedule_prefetch()
+        elif vk == VK_ESCAPE:
+            self.reset()
+        elif vk == VK_SPACE:
+            self.start_conversion([self.romaji.flush()])
+        elif vk in (VK_RETURN, VK_TAB):
+            self.commit_text(self.romaji.flush())
+        elif vk == VK_F7:
+            self.commit_text(to_katakana(self.romaji.flush()))
+        elif vk == VK_F6:
+            self.commit_text(self.romaji.flush())
+        return True
 
-    def on_key_converting(self, vk, shift):
+    def on_key_converting(self, vk, mods):
         segs, seg = self.segments, self.segments[self.focus]
+        shift = bool(mods & SHIFT)
         if vk in (VK_SPACE, VK_DOWN):
             seg.idx, seg.touched = (seg.idx + 1) % len(seg.cands), True
         elif vk == VK_UP:
             seg.idx, seg.touched = (seg.idx - 1) % len(seg.cands), True
-        elif 0x31 <= vk <= 0x39 and vk - 0x31 < len(seg.cands):
+        elif 0x31 <= vk <= 0x39 and vk - 0x31 < len(seg.cands) and not shift:
             seg.idx, seg.touched = vk - 0x31, True
             self.focus = min(self.focus + 1, len(segs) - 1)
         elif vk == VK_LEFT and shift:
@@ -234,21 +247,23 @@ class Engine:
         elif vk in (VK_RETURN, VK_TAB):
             self.commit()
         else:
-            ch = self.char_of(vk, shift)
-            if ch is None:
-                return True
-            self.commit()  # 変換中に次の文字を打ったら確定して続ける
-            self.romaji.feed(ch)
-            self.schedule_prefetch()
-        self.refresh()
-        return True
+            ch = self.char_of(vk, mods)
+            if ch is not None:
+                self.commit()  # 変換中に次の文字を打ったら確定して続ける
+                if ch.isupper():
+                    self.romaji.kana = ch
+                else:
+                    self.romaji.feed(ch)
+                self.schedule_prefetch()
 
     @staticmethod
-    def char_of(vk, shift):
+    def char_of(vk, mods):
+        shift = bool(mods & SHIFT)
         if shift and vk in SHIFT_CHARS:
             return SHIFT_CHARS[vk]
         if 0x41 <= vk <= 0x5A:
-            return chr(vk) if shift else chr(vk).lower()
+            upper = shift != bool(mods & CAPS)
+            return chr(vk) if upper else chr(vk).lower()
         if 0x30 <= vk <= 0x39 and not shift:
             return chr(vk)
         if vk in OEM_CHARS and not shift:
@@ -314,10 +329,15 @@ class Engine:
         with self.lock:
             if key != self.key:
                 return
+            before = (self.display_text(), self.pending_commit)
             self.apply(self.cache[key])
             if self.commit_when_ready:
                 self.commit()
-        self.refresh()
+            changed = (self.display_text(), self.pending_commit) != before
+            client = self.client
+        self.on_change("view")
+        if changed and client:
+            self.push(client)  # 入力中の文字が変わった: 入力方式に取りに来てもらう
 
     def apply(self, entry):
         """結果を今の変換に反映する。選び直した文節はそのまま残す。"""
@@ -399,6 +419,12 @@ class Engine:
             self.pool.submit(self.save_learned)
         self.commit_text("".join(s.text for s in self.segments))
 
+    def commit_text(self, text):
+        self.reset()
+        self.pending_commit = text
+        if text:
+            self.context = (self.context + text)[-CONTEXT_CHARS:]
+
     def save_learned(self):
         with self.lock:
             data = json.dumps(self.learned, ensure_ascii=False, indent=1)
@@ -413,13 +439,3 @@ class Engine:
         with self.lock:
             self.learned = {}
         self.save_learned()
-
-    def commit_text(self, text):
-        """仮表示を text に合わせ、そのまま確定する(打ち直しはしない)。"""
-        self.reset()
-        self.hold_text, self.waiting = text, True  # display_text() を text にするため
-        self.sync()
-        self.reset()
-        self.shown = ""
-        if text:
-            self.context = (self.context + text)[-CONTEXT_CHARS:]
