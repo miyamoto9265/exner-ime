@@ -10,6 +10,7 @@ API_HOST = "api.openai.com"
 MODEL = "gpt-6-luna"
 MIN_PROB, MIN_MARGIN = 0.8, 0.5  # 元の1位を入れ替える条件(実際に効いた修正はどれも 0.95 以上)
 CREDENTIAL = "ExnerIME/OpenAI"
+MAX_CANDS = 20  # API に聞く候補の数(上から)。選べる候補は辞書の語すべてなので、多いと遅く高くなる
 
 
 def saved_key():
@@ -115,7 +116,7 @@ def _ask_api(key, context, segments, ask):
             "name": f"seg{i}",
             "instructions": f"日本語入力の変換。{i + 1}番目の［{reading}］の表記として、前後の文脈上もっとも"
                             f"自然なものを選べ。ひらがなのままが自然ならひらがなを選べ。",
-            "choices": [{"value": c} for c in cands[:255]],
+            "choices": [{"value": c} for c in cands[:MAX_CANDS]],
         })
     body = {
         "model": MODEL,

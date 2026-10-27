@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from exner import ai, engine as engine_mod, local_lm, win32  # noqa: E402
 from exner.config import Settings  # noqa: E402
 from exner.converter import Converter  # noqa: E402
-from exner.romaji import Romaji  # noqa: E402
+from exner.romaji import Romaji, to_katakana  # noqa: E402
 
 
 def kana(s):
@@ -71,6 +71,30 @@ class ConverterTest(unittest.TestCase):
         cands = self.c.candidates("きのう")
         self.assertIn("きのう", cands)
         self.assertIn("キノウ", cands)
+
+    def test_homophones_offered(self):
+        for reading, words in [("かえる", ["変える", "帰る", "蛙", "還る", "返る"]), ("はし", ["橋", "箸", "端"]),
+                               ("きしゃ", ["記者", "汽車", "貴社", "帰社"]), ("きのう", ["機能", "昨日", "帰納"]),
+                               ("ときには、", ["時には、"])]:
+            cands = self.c.candidates(reading)
+            for w in words:
+                self.assertIn(w, cands, reading)
+
+    def test_rare_dictionary_words_offered(self):
+        """Mozc の N-best に入らない珍しい語も、辞書にあれば選べること(助詞・活用語尾つきでも)。"""
+        for reading, words in [("こうしょう", ["哄笑", "咬傷", "口誦"]), ("こうしょうを", ["哄笑を", "工廠を"]),
+                               ("かえった", ["孵った"]), ("ときには、", ["朱鷺には、"]), ("き", ["癸", "暉"])]:
+            cands = self.c.candidates(reading)
+            for w in words:
+                self.assertIn(w, cands, reading)
+
+    def test_odd_splits_come_after_kana(self):
+        """「か得る」「は死」のような切り方の候補は、1語の候補とひらがな・カタカナより後ろ。"""
+        for reading, word, odd in [("かえる", "蛙", "か得る"), ("はし", "箸", "は死"), ("びょういんから", "病院から", "病院殻")]:
+            cands = self.c.candidates(reading)
+            self.assertLess(cands.index(word), cands.index(odd), reading)
+            self.assertLess(cands.index(to_katakana(reading)), cands.index(odd), reading)
+        self.assertEqual(self.c.candidates("はし")[0], "はし")  # Mozc の1位はそのまま
 
 
 class FakeSettings(Settings):
