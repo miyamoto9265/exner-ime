@@ -83,7 +83,7 @@ def score_all(examples, model, cache_path):
             return [tuple(json.loads(line)) for line in f]
     rows, t0 = [], time.perf_counter()
     for n, ex in enumerate(examples):
-        segs = [(s["reading"], s["cands"]) for s in ex["segments"]]
+        segs = [(s["reading"], local_lm.Candidates(s["cands"], s.get("scored"))) for s in ex["segments"]]
         for i, s in enumerate(ex["segments"]):
             if len(s["cands"]) < 2 or s["surface"] not in s["cands"]:
                 continue
