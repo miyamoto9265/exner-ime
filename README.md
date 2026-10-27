@@ -12,7 +12,7 @@
 
 ## はじめる
 
-1. [Releases](https://github.com/miyamoto9265/ai-ime/releases) から `exner-ime-<版>-setup.exe` を入れる
+1. [Releases](https://github.com/miyamoto9265/exner-ime/releases) から `exner-ime-<版>-setup.exe` を入れる
 2. **Win+Space** で「Exner IME」を選ぶ
 3. AI を使うなら、設定に OpenAI の API キーを入れる（なくても使えます）
 
