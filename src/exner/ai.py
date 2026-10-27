@@ -1,10 +1,10 @@
-"""OpenAI Decisions API で候補を文脈に合う順に並べ替える。"""
+"""候補を文脈に合う順に並べ替える。手元のモデルで決められない文節だけ OpenAI Decisions API に聞く。"""
 import http.client
 import json
 import os
 import threading
 
-from . import win32
+from . import local_lm, win32
 
 API_HOST = "api.openai.com"
 MODEL = "gpt-6-luna"
@@ -90,16 +90,26 @@ def keep_warm():
             pass
 
 
-def rerank(context, segments):
-    """segments: [(読み, [候補...])]。文節ごとに {候補: 確率} のリストを返す(候補1つの文節は None)。"""
+def rerank(context, segments, on_local=lambda result: None):
+    """segments: [(読み, [候補...])]。文節ごとに {候補: 確率} のリストを返す(決められない文節は None)。
+    まず手元のモデルで決め、決めたものがあれば on_local に渡す。残りの文節だけを API に聞く。"""
+    result = local_lm.decide(context, segments)
+    if any(result):
+        on_local(list(result))
+    ask = [i for i, (_, cands) in enumerate(segments) if result[i] is None and len(cands) >= 2]
     key = get_key()
-    if not key:
-        return None
+    if ask and key:
+        for i, p in zip(ask, _ask_api(key, context, segments, ask)):
+            result[i] = p
+    return result
+
+
+def _ask_api(key, context, segments, ask):
+    """ask の文節だけを聞き、その順に {候補: 確率} か None を返す。"""
     marked = "".join(f"［{r}］" for r, _ in segments)
-    questions, index = [], []
-    for i, (reading, cands) in enumerate(segments):
-        if len(cands) < 2:
-            continue
+    questions = []
+    for i in ask:
+        reading, cands = segments[i]
         questions.append({
             "type": "choice",
             "name": f"seg{i}",
@@ -107,10 +117,6 @@ def rerank(context, segments):
                             f"自然なものを選べ。ひらがなのままが自然ならひらがなを選べ。",
             "choices": [{"value": c} for c in cands[:255]],
         })
-        index.append(i)
-    result = [None] * len(segments)
-    if not questions:
-        return result
     body = {
         "model": MODEL,
         "input": f"これまでに入力した文章: {context or '(なし)'}\n"
@@ -118,7 +124,5 @@ def rerank(context, segments):
         "questions": questions,
     }
     data = json.loads(pool.request("POST", "/v1/decisions", json.dumps(body).encode(), _headers(key)))
-    for i, ans in zip(index, data["answers"]):
-        if ans.get("type") == "choice":
-            result[i] = {p["value"]: p["probability"] for p in ans["probabilities"]}
-    return result
+    return [{p["value"]: p["probability"] for p in ans["probabilities"]} if ans.get("type") == "choice" else None
+            for ans in data["answers"]]

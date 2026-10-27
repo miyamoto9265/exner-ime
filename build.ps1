@@ -10,6 +10,8 @@ $python = ".\.venv\Scripts\python.exe"
 $version = (& $python -c "import sys; sys.path.insert(0, 'src'); import exner; print(exner.__version__)").Trim()
 Write-Host "Exner IME $version"
 
+if (-not (Test-Path models\lm\model.onnx)) { throw "手元のモデルがありません (python tools\export_lm.py で作る)" }
+
 & $python -m unittest discover -s tests -q 2>&1 | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "テストに失敗しました" }
 

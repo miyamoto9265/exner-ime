@@ -308,8 +308,11 @@ class Engine:
             self.ai_job(key, entry, context)
 
     def ai_job(self, key, entry, context):
+        def on_local(result):  # 手元のモデルで決めた分を先に見せる
+            entry["ai"] = result
+            self.on_result(key)
         try:
-            entry["ai"] = ai.rerank(context, entry["cands"])
+            entry["ai"] = ai.rerank(context, entry["cands"], on_local)
         except Exception as e:
             entry["ai_error"] = "AI に接続できません" if isinstance(e, OSError) else "AI を使えません"
             log.warning("rerank failed: %s", e)
@@ -374,8 +377,10 @@ class Engine:
         seg.cands.sort(key=lambda c: -p.get(c, 0))
         seg.probs = p
         top = seg.cands[0]
-        # 自信がないときは元の1位を残す(例: 「電話があって」を「会って」にしてしまう)
-        if top != base and (p.get(top, 0) < ai.MIN_PROB or p.get(top, 0) - p.get(base, 0) < ai.MIN_MARGIN):
+        # 自信がないときは元の1位を残す(例: 「電話があって」を「会って」にしてしまう)。
+        # 手元のモデルが決めたものは、1位と2位の差で確かめ済み
+        if top != base and not getattr(p, "local", False) and (
+                p.get(top, 0) < ai.MIN_PROB or p.get(top, 0) - p.get(base, 0) < ai.MIN_MARGIN):
             seg.cands.remove(base)
             seg.cands.insert(0, base)
         seg.ai_moved = seg.cands[0] != base

@@ -8,7 +8,7 @@ import threading
 import time
 import tkinter as tk
 
-from . import APP_NAME, ai, win32
+from . import APP_NAME, ai, local_lm, win32
 from .config import Settings, resource_path, setup_logging
 from .converter import Converter
 from .engine import Engine
@@ -43,6 +43,7 @@ class App:
         self.tray.start()
         self.server.start()
         threading.Thread(target=self.keep_warm, daemon=True, name="keep-warm").start()
+        threading.Thread(target=local_lm.load, daemon=True, name="local-lm").start()
         self.update_tray()
         if not self.settings["welcomed"]:
             self.settings["welcomed"] = True

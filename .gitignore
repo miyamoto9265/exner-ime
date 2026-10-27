@@ -2,6 +2,7 @@
 __pycache__/
 *.pyc
 build/
+models/
 dist/
 .*_out.txt
 .probe_*
