@@ -49,7 +49,11 @@ class TorchModel(local_lm.Model):
         self.priors = OrderedDict()
         self.lock = threading.Lock()
 
+    def continuations(self, ctx, conts):
+        return self.logprobs([(ctx, c) for c in conts])
+
     def logprobs(self, pairs):
+        """pairs: [(前の id 列, 採点する id 列)] → 採点する部分の対数確率の和(文脈ごと計算する)。"""
         torch = self.torch
         width = max(len(p) + len(c) for p, c in pairs)
         ids = torch.zeros((len(pairs), width), dtype=torch.long)

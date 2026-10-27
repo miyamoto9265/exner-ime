@@ -41,31 +41,37 @@ class Model:
                                             providers=["CPUExecutionProvider"])
         self.priors = OrderedDict()  # 候補 → log P(候補 | 文頭)。文脈によらないので取っておく
         self.lock = threading.Lock()
+        # 文脈の KV キャッシュ [層, 2, 1, ヘッド, 長さ, 次元] の、長さ 0 のもの
+
+        past = self.session.get_inputs()[1]
+        self.empty = np.zeros([d if isinstance(d, int) else 0 for d in past.shape], dtype=np.float32)
 
     def encode(self, text):
         return self.sp.encode(text)
 
-    def logprobs(self, pairs):
-        """pairs: [(前の id 列, 採点する id 列)] → 採点する部分の対数確率の和。"""
+    def continuations(self, ctx, conts):
+        """同じ文脈 ctx(id 列)に続く conts(id 列のリスト)それぞれの対数確率の和。
+        文脈の最後の1語を除いた部分を1回だけ計算して KV キャッシュにし、候補ごとには計算し直さない。"""
         np = self.np
-        width = max(len(p) + len(c) for p, c in pairs)
-        ids = np.zeros((len(pairs), width), dtype=np.int64)
-        mask = np.zeros_like(ids)
+        past = self.empty
+        if len(ctx) > 1:
+            head = np.array([ctx[:-1]], dtype=np.int64)
+            past = self.session.run(["present"], {"input_ids": head, "past": past, "targets": head})[0]
+        width = 1 + max(map(len, conts))
+        ids = np.zeros((len(conts), width), dtype=np.int64)
         targets = np.zeros_like(ids)
-        for i, (p, c) in enumerate(pairs):
-            seq = p + c
-            ids[i, :len(seq)] = seq
-            mask[i, :len(seq)] = 1
-            targets[i, :len(seq) - 1] = seq[1:]
-        out = self.session.run(None, {"input_ids": ids, "attention_mask": mask, "targets": targets})[0]
-        return [float(out[i, len(p) - 1:len(p) + len(c) - 1].sum()) for i, (p, c) in enumerate(pairs)]
+        for i, c in enumerate(conts):
+            ids[i, :1 + len(c)] = [ctx[-1]] + c
+            targets[i, :len(c)] = c
+        out = self.session.run(["logprobs"], {"input_ids": ids, "past": past, "targets": targets})[0]
+        return [float(out[i, :len(c)].sum()) for i, c in enumerate(conts)]
 
     def prior(self, cands):
         with self.lock:
             found = {c: self.priors[c] for c in cands if c in self.priors}
         missing = [c for c in cands if c not in found]
         if missing:
-            found.update(zip(missing, self.logprobs([([BOS], self.encode(c)) for c in missing])))
+            found.update(zip(missing, self.continuations([BOS], [self.encode(c) for c in missing])))
             with self.lock:
                 self.priors.update((c, found[c]) for c in missing)
                 while len(self.priors) > 5000:
@@ -78,7 +84,7 @@ class Model:
         right = "".join(c[0] for _, c in segments[i + 1:])
         cands = segments[i][1][:MAX_CANDS]
         ctx = [BOS] + self.encode(left)[-MAX_CONTEXT:] if left else [BOS]
-        return cands, self.logprobs([(ctx, self.encode(c + right)) for c in cands]), self.prior(cands)
+        return cands, self.continuations(ctx, [self.encode(c + right) for c in cands]), self.prior(cands)
 
     def scores(self, context, segments, i):
         """i 番目の文節の候補ごとの点数。"""
