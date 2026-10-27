@@ -102,7 +102,7 @@ class SECURITY_ATTRIBUTES(ctypes.Structure):
 def pipe_name():
     session = wintypes.DWORD()
     kernel32.ProcessIdToSessionId(kernel32.GetCurrentProcessId(), ctypes.byref(session))
-    return rf"\\.\pipe\Exner.{session.value}"
+    return rf"\\.\pipe\ExnerIME.{session.value}"
 
 
 class PipeServer(threading.Thread):
@@ -204,7 +204,7 @@ TIP = f"0411:{CLSID}{PROFILE}"
 
 
 def install_layout(remove=False):
-    """いまのユーザーの「キーボード レイアウト」一覧に Exner を入れる(外す)。"""
+    """いまのユーザーの「キーボード レイアウト」一覧に Exner IME を入れる(外す)。"""
     fn = ctypes.WinDLL("input").InstallLayoutOrTip
     fn.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
     return bool(fn(TIP, 1 if remove else 0))
@@ -331,7 +331,7 @@ def cred_write(target, secret):
     buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
     cred = CREDENTIALW(Type=CRED_TYPE_GENERIC, TargetName=target, CredentialBlobSize=len(blob),
                        CredentialBlob=ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)),
-                       Persist=CRED_PERSIST_LOCAL_MACHINE, UserName="Exner")
+                       Persist=CRED_PERSIST_LOCAL_MACHINE, UserName="ExnerIME")
     if not advapi32.CredWriteW(ctypes.byref(cred), 0):
         raise OSError(ctypes.get_last_error(), "CredWrite failed")
 
@@ -429,9 +429,9 @@ class TrayIcon(threading.Thread):
 
     def run(self):
         hinst = kernel32.GetModuleHandleW(None)
-        wc = WNDCLASSW(lpfnWndProc=self.proc, hInstance=hinst, lpszClassName="ExnerTray")
+        wc = WNDCLASSW(lpfnWndProc=self.proc, hInstance=hinst, lpszClassName="ExnerIMETray")
         user32.RegisterClassW(ctypes.byref(wc))
-        self.hwnd = user32.CreateWindowExW(0, "ExnerTray", "Exner", 0, 0, 0, 0, 0, None, None, hinst, None)
+        self.hwnd = user32.CreateWindowExW(0, "ExnerIMETray", "Exner IME", 0, 0, 0, 0, 0, None, None, hinst, None)
         self._notify(NIM_ADD)
         self.ready.set()
         msg = wintypes.MSG()

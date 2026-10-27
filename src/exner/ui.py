@@ -153,7 +153,7 @@ class SettingsWindow:
         if welcome:
             ttk.Label(f, text=f"{APP_NAME} へようこそ", font=(FONT, 14, "bold")).pack(anchor="w")
             ttk.Label(f, style="Body.TLabel", wraplength=wrap, justify="left",
-                      text="Win+Spaceか、タスクバーの入力方式の一覧から「Exner」を選ぶと使えます。"
+                      text="Win+Spaceか、タスクバーの入力方式の一覧から「Exner IME」を選ぶと使えます。"
                            "日本語と英字は半角/全角キーで切り替えます。").pack(anchor="w", pady=(4, 14))
 
         ttk.Label(f, text="AI による並べ替え", style="Head.TLabel").pack(anchor="w")

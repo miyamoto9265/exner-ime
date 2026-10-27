@@ -9,13 +9,13 @@ import time
 import tkinter as tk
 
 from . import APP_NAME, ai, win32
-from .config import Settings, resource_path, setup_logging
+from .config import OLD_NAME, Settings, migrate_old_name, resource_path, setup_logging
 from .converter import Converter
 from .engine import Engine
 from .ui import CandidateWindow, ModeFlash, SettingsWindow
 
 log = logging.getLogger(__name__)
-MUTEX_NAME = "ExnerSingleInstance"
+MUTEX_NAME = "ExnerIMESingleInstance"
 CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_QUIT = 1, 2, 3, 9
 
 
@@ -120,6 +120,7 @@ class App:
 
 
 def main():
+    migrate_old_name()
     setup_logging()
     args = sys.argv[1:]
     if "--remove-key" in args:  # アンインストール時: 保存した API キーを消す
@@ -127,7 +128,9 @@ def main():
         return
     if "--setup" in args:  # インストール時(本人として): キーボード一覧に入れ、ログイン時に起動する
         win32.install_layout()
+        win32.set_autostart(OLD_NAME, False)
         win32.set_autostart(APP_NAME, True)
+        ai.saved_key()  # 旧名で保存した API キーを移しておく
         return
     if "--unsetup" in args:  # アンインストール時(本人として)
         win32.install_layout(remove=True)

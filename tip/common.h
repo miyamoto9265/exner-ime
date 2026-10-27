@@ -1,11 +1,11 @@
-// Exner の入力方式 (TSF テキストサービス) で共通に使う宣言。
+// Exner IME の入力方式 (TSF テキストサービス) で共通に使う宣言。
 #pragma once
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <msctf.h>
 #include <olectl.h>
 
-// Exner の識別子 (変えると別の入力方式として扱われる)
+// Exner IME の識別子 (変えると別の入力方式として扱われる)
 // {E65CA52F-D7D2-40B8-ABA6-A7FE331EF14B}
 static const CLSID CLSID_Exner = {0xe65ca52f, 0xd7d2, 0x40b8, {0xab, 0xa6, 0xa7, 0xfe, 0x33, 0x1e, 0xf1, 0x4b}};
 // {C3DA9F26-E12A-4BCD-8631-EFD2C743A979}

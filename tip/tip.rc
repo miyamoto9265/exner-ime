@@ -12,10 +12,10 @@ BEGIN
   BEGIN
     BLOCK "041104b0"
     BEGIN
-      VALUE "CompanyName", "Exner"
-      VALUE "FileDescription", "Exner"
+      VALUE "CompanyName", "Exner IME"
+      VALUE "FileDescription", "Exner IME"
       VALUE "FileVersion", "0.2.0"
-      VALUE "ProductName", "Exner"
+      VALUE "ProductName", "Exner IME"
       VALUE "ProductVersion", "0.2.0"
     END
   END

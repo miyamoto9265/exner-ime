@@ -21,9 +21,9 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [],
     exclude_binaries=True,
-    name="Exner",
+    name="ExnerIME",
     console=False,
     icon=os.path.join(ROOT, "assets", "app.ico"),
     version=os.path.join(ROOT, "packaging", "version_info.txt"),
 )
-coll = COLLECT(exe, a.binaries, a.datas, name="Exner")
+coll = COLLECT(exe, a.binaries, a.datas, name="ExnerIME")
