@@ -20,11 +20,15 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 log = logging.getLogger(__name__)
 MODEL_DIR = resource_path("models", "lm")
-# 迷う文節もモデルの1位で並べ替える(dev の全文節の正解率: Mozc の1位のまま 91.5%、
-# 差 6 以上だけ入れ替えて残りを Decisions API に聞く 92.6%、すべてモデルの1位 93.5%。test では 93.9%)。
-# MARGIN は、手元で確実に決められる差(精度 99.5% 以上。test で 74.0% の文節)。tools/eval_local.py で使う。
+# 迷う文節もモデルで並べ替える。ただし Mozc の1位に MOZC_BONUS を足し、僅差では Mozc の1位を残す
+# (「あした」を「朝」にするなど、正しい1位を壊すのを防ぐ)。dev の全文節の正解率と、正しい1位を壊した数:
+#   Mozc の1位のまま 91.5%。差 6 以上だけ入れ替えて残りを Decisions API に聞く 92.6%。
+#   モデルの1位 93.5%(210)。MOZC_BONUS=1 93.6%(107)、2 93.4%(58)、3 93.1%(33)。test でも同じ傾向(2 で 93.4%、59)
+# MARGIN は、手元で確実に決められる差(精度 99.5% 以上。test で 74.0% の文節)。覚えた変換を入れ替えるときと、
+# tools/eval_local.py で使う。
 # ファインチューニング後は、文頭からの確率で割り引かない(重み 0)のがどの精度でもいちばん良かった
 MARGIN = 6.0
+MOZC_BONUS = 2.0
 PRIOR_WEIGHT = 0.0
 MAX_CANDS = 8      # 採点する候補の数(Mozc の順で上から)
 MAX_CONTEXT = 64   # 前の文脈として使うトークン数
@@ -136,6 +140,7 @@ def rerank(context, segments):
         if len(cands) < 2:
             continue
         s = _model.scores(context, segments, i)
+        s[cands[0]] += MOZC_BONUS
         top = max(s.values())
         z = sum(math.exp(v - top) for v in s.values())
         result[i] = {c: math.exp(v - top) / z for c, v in s.items()}

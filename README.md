@@ -35,7 +35,7 @@
 並べ替えには **exner-rerank-gpt2-small-ja-int8**（約 160MB、インストーラに同梱）を使います。[rinna/japanese-gpt2-small](https://huggingface.co/rinna/japanese-gpt2-small)（MIT License）を、変換候補の比較でファインチューニングし、int8 にしたものです。rinna 社の公式モデルではありません。
 
 - 学習と評価には、[CulturaX](https://huggingface.co/datasets/uonlp/CulturaX)（mC4 と OSCAR から作られたデータセット）の日本語の文章を使いました。学習データは配布していません
-- 評価用の文章（約 2,000 文）では、同音異義語のある文節の正解率が、Mozc の1位のままの 89% から 94% に上がります
+- 評価用の文章（約 2,000 文）では、同音異義語のある文節の正解率が、Mozc の1位のままの 89% から 93% に上がります
 - 1文節の判断は 30〜100ms ほどで、通信はしません
 
 ## 開発

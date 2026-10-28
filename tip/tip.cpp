@@ -187,13 +187,30 @@ bool IsAppContainer() {
     return is != 0;
 }
 
-// ExnerIME.exe が動いていなければ起動する(インストール先はレジストリに書いてある)
+// 管理者として動くアプリ(インストーラーなど)やサービスか。そこから起動すると ExnerIME.exe も同じ権限で動いてしまう
+bool IsAboveMediumIntegrity() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return true;
+    BYTE buf[64];
+    DWORD len = 0;
+    bool above = true;
+    if (GetTokenInformation(token, TokenIntegrityLevel, buf, sizeof(buf), &len)) {
+        PSID sid = reinterpret_cast<TOKEN_MANDATORY_LABEL *>(buf)->Label.Sid;
+        DWORD level = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
+        above = level > SECURITY_MANDATORY_MEDIUM_RID;
+    }
+    CloseHandle(token);
+    return above;
+}
+
+// ExnerIME.exe が動いていなければ起動する(インストール先はレジストリに書いてある)。
+// 管理者のアプリからは起動しない(ログイン時の自動起動か、普通のアプリが起動したものを使う)
 void LaunchBackend() {
     static DWORD last = 0;
     DWORD now = GetTickCount();
     if (last && now - last < 10000) return;
     last = now;
-    if (IsAppContainer()) return;
+    if (IsAppContainer() || IsAboveMediumIntegrity()) return;
     wchar_t dir[MAX_PATH];
     DWORD size = sizeof(dir);
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\ExnerIME", L"InstallDir", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
