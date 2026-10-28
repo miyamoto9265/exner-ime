@@ -2,6 +2,7 @@
 「前の文脈 <読み> カタカナの読み <出力> 表記 </s>」の並びで、表記の部分だけを予測させる。
 
 データは tools/make_gen_data.py の出力(<data>/train-*.jsonl.gz、dev-0000.jsonl.gz)。
+IME の入力に合わせ、学習の文の多くは、文末の記号を外したり後ろを語の切れ目で切ったりしてから使う(augment)。
 一定の歩数ごとに dev の文を貪欲法で変換し、文正解率を出して保存する。
 
 使い方: python tools/train_gen.py [--base llm-jp/llm-jp-3-150m] [--data data/gen] [--out models/gen-v1]
@@ -53,6 +54,28 @@ class Encoder:
         return ids, len(p)
 
 
+_tagged = False
+
+
+def augment(ex, rng):
+    """IME の入力は文の途中で終わることが多いので、文末の記号を外したり、後ろの何語かを切り落としたりする。"""
+    global _tagged
+    import make_gen_data
+    surface, reading = ex["surface"], ex["reading"]
+    r = rng.random()
+    if r < 0.35 and len(surface) > 1 and surface[-1] in "。！？" and reading.endswith(surface[-1]):
+        return dict(ex, surface=surface[:-1], reading=reading[:-1])
+    if r < 0.65 and not make_gen_data.DIGITS.search(surface):
+        if not _tagged:
+            make_gen_data._init()
+            _tagged = True
+        toks = make_gen_data.tokens(surface)
+        if toks and len(toks) > 2 and "".join(r for _, r in toks) == reading:
+            cut = rng.randrange(1, len(toks))
+            return dict(ex, surface="".join(s for s, _ in toks[:cut]), reading="".join(r for _, r in toks[:cut]))
+    return ex
+
+
 class Stream(torch.utils.data.IterableDataset):
     """学習データを、ばらした順に読み続ける。DataLoader の各プロセスは別のファイルを受け持つ。"""
 
@@ -71,7 +94,7 @@ class Stream(torch.utils.data.IterableDataset):
             for p in paths:
                 with gzip.open(p, "rt", encoding="utf-8") as f:
                     for line in f:
-                        buf.append(enc.example(json.loads(line)))
+                        buf.append(enc.example(augment(json.loads(line), rng)))
                         if len(buf) == self.batch_size * 50:
                             rng.shuffle(buf)
                             # 長さの近いものをまとめて詰め物を減らす
@@ -106,6 +129,22 @@ class Generator:
 
     def convert(self, context, reading):
         return self.convert_batch([(context, reading)])[0]
+
+    @torch.inference_mode()
+    def score(self, context, reading, cands):
+        """候補ごとの log P(候補 </s> | 文脈, 読み)。全候補を1回の計算でまとめて採点する。"""
+        p = self.enc.prompt(context, reading)
+        outs = [self.tok.encode(c, add_special_tokens=False) + [self.tok.eos_token_id] for c in cands]
+        width = len(p) + max(map(len, outs))
+        ids = torch.full((len(cands), width), self.tok.pad_token_id or 0, dtype=torch.long)
+        mask = torch.zeros_like(ids)
+        for i, o in enumerate(outs):
+            ids[i, :len(p) + len(o)] = torch.tensor(p + o)
+            mask[i, :len(p) + len(o)] = 1
+        ids, mask = ids.to(self.dev), mask.to(self.dev)
+        logits = self.model(input_ids=ids, attention_mask=mask).logits[:, len(p) - 1:-1].float()
+        lp = logits.log_softmax(-1).gather(-1, ids[:, len(p):, None])[..., 0] * mask[:, len(p):]
+        return lp.sum(-1).tolist()
 
     @torch.inference_mode()
     def convert_batch(self, pairs):
