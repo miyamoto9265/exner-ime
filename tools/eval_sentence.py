@@ -12,6 +12,7 @@
   api    … すべての文節を API の1位(IME と同じリクエスト)
   lattice:<フォルダー> … tools/train_lattice.py で学習したラティス型モデル。torch が必要
   gen:<フォルダー> … tools/train_gen.py で学習した生成型モデル(貪欲法)。torch が必要
+  genc:<フォルダー> … 同じモデルで、出力を Mozc の辞書のラティスの道筋に縛った貪欲法
   zenz-xsmall / zenz-small / zenz-medium … Zenzai のモデル zenz-v2.5(Miwa-Keita、CC BY-SA 4.0)に、文全体の
            変換を貪欲法で生成させる(辞書による制約や下書きなし。Zenzai 本体の入力の形式に合わせる)。torch が必要
 結果は <データ>.sent.<方式>.<モデル名>.jsonl に1文ずつ書くので、2回目からは計算を省く(API の費用もかからない)。
@@ -121,16 +122,22 @@ class Systems:
             self.lattice_dir = model_dir
         return self.lattice_conv.convert(context[-64:], reading)
 
-    def gen(self, model_dir, context, reading):
+    def generator(self, model_dir):
         if getattr(self, "gen_dir", None) != model_dir:
             from train_gen import Generator
             self.gen_model = Generator(model_dir)
             self.gen_dir = model_dir
-        return self.gen_model.convert(context, reading)
+        return self.gen_model
 
     def run(self, system, context, reading):
         if system.startswith("gen:"):
-            return self.gen(system[4:], context, reading), []
+            return self.generator(system[4:]).convert(context, reading), []
+        if system.startswith("genc:"):
+            if not hasattr(self, "lattice_builder"):
+                from lattice import LatticeBuilder
+                self.lattice_builder = LatticeBuilder()
+            edges = self.lattice_builder.build(reading)
+            return self.generator(system[5:]).convert_constrained(context, reading, edges), []
         if system.startswith("lattice:"):
             return self.lattice(system[8:], context, reading), []
         if system.startswith("zenz-"):
@@ -176,7 +183,7 @@ def main():
     print(f"データ {args.data}: {len(items)} 文")
     for system in args.systems.split(","):
         tag = system if system in ("mozc", "api") or system.startswith("zenz-") else f"{system}.{model_tag}"
-        if system.startswith(("lattice:", "gen:")):
+        if system.startswith(("lattice:", "gen:", "genc:")):
             kind, path = system.split(":", 1)
             tag = kind + "." + os.path.basename(os.path.normpath(path))
         if system == "mixed":

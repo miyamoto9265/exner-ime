@@ -130,6 +130,70 @@ class Generator:
     def convert(self, context, reading):
         return self.convert_batch([(context, reading)])[0]
 
+    def pieces(self):
+        if not hasattr(self, "_pieces"):
+            self._pieces = [None if p.startswith("<") and p.endswith(">") else p
+                            for p in self.tok.convert_ids_to_tokens(list(range(len(self.tok))))]
+        return self._pieces
+
+    @torch.inference_mode()
+    def convert_constrained(self, context, reading, edges, topk=64):
+        """出力を、読みのラティス(tools/lattice.py の辺)のどれかの道筋の表記に縛って、貪欲法で変換する。
+        各歩で点数の高いトークンから順に、道筋を続けられる最初のものを選ぶ。終わりは読みを使い切ったときだけ許す。"""
+        n = len(reading)
+        by_start = {}
+        for st, en, w, _ in edges:
+            by_start.setdefault(st, set()).add((en, w))
+        states = {(0, None, 0)}   # (位置, 途中の語, 語の中で進んだ文字数)。語の途中なら位置は語の終わり
+
+        def advance(states, text):
+            for ch in text:
+                nxt = set()
+                for pos, w, o in states:
+                    if w is None:
+                        for en, w2 in by_start.get(pos, ()):
+                            if w2[0] == ch:
+                                nxt.add((en, None, 0) if len(w2) == 1 else (en, w2, 1))
+                    elif w[o] == ch:
+                        nxt.add((pos, None, 0) if o + 1 == len(w) else (pos, w, o + 1))
+                states = nxt
+                if not states:
+                    break
+            return states
+
+        pieces, eos = self.pieces(), self.tok.eos_token_id
+        inp = torch.tensor([self.enc.prompt(context, reading)], device=self.dev)
+        past, out = None, []
+        for _ in range(2 * n + 8):
+            o = self.model(input_ids=inp, past_key_values=past, use_cache=True)
+            past = o.past_key_values
+            logits = o.logits[0, -1]
+            chosen = None
+            for order in (logits.topk(topk).indices.tolist(), logits.argsort(descending=True).tolist()):
+                for t in order:
+                    if t == eos:
+                        if (n, None, 0) in states:
+                            chosen = t
+                            break
+                        continue
+                    piece = pieces[t]
+                    if not piece:
+                        continue
+                    piece = piece.lstrip("▁") if not out else piece
+                    if not piece or "▁" in piece:
+                        continue
+                    nxt = advance(states, piece)
+                    if nxt:
+                        chosen, states = t, nxt
+                        break
+                if chosen is not None:
+                    break
+            if chosen is None or chosen == eos:
+                break
+            out.append(chosen)
+            inp = torch.tensor([[chosen]], device=self.dev)
+        return self.tok.decode(out, skip_special_tokens=True).strip()
+
     @torch.inference_mode()
     def score(self, context, reading, cands):
         """候補ごとの log P(候補 </s> | 文脈, 読み)。全候補を1回の計算でまとめて採点する。"""
