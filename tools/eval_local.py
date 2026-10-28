@@ -4,7 +4,8 @@
                                     [--target 0.995] [--limit N]
   --torch: ONNX ではなく torch で採点する(GPU があれば使う。HF のモデル名か、学習したモデルのフォルダー)
   データ: tools/make_homophone_data.py の出力(.jsonl)か、hard_cases.json の形([文脈, 読み, 候補, 正解] の配列)
-対象は候補が2つ以上あり、正解が候補に入っている文節。正解は元の文の表記(表記ゆれも間違いに数える)。
+対象は候補が2つ以上あり、正解が候補に入っている文節。正解は元の文の表記。既定では表記ゆれ(見て／みて など、
+tools/notation.py)も正解に数える。--strict を付けると、表記まで同じときだけ正解。
 文節ごとの採点結果を <データ>.<モデル名>.scores.jsonl に取っておき、2回目からは採点を省く。
 
 出力:
@@ -110,9 +111,14 @@ def decisions(rows, weight):
     return out
 
 
+def correct(pred, gold):
+    """既定では表記ゆれを正解に数える(tools/notation.py)。--strict なら表記まで同じときだけ。"""
+    return pred == gold
+
+
 def at(rows, dec, margin):
     decided = [(r, top) for r, (top, m) in zip(rows, dec) if m >= margin]
-    right = sum(top == r[2] for r, top in decided)
+    right = sum(correct(top, r[2]) for r, top in decided)
     return len(decided), right, decided
 
 
@@ -123,7 +129,12 @@ def main():
     ap.add_argument("--torch", help="torch で採点するモデル(HF のモデル名かフォルダー)")
     ap.add_argument("--target", type=float, default=0.995)
     ap.add_argument("--limit", type=int, default=0, help="先頭から N 文だけ使う")
+    ap.add_argument("--strict", action="store_true", help="表記ゆれ(見て／みて など)も外れに数える")
     args = ap.parse_args()
+    global correct
+    if not args.strict:
+        from notation import same_word
+        correct = same_word
 
     examples = load_examples(args.data)
     if args.limit:
@@ -137,14 +148,15 @@ def main():
         model = TorchModel(args.torch) if args.torch else local_lm.Model(args.model_dir)
     rows = score_all(examples, model, cache)
     n = len(rows)
-    print(f"データ {args.data}: {len(examples)} 文、対象の文節 {n}")
-    print(f"Mozc の1位の正解率 {sum(r[1] == r[2] for r in rows) / n:.1%}"
-          f"(1位が違う文節 {sum(r[1] != r[2] for r in rows)})")
+    print(f"データ {args.data}: {len(examples)} 文、対象の文節 {n}"
+          f"({'表記まで同じときだけ正解' if args.strict else '表記ゆれも正解に数える'})")
+    mozc_ok = [correct(r[1], r[2]) for r in rows]
+    print(f"Mozc の1位の正解率 {sum(mozc_ok) / n:.1%}(1位が違う文節 {n - sum(mozc_ok)})")
 
     print(f"\n重み  1位の正解率  精度{args.target:.1%}以上の最小しきい値  手元で決める割合")
     for w in WEIGHTS:
         dec = decisions(rows, w)
-        acc = sum(top == r[2] for r, (top, _) in zip(rows, dec)) / n
+        acc = sum(correct(top, r[2]) for r, (top, _) in zip(rows, dec)) / n
         best = None
         for m in MARGINS:
             k, right, _ = at(rows, dec, m)
@@ -156,14 +168,14 @@ def main():
 
     dec = decisions(rows, local_lm.PRIOR_WEIGHT)
     k, right, decided = at(rows, dec, local_lm.MARGIN)
-    broke = sum(top != r[2] and r[1] == r[2] for r, top in decided)
-    fixed = sum(top == r[2] and r[1] != r[2] for r, top in decided)
+    broke = sum(not correct(top, r[2]) and correct(r[1], r[2]) for r, top in decided)
+    fixed = sum(correct(top, r[2]) and not correct(r[1], r[2]) for r, top in decided)
     pending = {r[0] for r, (_, m) in zip(rows, dec) if m < local_lm.MARGIN}
     print(f"\n今の設定(重み {local_lm.PRIOR_WEIGHT}、しきい値 {local_lm.MARGIN}):"
           f" 手元で決める {k}/{n} = {k / n:.1%}、精度 {right / max(k, 1):.2%}")
     print(f"  Mozc の1位を壊した {broke}、直した {fixed}")
     print(f"  API に聞かずに済む文 {1 - len(pending) / len(examples):.1%}")
-    misses = [(r, top) for r, top in decided if top != r[2]]
+    misses = [(r, top) for r, top in decided if not correct(top, r[2])]
     if misses:
         print("  手元で決めて外した例:")
         for r, top in misses[:15]:
