@@ -16,7 +16,7 @@ DICT_PATH = os.path.join(ROAMING, "user_dict.json")
 LOG_PATH = os.path.join(LOCAL, "exner.log")
 
 DEFAULTS = {
-    "ai_enabled": True,  # AI で並べ替える(API キーがあるときだけ効く)
+    "ai_enabled": True,  # 手元のモデルで、文脈に合う順に並べ替える
     "start_on": True,    # 日本語入力から始める
     "welcomed": False,
 }

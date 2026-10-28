@@ -59,7 +59,6 @@ Filename: "{app}\{#ExeName}.exe"; Description: "{#AppName} を起動する"; Fla
 [UninstallRun]
 Filename: "{cmd}"; Parameters: "/C taskkill /IM {#ExeName}.exe /F"; Flags: runhidden; RunOnceId: "StopApp"
 Filename: "{app}\{#ExeName}.exe"; Parameters: "--unsetup"; Flags: runhidden waituntilterminated; RunOnceId: "Unsetup"
-Filename: "{app}\{#ExeName}.exe"; Parameters: "--remove-key"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveKey"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"

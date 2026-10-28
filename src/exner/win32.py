@@ -308,49 +308,6 @@ def hide(hwnd):
     user32.ShowWindow(hwnd, SW_HIDE)
 
 
-# ---------------------------------------------------------------- 資格情報マネージャー
-
-class CREDENTIALW(ctypes.Structure):
-    _fields_ = [("Flags", wintypes.DWORD), ("Type", wintypes.DWORD), ("TargetName", wintypes.LPWSTR),
-                ("Comment", wintypes.LPWSTR), ("LastWritten", wintypes.FILETIME),
-                ("CredentialBlobSize", wintypes.DWORD), ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
-                ("Persist", wintypes.DWORD), ("AttributeCount", wintypes.DWORD), ("Attributes", wintypes.LPVOID),
-                ("TargetAlias", wintypes.LPWSTR), ("UserName", wintypes.LPWSTR)]
-
-
-CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE = 1, 2
-advapi32.CredWriteW.argtypes = [ctypes.POINTER(CREDENTIALW), wintypes.DWORD]
-advapi32.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                               ctypes.POINTER(ctypes.POINTER(CREDENTIALW))]
-advapi32.CredDeleteW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
-advapi32.CredFree.argtypes = [wintypes.LPVOID]
-
-
-def cred_write(target, secret):
-    blob = secret.encode("utf-16-le")
-    buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
-    cred = CREDENTIALW(Type=CRED_TYPE_GENERIC, TargetName=target, CredentialBlobSize=len(blob),
-                       CredentialBlob=ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)),
-                       Persist=CRED_PERSIST_LOCAL_MACHINE, UserName="ExnerIME")
-    if not advapi32.CredWriteW(ctypes.byref(cred), 0):
-        raise OSError(ctypes.get_last_error(), "CredWrite failed")
-
-
-def cred_read(target):
-    p = ctypes.POINTER(CREDENTIALW)()
-    if not advapi32.CredReadW(target, CRED_TYPE_GENERIC, 0, ctypes.byref(p)):
-        return None
-    try:
-        c = p.contents
-        return ctypes.string_at(c.CredentialBlob, c.CredentialBlobSize).decode("utf-16-le")
-    finally:
-        advapi32.CredFree(p)
-
-
-def cred_delete(target):
-    advapi32.CredDeleteW(target, CRED_TYPE_GENERIC, 0)
-
-
 # ---------------------------------------------------------------- 起動・多重起動
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"

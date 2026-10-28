@@ -3,17 +3,18 @@
 アプリに読み込まれた入力方式 (tip/tip.cpp) から、名前付きパイプでキーが届く。
   TEST  … このキーを Exner IME が受け取るか(状態は変えない)
   KEY   … キーを処理し、「確定する文字」と「入力中の文字」を返す
-  STATE … いまの状態を返す(AI の結果が後から届いたとき、入力方式が取りに来る)
-AI の通信はワーカー、画面は UI スレッドで行う。
+  STATE … いまの状態を返す(並べ替えの結果が後から届いたとき、入力方式が取りに来る)
+変換と並べ替えはワーカー、画面は UI スレッドで行う。
 """
 import json
 import logging
+import math
 import os
 import threading
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from . import ai
+from . import local_lm
 from .config import DICT_PATH
 from .romaji import Romaji, to_katakana
 
@@ -49,6 +50,7 @@ class Segment:
     def __init__(self, reading, cands):
         self.reading, self.cands, self.idx = reading, list(cands), 0
         self.probs, self.touched, self.base_top, self.ai_moved = None, False, cands[0], False
+        self.learned = False  # 選び直して覚えた変換がある
 
     @property
     def text(self):
@@ -286,7 +288,7 @@ class Engine:
         with self.lock:
             entry = self.cache.get(key)
             if entry is None:
-                entry = {"cands": None, "ai": None, "ai_error": None, "ai_on": self.ai_enabled}
+                entry = {"cands": None, "ai": None, "ai_on": self.ai_enabled}
                 self.cache[key] = entry
                 while len(self.cache) > 300:
                     self.cache.popitem(last=False)
@@ -308,14 +310,13 @@ class Engine:
             self.ai_job(key, entry, context)
 
     def ai_job(self, key, entry, context):
-        def on_local(result):  # 手元のモデルで決めた分を先に見せる
-            entry["ai"] = result
-            self.on_result(key)
+        if local_lm.loading():  # 起動直後: 読み込みが終わってから、次に同じ変換をしたときに並べ替える
+            entry["ai_on"] = False
+            return
         try:
-            entry["ai"] = ai.rerank(context, entry["cands"], on_local)
-        except Exception as e:
-            entry["ai_error"] = "AI に接続できません" if isinstance(e, OSError) else "AI を使えません"
-            log.warning("rerank failed: %s", e)
+            entry["ai"] = local_lm.rerank(context, entry["cands"])
+        except Exception:
+            log.exception("rerank failed")
         self.on_result(key)
 
     def start_conversion(self, readings, auto=True):
@@ -359,14 +360,13 @@ class Engine:
                     self.apply_ai(seg, p)
             if any(s.ai_moved for s in self.segments):
                 self.ai_note = "文脈で並べ替えました"
-        elif entry["ai_error"]:
-            self.ai_note = entry["ai_error"]
 
     def apply_learning(self, seg):
         counts = self.learned.get(seg.reading)
         if counts:
             best = max(counts, key=counts.get)
-            if best in seg.cands and seg.cands[0] != best:
+            if best in seg.cands:
+                seg.learned = True
                 seg.cands.remove(best)
                 seg.cands.insert(0, best)
         seg.base_top = seg.cands[0]
@@ -377,10 +377,8 @@ class Engine:
         seg.cands.sort(key=lambda c: -p.get(c, 0))
         seg.probs = p
         top = seg.cands[0]
-        # 自信がないときは元の1位を残す(例: 「電話があって」を「会って」にしてしまう)。
-        # 手元のモデルが決めたものは、1位と2位の差で確かめ済み
-        if top != base and not getattr(p, "local", False) and (
-                p.get(top, 0) < ai.MIN_PROB or p.get(top, 0) - p.get(base, 0) < ai.MIN_MARGIN):
+        # 覚えた変換は、モデルが確実なとき(対数確率の差が MARGIN 以上)だけ入れ替える
+        if top != base and seg.learned and math.log(p[top] / max(p.get(base, 0), 1e-300)) < local_lm.MARGIN:
             seg.cands.remove(base)
             seg.cands.insert(0, base)
         seg.ai_moved = seg.cands[0] != base
