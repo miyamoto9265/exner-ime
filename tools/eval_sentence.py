@@ -10,6 +10,7 @@
   local  … 手元のモデル(local_lm)の1位。どの文節も手元で決める
   mixed  … 手元のモデルで1位と2位の差が --margin 以上なら手元、それ以外は API の1位
   api    … すべての文節を API の1位(IME と同じリクエスト)
+  lattice:<フォルダー> … tools/train_lattice.py で学習したラティス型モデル。torch が必要
   zenz-xsmall / zenz-small / zenz-medium … Zenzai のモデル zenz-v2.5(Miwa-Keita、CC BY-SA 4.0)に、文全体の
            変換を貪欲法で生成させる(辞書による制約や下書きなし。Zenzai 本体の入力の形式に合わせる)。torch が必要
 結果は <データ>.sent.<方式>.<モデル名>.jsonl に1文ずつ書くので、2回目からは計算を省く(API の費用もかからない)。
@@ -112,7 +113,16 @@ class Systems:
         text = self.zenz_tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True)
         return text.split("")[0].strip()
 
+    def lattice(self, model_dir, context, reading):
+        if getattr(self, "lattice_dir", None) != model_dir:
+            from train_lattice import Converter as LatticeConverter
+            self.lattice_conv = LatticeConverter(model_dir)
+            self.lattice_dir = model_dir
+        return self.lattice_conv.convert(context[-64:], reading)
+
     def run(self, system, context, reading):
+        if system.startswith("lattice:"):
+            return self.lattice(system[8:], context, reading), []
         if system.startswith("zenz-"):
             return self.zenz(system[5:], context, reading), []
         segs = self.conv.convert([reading])
@@ -156,6 +166,8 @@ def main():
     print(f"データ {args.data}: {len(items)} 文")
     for system in args.systems.split(","):
         tag = system if system in ("mozc", "api") or system.startswith("zenz-") else f"{system}.{model_tag}"
+        if system.startswith("lattice:"):
+            tag = "lattice." + os.path.basename(os.path.normpath(system[8:]))
         if system == "mixed":
             tag += f".m{args.margin:g}"
         cache = f"{args.data}.sent.{tag}.{len(items)}.jsonl"
