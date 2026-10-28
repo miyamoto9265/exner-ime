@@ -1,10 +1,18 @@
 # PyInstaller の設定。build.ps1 から使う。
+import glob
 import importlib.util
 import os
+import sys
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 mozc_dic = os.path.join(list(importlib.util.find_spec("mozcpy").submodule_search_locations)[0], "dic")
 site = os.path.dirname(os.path.dirname(mozc_dic))
+ort = os.path.join(site, "onnxruntime")
+# 同梱するもののライセンス(THIRD_PARTY_NOTICES.txt から参照する)
+licenses = [(os.path.join(sys.base_prefix, "LICENSE.txt"), os.path.join("licenses", "python")),
+            (os.path.join(ort, "LICENSE"), os.path.join("licenses", "onnxruntime")),
+            (os.path.join(ort, "ThirdPartyNotices.txt"), os.path.join("licenses", "onnxruntime")),
+            (glob.glob(os.path.join(site, "numpy-*.dist-info", "LICENSE.txt"))[0], os.path.join("licenses", "numpy"))]
 
 a = Analysis(
     [os.path.join(ROOT, "src", "exner", "__main__.py")],
@@ -14,7 +22,7 @@ a = Analysis(
            (os.path.join(ROOT, "assets", "app.ico"), "assets"),
            (os.path.join(ROOT, "assets", "tray_on.ico"), "assets"),
            (os.path.join(ROOT, "assets", "tray_off.ico"), "assets"),
-           (os.path.join(ROOT, "models", "lm"), os.path.join("models", "lm"))],
+           (os.path.join(ROOT, "models", "lm"), os.path.join("models", "lm"))] + licenses,
     hiddenimports=["MeCab"],
     excludes=["mozcpy", "medie", "unittest", "pydoc", "xmlrpc", "lib2to3", "distutils", "setuptools"],
 )

@@ -9,7 +9,7 @@ from ctypes import wintypes
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from exner import ai, engine as engine_mod, local_lm, win32  # noqa: E402
+from exner import engine as engine_mod, local_lm, win32  # noqa: E402
 from exner.config import Settings  # noqa: E402
 from exner.converter import Converter  # noqa: E402
 from exner.romaji import Romaji  # noqa: E402
@@ -114,8 +114,9 @@ class EngineTest(unittest.TestCase):
         cls.converter = Converter()
 
     def setUp(self):
-        self.saved_rerank = ai.rerank
-        ai.rerank = lambda ctx, segs, on_local=None: None
+        self.saved = local_lm.rerank, local_lm.loading
+        local_lm.rerank = lambda ctx, segs: [None] * len(segs)
+        local_lm.loading = lambda: False
         engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
         settings = FakeSettings()
         settings["ai_enabled"] = False
@@ -124,7 +125,7 @@ class EngineTest(unittest.TestCase):
         self.app = FakeApp(self.e)
 
     def tearDown(self):
-        ai.rerank = self.saved_rerank
+        local_lm.rerank, local_lm.loading = self.saved
 
     def test_composition_and_commit(self):
         self.app.type("tesuto")
@@ -187,18 +188,35 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.e.display_text(), "さ")
         self.assertEqual(self.e.handle("1:1", "STATE"), "0\t\t")
 
-    def test_ai_needs_confidence(self):
-        seg = engine_mod.Segment("あって", ["あって", "会って", "合って"])
-        engine_mod.Engine.apply_ai(seg, {"会って": 0.64, "あって": 0.25, "合って": 0.08})
-        self.assertEqual(seg.text, "あって")
-        seg = engine_mod.Segment("あう", ["合う", "会う"])
-        engine_mod.Engine.apply_ai(seg, {"会う": 0.98, "合う": 0.01})
+    def test_ai_reorders(self):
+        seg = engine_mod.Segment("あう", ["合う", "会う", "遭う"])
+        engine_mod.Engine.apply_ai(seg, {"会う": 0.6, "合う": 0.3, "遭う": 0.1})
         self.assertEqual(seg.text, "会う")
         self.assertTrue(seg.ai_moved)
 
+    def test_learned_choice_needs_a_sure_model(self):
+        seg = engine_mod.Segment("あう", ["合う", "会う"])
+        seg.learned = True
+        engine_mod.Engine.apply_ai(seg, {"会う": 0.9, "合う": 0.1})
+        self.assertEqual(seg.text, "合う")  # 覚えた変換を残す
+        seg = engine_mod.Segment("あう", ["合う", "会う"])
+        seg.learned = True
+        engine_mod.Engine.apply_ai(seg, {"会う": 0.999, "合う": 0.0009})  # 差は log(1110) > 6
+        self.assertEqual(seg.text, "会う")
+
+    def test_rerank_waits_for_model(self):
+        self.e.settings["ai_enabled"] = True
+        local_lm.loading = lambda: True
+        key, entry = self.e.ensure(["あう"], "")
+        for _ in range(200):
+            if entry["cands"] and not entry["ai_on"]:
+                break
+            time.sleep(0.01)
+        self.assertFalse(entry["ai_on"])  # 読み込み後にもう一度並べ替える
+
     def test_late_ai_result_is_pushed(self):
         self.e.settings["ai_enabled"] = True
-        ai.rerank = lambda ctx, segs, on_local=None: [{"会う": 0.98, "合う": 0.01} if r == "あう" else None for r, _ in segs]
+        local_lm.rerank = lambda ctx, segs: [{"会う": 0.98, "合う": 0.01} if r == "あう" else None for r, _ in segs]
         self.app.type("au ")
         for _ in range(200):
             if self.pushed:
@@ -210,40 +228,23 @@ class EngineTest(unittest.TestCase):
 
 
 class LocalModelTest(unittest.TestCase):
-    """手元のモデルで決められる文節は API に聞かず、迷う文節だけ聞くこと。"""
+    """手元のモデルが文脈で候補を選ぶこと。"""
 
     @classmethod
     def setUpClass(cls):
         if not local_lm.load():
             raise unittest.SkipTest("models/lm がない(python tools/export_lm.py で作る)")
 
-    def test_clear_case_is_decided_locally(self):
-        segs = [("あう", ["合う", "会う", "遭う", "逢う"])]
-        p = local_lm.decide("先週から連絡が取れずに心配していたが、来週の金曜日に駅前の喫茶店で", segs)[0]
-        self.assertIsNotNone(p)
-        self.assertEqual(max(p, key=p.get), "会う")
-        self.assertTrue(p.local)
+    def test_context_picks_candidate(self):
+        segs = [("あう", ["合う", "会う", "遭う", "逢う"]), ("、", ["、"])]
+        p = local_lm.rerank("先週から連絡が取れずに心配していたが、来週の金曜日に駅前の喫茶店で", segs)
+        self.assertEqual(max(p[0], key=p[0].get), "会う")
+        self.assertAlmostEqual(sum(p[0].values()), 1.0)
+        self.assertIsNone(p[1])  # 候補が1つの文節は並べ替えない
 
-    def test_only_unsure_segments_go_to_api(self):
-        segs = [("あう", ["合う", "会う", "遭う", "逢う"]), ("はやい", ["早い", "速い"]), ("、", ["、"])]
-        local = local_lm.decide("来週の金曜日に駅前の喫茶店で", segs)
-        asked, early = [], []
-        saved_api, saved_key = ai._ask_api, ai.get_key
-        ai._ask_api = lambda key, ctx, s, ask: asked.extend(ask) or [{"速い": 0.9, "早い": 0.1} for _ in ask]
-        ai.get_key = lambda: "sk-test"
-        try:
-            result = ai.rerank("来週の金曜日に駅前の喫茶店で", segs, early.append)
-        finally:
-            ai._ask_api, ai.get_key = saved_api, saved_key
-        self.assertEqual(asked, [i for i in (0, 1) if local[i] is None])
-        self.assertIsNone(result[2])
-        if any(local):
-            self.assertEqual(early, [local])
-
-    def test_local_result_skips_api_confidence_rule(self):
-        seg = engine_mod.Segment("あう", ["合う", "会う", "遭う"])
-        engine_mod.Engine.apply_ai(seg, local_lm.Probs({"会う": 0.7, "合う": 0.2, "遭う": 0.1}))
-        self.assertEqual(seg.text, "会う")
+    def test_every_segment_is_scored(self):
+        segs = [("あう", ["合う", "会う"]), ("はやい", ["早い", "速い"])]
+        self.assertTrue(all(local_lm.rerank("来週の金曜日に駅前の喫茶店で", segs)))
 
 
 class PipeTest(unittest.TestCase):
