@@ -228,6 +228,34 @@ def viterbi(n, start, end, words, scores):
     return "".join(reversed(out))
 
 
+def kbest(n, start, end, words, scores, k):
+    """点数の高い順に、表記の異なる文を k 本まで [(点数, 文)]。各位置で上位 2k の道筋を残す。"""
+    keep = 2 * k
+    best = [[] for _ in range(n + 1)]   # 位置ごとに [(点数, 辺, 前の位置での順位)]
+    best[0] = [(0.0, -1, -1)]
+    by_end = [[] for _ in range(n + 1)]
+    for j in range(len(start)):
+        by_end[end[j]].append(j)
+    for e in range(1, n + 1):
+        cand = [(b[0] + scores[j], j, r) for j in by_end[e] for r, b in enumerate(best[start[j]])]
+        cand.sort(key=lambda x: -x[0])
+        best[e] = cand[:keep]
+    out, seen = [], set()
+    for sc, j, r in best[n]:
+        words_rev, p, jj, rr = [], n, j, r
+        while jj >= 0:
+            words_rev.append(words[jj])
+            p = start[jj]
+            _, jj, rr = best[p][rr]
+        text = "".join(reversed(words_rev))
+        if text not in seen:
+            seen.add(text)
+            out.append((float(sc), text))
+            if len(out) == k:
+                break
+    return out
+
+
 def to_device(batch, dev):
     return {k: v.to(dev) if torch.is_tensor(v) else v for k, v in batch.items()}
 
@@ -272,6 +300,9 @@ class Converter:
         self.lattice = LatticeBuilder()
 
     def convert(self, context, reading):
+        return self.nbest(context, reading, 1)[0][1]
+
+    def nbest(self, context, reading, k):
         edges = self.lattice.build(reading)
         ex = {"ctx": context, "reading": reading, "gold": "",
               "start": np.array([e[0] for e in edges]), "end": np.array([e[1] for e in edges]),
@@ -280,7 +311,8 @@ class Converter:
               "gold_from": np.zeros(0, dtype=np.int64), "gold_to": np.zeros(0, dtype=np.int64)}
         with torch.inference_mode():
             sc = self.model.edge_scores(to_device(self.coll([ex]), self.dev)).float().cpu().numpy()
-        return viterbi(len(reading), ex["start"], ex["end"], ex["word"], sc)
+        out = kbest(len(reading), ex["start"], ex["end"], ex["word"], sc, k)
+        return out or [(0.0, reading)]
 
 
 def evaluate(model, coll, path, dev, limit=1000):
