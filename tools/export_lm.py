@@ -2,7 +2,8 @@
 
 使い方: python tools/export_lm.py [--model models/lm-ft-e1] [--out models/lm]
   --model には HF のモデル名か、学習したモデルのフォルダー(tools/train_lm.py の出力)を渡す。
-  既定では、配布するモデル(ファインチューニング後、int8。一部の層は fp32 のまま)を作る。
+  既定では、配布するモデル exner-rerank-gpt2-small-ja-int8(ファインチューニング後、int8。一部の層は fp32 のまま)を作る。
+  学習直後の fp32 のもの(models/lm-ft-e1)は exner-rerank-gpt2-small-ja と呼び、配布しない。
   必要: torch、transformers、onnx、onnxscript、onnxruntime(書き出しのときだけ。配布物には入らない)
 
 グラフは文脈の KV キャッシュを受け取り、返す。候補ごとに文脈を計算し直さないため:
