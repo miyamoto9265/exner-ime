@@ -1,8 +1,9 @@
-"""手元の小さな言語モデル(rinna/japanese-gpt2-small を int8 の ONNX にしたもの)で候補を採点する。
+"""手元の小さな言語モデルで候補を採点する。
+モデルは rinna/japanese-gpt2-small を候補の比較でファインチューニングし(tools/train_lm.py)、
+ONNX の int8 にしたもの(tools/export_lm.py で models/lm/ に作る)。無いときや読み込み中は何も決めない(API に任せる)。
 
 採点: log P(候補 + 後ろの文節 | 前の文脈) - PRIOR_WEIGHT * log P(候補 | 文頭)。
-後ろの項で、文脈に関係なくよく出る語を割り引く。1位と2位の差が MARGIN 以上なら、その文節は手元で決める。
-モデルは tools/export_lm.py で models/lm/ に作る。無いときや読み込み中は何も決めない(API に任せる)。
+後ろの項は、文脈に関係なくよく出る語を割り引く。1位と2位の差が MARGIN 以上なら、その文節は手元で決める。
 """
 import logging
 import math
@@ -14,10 +15,11 @@ from .config import resource_path
 
 log = logging.getLogger(__name__)
 MODEL_DIR = resource_path("models", "lm")
-MARGIN = 2.0
-# 1(そのままの PMI)だと「帰納」「云いました」のような珍しい表記を持ち上げすぎる。
-# 0.5 なら hard_cases.json と入力の記録の計 145 文節で、手元で決めた 87 件のうち 86 件が正解だった
-PRIOR_WEIGHT = 0.5
+# tools/eval_local.py で、手元で決めた文節の精度が 99.5% 以上になるように決めた。
+# test(CulturaX の 1987 文、15668 文節)で 74.0% の文節を手元で決め、精度 99.54%。
+# ファインチューニング後は、文頭からの確率で割り引かない(重み 0)のがどの精度でもいちばん良かった
+MARGIN = 6.0
+PRIOR_WEIGHT = 0.0
 MAX_CANDS = 8      # 採点する候補の数(Mozc の順で上から)
 MAX_CONTEXT = 64   # 前の文脈として使うトークン数
 BOS = 1
@@ -78,17 +80,19 @@ class Model:
                     self.priors.popitem(last=False)
         return [found[c] for c in cands]
 
-    def parts(self, context, segments, i):
-        """i 番目の文節の (候補, 文脈ありの対数確率, 文頭からの対数確率)。前後の文節は今の1位で埋める。"""
+    def parts(self, context, segments, i, prior=True):
+        """i 番目の文節の (候補, 文脈ありの対数確率, 文頭からの対数確率)。前後の文節は今の1位で埋める。
+        prior が偽なら、文頭からの対数確率は計算せずに 0 を返す。"""
         left = context + "".join(c[0] for _, c in segments[:i])
         right = "".join(c[0] for _, c in segments[i + 1:])
         cands = segments[i][1][:MAX_CANDS]
         ctx = [BOS] + self.encode(left)[-MAX_CONTEXT:] if left else [BOS]
-        return cands, self.continuations(ctx, [self.encode(c + right) for c in cands]), self.prior(cands)
+        cond = self.continuations(ctx, [self.encode(c + right) for c in cands])
+        return cands, cond, self.prior(cands) if prior else [0.0] * len(cands)
 
     def scores(self, context, segments, i):
         """i 番目の文節の候補ごとの点数。"""
-        cands, cond, prior = self.parts(context, segments, i)
+        cands, cond, prior = self.parts(context, segments, i, prior=PRIOR_WEIGHT != 0)
         return {c: a - PRIOR_WEIGHT * b for c, a, b in zip(cands, cond, prior)}
 
 
