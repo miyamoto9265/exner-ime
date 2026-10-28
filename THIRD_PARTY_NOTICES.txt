@@ -25,9 +25,11 @@ PyInstaller (ブートローダー)
   https://pyinstaller.org/
   GPL-2.0 (配布物への同梱を認める例外付き)
 
-rinna/japanese-gpt2-small (ONNX 形式・int8 に変換して同梱)
+rinna/japanese-gpt2-small
   https://huggingface.co/rinna/japanese-gpt2-small
   MIT License — Copyright (c) rinna Co., Ltd.
+  同梱しているのは、これを元に Exner IME で作った exner-rerank-gpt2-small-ja-int8 です
+  (候補の比較でファインチューニングし、ONNX 形式・int8 に変換したもの)。rinna 社の公式モデルではありません。
 
 ONNX Runtime 1.20.1
   https://github.com/microsoft/onnxruntime

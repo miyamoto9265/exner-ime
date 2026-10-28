@@ -1,6 +1,6 @@
-"""手元の小さな言語モデルで候補を採点する。
+"""手元の言語モデル exner-rerank-gpt2-small-ja-int8 で候補を採点する。
 モデルは rinna/japanese-gpt2-small を候補の比較でファインチューニングし(tools/train_lm.py)、
-ONNX の int8 にしたもの(tools/export_lm.py で models/lm/ に作る)。無いときや読み込み中は何も決めない(API に任せる)。
+ONNX の int8 にしたもの(tools/export_lm.py で models/lm/ に作る)。rinna 社の公式モデルではない。無いときや読み込み中は何も決めない(API に任せる)。
 
 採点: log P(候補 + 後ろの文節 | 前の文脈) - PRIOR_WEIGHT * log P(候補 | 文頭)。
 後ろの項は、文脈に関係なくよく出る語を割り引く。1位と2位の差が MARGIN 以上なら、その文節は手元で決める。
