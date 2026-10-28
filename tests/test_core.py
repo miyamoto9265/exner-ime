@@ -242,6 +242,12 @@ class LocalModelTest(unittest.TestCase):
         self.assertAlmostEqual(sum(p[0].values()), 1.0)
         self.assertIsNone(p[1])  # 候補が1つの文節は並べ替えない
 
+    def test_close_call_keeps_mozc_top(self):
+        segs = Converter().convert(["あしたえきまえでたなかさんとあう"], True)
+        p = local_lm.rerank("テスト中", segs)
+        self.assertEqual(max(p[0], key=p[0].get), "明日")  # モデルだけなら「朝」
+        self.assertEqual(max(p[-1], key=p[-1].get), "会う")
+
     def test_every_segment_is_scored(self):
         segs = [("あう", ["合う", "会う"]), ("はやい", ["早い", "速い"])]
         self.assertTrue(all(local_lm.rerank("来週の金曜日に駅前の喫茶店で", segs)))
@@ -251,6 +257,8 @@ class PipeTest(unittest.TestCase):
     """実際の名前付きパイプで、入力方式と同じやりとりができるか。"""
 
     def test_round_trip(self):
+        if ctypes.WinDLL("kernel32").WaitNamedPipeW(win32.pipe_name(), 1):
+            self.skipTest("Exner IME が動いていて、同じパイプを使っている")
         server = win32.PipeServer(lambda client, line: f"{client}|{line}")
         server.start()
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
