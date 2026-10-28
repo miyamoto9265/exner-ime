@@ -1,0 +1,220 @@
+"""生成型の変換モデルを学習する。日本語で事前学習済みの小さな言語モデルに、
+「前の文脈 <読み> カタカナの読み <出力> 表記 </s>」の並びで、表記の部分だけを予測させる。
+
+データは tools/make_gen_data.py の出力(<data>/train-*.jsonl.gz、dev-0000.jsonl.gz)。
+一定の歩数ごとに dev の文を貪欲法で変換し、文正解率を出して保存する。
+
+使い方: python tools/train_gen.py [--base llm-jp/llm-jp-3-150m] [--data data/gen] [--out models/gen-v1]
+                                 [--steps 150000] [--batch 128] [--lr 3e-4]
+  必要: torch、transformers(GPU)。変換は Generator(フォルダー).convert(文脈, 読み)。
+"""
+import argparse
+import glob
+import gzip
+import json
+import math
+import os
+import random
+import time
+
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+BASE = "llm-jp/llm-jp-3-150m"
+READING, OUTPUT = "<読み>", "<出力>"
+MAX_CONTEXT = 40     # 文脈として使う文字数(後ろから)
+MAX_LEN = 256
+
+
+def to_katakana(s):
+    return "".join(chr(ord(c) + 0x60) if "ぁ" <= c <= "ゖ" else c for c in s)
+
+
+def setup_tokenizer(tok):
+    tok.add_special_tokens({"additional_special_tokens": [READING, OUTPUT]})
+    return tok.convert_tokens_to_ids(READING), tok.convert_tokens_to_ids(OUTPUT)
+
+
+class Encoder:
+    def __init__(self, tok):
+        self.tok = tok
+        self.r_id, self.o_id = setup_tokenizer(tok) if READING not in tok.get_vocab() else (
+            tok.convert_tokens_to_ids(READING), tok.convert_tokens_to_ids(OUTPUT))
+        self.bos = [tok.bos_token_id] if tok.bos_token_id is not None else []
+
+    def prompt(self, context, reading):
+        ids = self.bos + self.tok.encode(context[-MAX_CONTEXT:], add_special_tokens=False) if context else self.bos
+        return ids + [self.r_id] + self.tok.encode(to_katakana(reading), add_special_tokens=False) + [self.o_id]
+
+    def example(self, ex):
+        p = self.prompt(ex["ctx"], ex["reading"])
+        out = self.tok.encode(ex["surface"], add_special_tokens=False) + [self.tok.eos_token_id]
+        ids = (p + out)[:MAX_LEN]
+        return ids, len(p)
+
+
+class Stream(torch.utils.data.IterableDataset):
+    """学習データを、ばらした順に読み続ける。DataLoader の各プロセスは別のファイルを受け持つ。"""
+
+    def __init__(self, paths, batch_size, seed, base):
+        self.paths, self.batch_size, self.seed, self.base = paths, batch_size, seed, base
+
+    def __iter__(self):
+        info = torch.utils.data.get_worker_info()
+        wid, nw = (info.id, info.num_workers) if info else (0, 1)
+        paths = list(self.paths[wid::nw] or self.paths)
+        rng = random.Random(self.seed * 1000 + wid)
+        enc = Encoder(AutoTokenizer.from_pretrained(self.base))
+        buf = []
+        while True:
+            rng.shuffle(paths)
+            for p in paths:
+                with gzip.open(p, "rt", encoding="utf-8") as f:
+                    for line in f:
+                        buf.append(enc.example(json.loads(line)))
+                        if len(buf) == self.batch_size * 50:
+                            rng.shuffle(buf)
+                            # 長さの近いものをまとめて詰め物を減らす
+                            buf.sort(key=lambda x: len(x[0]))
+                            batches = [buf[i:i + self.batch_size] for i in range(0, len(buf), self.batch_size)]
+                            rng.shuffle(batches)
+                            for b in batches:
+                                yield collate(b, enc.tok.pad_token_id or 0)
+                            buf = []
+
+
+def collate(items, pad):
+    width = max(len(ids) for ids, _ in items)
+    input_ids = torch.full((len(items), width), pad, dtype=torch.long)
+    labels = torch.full((len(items), width), -100, dtype=torch.long)
+    mask = torch.zeros((len(items), width), dtype=torch.long)
+    for i, (ids, p) in enumerate(items):
+        input_ids[i, :len(ids)] = torch.tensor(ids)
+        labels[i, p:len(ids)] = torch.tensor(ids[p:])
+        mask[i, :len(ids)] = 1
+    return input_ids, labels, mask
+
+
+class Generator:
+    """学習したモデルで、読みの文を変換する(評価用。tools/eval_sentence.py から使う)。"""
+
+    def __init__(self, model_dir, device=None):
+        self.dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.tok = AutoTokenizer.from_pretrained(model_dir)
+        self.enc = Encoder(self.tok)
+        self.model = AutoModelForCausalLM.from_pretrained(model_dir, dtype=torch.float32).to(self.dev).eval()
+
+    def convert(self, context, reading):
+        return self.convert_batch([(context, reading)])[0]
+
+    @torch.inference_mode()
+    def convert_batch(self, pairs):
+        prompts = [self.enc.prompt(c, r) for c, r in pairs]
+        width = max(map(len, prompts))
+        pad = self.tok.pad_token_id or 0
+        ids = torch.full((len(prompts), width), pad, dtype=torch.long)
+        mask = torch.zeros_like(ids)
+        for i, p in enumerate(prompts):   # 左詰めの詰め物
+            ids[i, width - len(p):] = torch.tensor(p)
+            mask[i, width - len(p):] = 1
+        longest = max(len(r) for _, r in pairs)
+        out = self.model.generate(ids.to(self.dev), attention_mask=mask.to(self.dev), do_sample=False,
+                                  max_new_tokens=2 * longest + 8, eos_token_id=self.tok.eos_token_id,
+                                  pad_token_id=pad)
+        return [self.tok.decode(o[width:], skip_special_tokens=True).strip() for o in out]
+
+
+def evaluate(model, tok, path, dev, limit=500):
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        exs = [json.loads(line) for _, line in zip(range(limit), f)]
+    g = Generator.__new__(Generator)
+    g.dev, g.tok, g.enc, g.model = dev, tok, Encoder(tok), model
+    model.eval()
+    right = 0
+    for i in range(0, len(exs), 64):
+        chunk = exs[i:i + 64]
+        hyps = g.convert_batch([(e["ctx"], e["reading"]) for e in chunk])
+        right += sum(h == e["surface"] for h, e in zip(hyps, chunk))
+    model.train()
+    return right / len(exs)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--base", default=BASE)
+    ap.add_argument("--data", default="data/gen")
+    ap.add_argument("--out", default="models/gen-v1")
+    ap.add_argument("--steps", type=int, default=150000)
+    ap.add_argument("--batch", type=int, default=128)
+    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--warmup", type=int, default=2000)
+    ap.add_argument("--eval-every", type=int, default=5000)
+    ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--resume", action="store_true", help="<out>/last から続ける")
+    args = ap.parse_args()
+
+    dev = "cuda"
+    torch.backends.cuda.matmul.allow_tf32 = True
+    tok = AutoTokenizer.from_pretrained(args.base)
+    setup_tokenizer(tok)
+    src = os.path.join(args.out, "last") if args.resume else args.base
+    model = AutoModelForCausalLM.from_pretrained(src, dtype=torch.float32, attn_implementation="sdpa")
+    model.resize_token_embeddings(len(tok))
+    model.to(dev).train()
+    opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.01, betas=(0.9, 0.98), fused=True)
+    start = 0
+    if args.resume:
+        state = torch.load(os.path.join(args.out, "last", "train_state.pt"), map_location="cpu")
+        opt.load_state_dict(state["opt"])
+        start = state["step"]
+
+    def lr_at(step):
+        if step < args.warmup:
+            return args.lr * step / args.warmup
+        t = (step - args.warmup) / max(1, args.steps - args.warmup)
+        return args.lr * (0.1 + 0.9 * 0.5 * (1 + math.cos(math.pi * min(t, 1.0))))
+
+    paths = sorted(glob.glob(os.path.join(args.data, "train-*.jsonl.gz")))
+    loader = torch.utils.data.DataLoader(Stream(paths, args.batch, start + 1, args.base), batch_size=None,
+                                         num_workers=args.workers, prefetch_factor=8, persistent_workers=True)
+    dev_path = os.path.join(args.data, "dev-0000.jsonl.gz")
+    best = -1.0
+    t0, seen_tok, loss_sum, n_sum = time.time(), 0, 0.0, 0
+    step = start
+    for input_ids, labels, mask in loader:
+        if step >= args.steps:
+            break
+        for g in opt.param_groups:
+            g["lr"] = lr_at(step)
+        input_ids, labels, mask = input_ids.to(dev, non_blocking=True), labels.to(dev), mask.to(dev)
+        with torch.autocast("cuda", dtype=torch.bfloat16):
+            loss = model(input_ids=input_ids, attention_mask=mask, labels=labels).loss
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        opt.zero_grad(set_to_none=True)
+        step += 1
+        seen_tok += int(mask.sum())
+        loss_sum += loss.item() if step % 50 == 0 else 0.0
+        n_sum += step % 50 == 0
+        if step % 500 == 0:
+            el = time.time() - t0
+            print(f"{step}/{args.steps} 損失 {loss_sum / max(n_sum, 1):.4f} lr {lr_at(step):.2e} "
+                  f"{seen_tok / el:.0f} tok/s {el:.0f}s", flush=True)
+            loss_sum, n_sum = 0.0, 0
+        if step % args.eval_every == 0 or step == args.steps:
+            acc = evaluate(model, tok, dev_path, dev)
+            print(f"  dev 文正解率 {acc:.1%}", flush=True)
+            last = os.path.join(args.out, "last")
+            model.save_pretrained(last)
+            tok.save_pretrained(last)
+            torch.save({"opt": opt.state_dict(), "step": step}, os.path.join(last, "train_state.pt"))
+            if acc > best:
+                best = acc
+                model.save_pretrained(args.out)
+                tok.save_pretrained(args.out)
+    print(f"wrote {args.out} (dev 最高 {best:.1%})")
+
+
+if __name__ == "__main__":
+    main()
