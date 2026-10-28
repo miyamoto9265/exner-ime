@@ -4,19 +4,21 @@ Exner IME には次のソフトウェアとデータが含まれています。
 ----------------------------------------------------------------------
 Mozc 辞書データ (Mozc 3.34.6239, mozcpy 経由)
   https://github.com/google/mozc
-  BSD 3-Clause License — Copyright 2010-2026, Google Inc.
-  辞書データには IPAdic などに由来するデータが含まれ、それぞれのライセンスに従います。
-  詳細: https://github.com/google/mozc/tree/master/src/data/dictionary_oss
+  BSD 3-Clause License — Copyright 2010-2018, Google Inc.
+  辞書データの多くは IPAdic (Copyright 2000-2003 Nara Institute of Science and Technology) と、
+  ICOT Free Software に由来します。沖縄辞書 (Public Domain) も含みます。
+  IPAdic・ICOT の条件 (NO WARRANTY の節を含む) と全文: _internal\licenses\mozc\LICENSE
 
 mozcpy 0.3.0
   https://github.com/ikegami-yukino/mozcpy
-  WTFPL — Copyright Yukino Ikegami
+  WTFPL — Copyright Yukino Ikegami  全文: _internal\licenses\mozcpy\LICENSE
 
 MeCab 0.996 (Python バインディング mecab 0.996.15)
   https://github.com/shogo82148/mecab
   GPL-2.0 / LGPL-2.1 / BSD-3-Clause の選択。本ソフトウェアでは BSD 3-Clause License に従って利用します。
   Copyright (c) 2001-2008, Taku Kudo
   Copyright (c) 2004-2008, Nippon Telegraph and Telephone Corporation
+  ライセンスの選択について: _internal\licenses\mecab\COPYING
 
 Python 3.13
   https://www.python.org/

@@ -9,7 +9,10 @@ mozc_dic = os.path.join(list(importlib.util.find_spec("mozcpy").submodule_search
 site = os.path.dirname(os.path.dirname(mozc_dic))
 ort = os.path.join(site, "onnxruntime")
 # 同梱するもののライセンス(THIRD_PARTY_NOTICES.txt から参照する)
-licenses = [(os.path.join(sys.base_prefix, "LICENSE.txt"), os.path.join("licenses", "python")),
+licenses = [(os.path.join(ROOT, "packaging", "licenses", "mozc", "LICENSE"), os.path.join("licenses", "mozc")),
+            (glob.glob(os.path.join(site, "mozcpy-*.dist-info", "licenses", "LICENSE"))[0], os.path.join("licenses", "mozcpy")),
+            (glob.glob(os.path.join(site, "mecab-*.dist-info", "licenses", "COPYING"))[0], os.path.join("licenses", "mecab")),
+            (os.path.join(sys.base_prefix, "LICENSE.txt"), os.path.join("licenses", "python")),
             (os.path.join(ort, "LICENSE"), os.path.join("licenses", "onnxruntime")),
             (os.path.join(ort, "ThirdPartyNotices.txt"), os.path.join("licenses", "onnxruntime")),
             (glob.glob(os.path.join(site, "numpy-*.dist-info", "LICENSE.txt"))[0], os.path.join("licenses", "numpy"))]
