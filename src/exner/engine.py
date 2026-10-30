@@ -45,6 +45,8 @@ def unescape(s):
             i += 1
     return "".join(out)
 
+PAGE_SIZE = 9  # 候補ウィンドウの 1 ページの候補の数(数字キーで選ぶ)
+
 
 class Segment:
     def __init__(self, reading, cands):
@@ -138,7 +140,9 @@ class Engine:
             if not self.composing() or self.segments is None:
                 return None
             seg = self.segments[self.focus]
-            cands = [(i + 1, c, i == seg.idx, seg.ai_moved and i == 0) for i, c in enumerate(seg.cands[:9])]
+            start = seg.idx // PAGE_SIZE * PAGE_SIZE  # 選んでいる候補のあるページを出す
+            cands = [(i - start + 1, c, i == seg.idx, seg.ai_moved and i == 0)
+                     for i, c in enumerate(seg.cands) if start <= i < start + PAGE_SIZE]
             segs = [(s.text, i == self.focus) for i, s in enumerate(self.segments)] if len(self.segments) > 1 else []
             return {"segs": segs, "cands": cands, "note": self.ai_note, "rect": self.rect,
                     "page": f"{seg.idx + 1}/{len(seg.cands)}"}
@@ -226,8 +230,8 @@ class Engine:
             seg.idx, seg.touched = (seg.idx + 1) % len(seg.cands), True
         elif vk == VK_UP:
             seg.idx, seg.touched = (seg.idx - 1) % len(seg.cands), True
-        elif 0x31 <= vk <= 0x39 and vk - 0x31 < len(seg.cands) and not shift:
-            seg.idx, seg.touched = vk - 0x31, True
+        elif 0x31 <= vk <= 0x39 and seg.idx // PAGE_SIZE * PAGE_SIZE + vk - 0x31 < len(seg.cands) and not shift:
+            seg.idx, seg.touched = seg.idx // PAGE_SIZE * PAGE_SIZE + vk - 0x31, True
             self.focus = min(self.focus + 1, len(segs) - 1)
         elif vk == VK_LEFT and shift:
             self.resize(-1)

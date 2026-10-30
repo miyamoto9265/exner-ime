@@ -94,7 +94,7 @@ class CandidateWindow:
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         px, py = min(max(0, x), sw - w), top + h + 4
         if py + wh > sh - 8:
-            py = top - wh - 4
+            py = max(0, top - wh - 4)
         self.win.geometry(f"{w}x{wh}+{px}+{py}")
         win32.place(self.hwnd, px, py, w, wh)
         self.visible = True
