@@ -13,8 +13,14 @@
   lattice:<フォルダー> … tools/train_lattice.py で学習したラティス型モデル。torch が必要
   gen:<フォルダー> … tools/train_gen.py で学習した生成型モデル(貪欲法)。torch が必要
   genc:<フォルダー> … 同じモデルで、出力を Mozc の辞書のラティスの道筋に縛った貪欲法
+  alpha:<フォルダー> … tools/train_alpha.py で学習した Broca-α(貪欲法)。torch が必要
+  alphab:<フォルダー>@<幅> … Broca-α のビーム探索。alphac: は出力を Mozc のラティスの道筋に縛る
   zenz-xsmall / zenz-small / zenz-medium … Zenzai のモデル zenz-v2.5(Miwa-Keita、CC BY-SA 4.0)に、文全体の
            変換を貪欲法で生成させる(辞書による制約や下書きなし。Zenzai 本体の入力の形式に合わせる)。torch が必要
+  zenz-v3.1-small / zenz-v3.2-small … zenz-v3 系(v3.2 は GGUF の Q5_K_M。読み込みに gguf パッケージが要る)。
+           v3 の入力の形式で貪欲法
+  genmai-90M / genmai-310M … genmai(subdiox、CC BY-SA 4.0)。モデルカードの設定どおり、文脈 500 文字、
+           ビーム 5(対数確率の和で並べる)、読みを 、。 で 40 文字以下に区切って順に変換する
 結果は <データ>.sent.<方式>.<モデル名>.jsonl に1文ずつ書くので、2回目からは計算を省く(API の費用もかからない)。
 
 使い方: python tools/eval_sentence.py <データ> [--systems mozc,local,mixed,api] [--model-dir models/lm] [--margin 2]
@@ -23,6 +29,7 @@
 import argparse
 import json
 import os
+import re
 import sys
 import time
 
@@ -34,6 +41,26 @@ from exner import local_lm  # noqa: E402
 from exner.converter import Converter  # noqa: E402
 
 AJIMEE = os.path.join(ROOT, "data", "ext", "AJIMEE-Bench", "JWTD_v2", "v1", "evaluation_items.json")
+
+# 外部の変換モデル: 名前 → (Hugging Face のリポジトリ, GGUF のファイル, 入力の形式, 文脈の文字数, ビーム幅, 区切るか)
+EXTERNAL = {
+    "zenz-v3.1-small": ("Miwa-Keita/zenz-v3.1-small", None, "v3", 40, 1, False),
+    "zenz-v3.2-small": ("Miwa-Keita/zenz-v3.2-small-gguf", "ggml-model-Q5_K_M.gguf", "v3", 40, 1, False),
+    "genmai-90M": ("subdiox/genmai-90M", None, "genmai", 500, 5, True),
+    "genmai-310M": ("subdiox/genmai-310M", None, "genmai", 500, 5, True),
+}
+IN_TAG, OUT_TAG, CTX_TAG = "", "", ""
+
+
+def chunks(kata, limit=40):
+    """genmai と同じく、読みを 、。 の後ろで切り、limit 文字以下にまとめる。"""
+    out = []
+    for p in (p for p in re.split(r"(?<=[、。])", kata) if p):
+        if out and len(out[-1]) + len(p) <= limit:
+            out[-1] += p
+        else:
+            out.append(p)
+    return out
 
 
 def to_hiragana(s):
@@ -115,6 +142,35 @@ class Systems:
         text = self.zenz_tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True)
         return text.split("")[0].strip()
 
+    def external(self, name, context, reading):
+        import torch
+        from transformers import AutoModelForCausalLM, AutoTokenizer
+        repo, gguf, fmt, ctx_len, beams, split = EXTERNAL[name]
+        if getattr(self, "ext_name", None) != name:
+            kw = {"gguf_file": gguf} if gguf else {}
+            self.ext_tok = AutoTokenizer.from_pretrained(repo, **kw)
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            self.ext_model = AutoModelForCausalLM.from_pretrained(repo, **kw).to(device).eval()
+            self.ext_eos = self.ext_tok.convert_tokens_to_ids("</s>")
+            self.ext_name = name
+        kata = "".join(chr(ord(c) + 0x60) if "ぁ" <= c <= "ゖ" else c for c in reading)
+        prev = ""
+        for part in chunks(kata) if split else [kata]:
+            left = (context + prev).replace(" ", "　").replace("\n", "")[-ctx_len:]
+            prompt = (CTX_TAG + left if left else "") + IN_TAG + part + OUT_TAG
+            # genmai は先頭に <s> を付けて学習している。zenz-v3 に付けると大きく崩れる(AJIMEE で 87.0% → 50.5%)
+            ids = self.ext_tok(("<s>" if fmt == "genmai" else "") + prompt, return_tensors="pt",
+                               add_special_tokens=False).input_ids.to(self.ext_model.device)
+            kw = dict(max_new_tokens=2 * len(part) + 8, do_sample=False, eos_token_id=self.ext_eos,
+                      pad_token_id=self.ext_eos, attention_mask=torch.ones_like(ids))
+            if beams > 1:
+                kw.update(num_beams=beams, length_penalty=0.0, early_stopping=True)
+            with torch.inference_mode():
+                out = self.ext_model.generate(ids, **kw)
+            text = self.ext_tok.decode(out[0, ids.shape[1]:], skip_special_tokens=True)
+            prev += text.split("</s>")[0].split(OUT_TAG)[0].replace("　", " ").strip()
+        return prev
+
     def lattice(self, model_dir, context, reading):
         if getattr(self, "lattice_dir", None) != model_dir:
             from train_lattice import Converter as LatticeConverter
@@ -130,6 +186,25 @@ class Systems:
         return self.gen_model
 
     def run(self, system, context, reading):
+        if system.startswith("alpha:"):
+            if getattr(self, "alpha_dir", None) != system[6:]:
+                from train_alpha import Alpha
+                self.alpha_model, self.alpha_dir = Alpha(system[6:]), system[6:]
+            return self.alpha_model.convert(context, reading), []
+        if system.startswith(("alphab:", "alphac:")):
+            kind, spec = system.split(":", 1)
+            path, _, beam = spec.partition("@")
+            if getattr(self, "alpha_dir", None) != path:
+                from train_alpha import Alpha
+                self.alpha_model, self.alpha_dir = Alpha(path), path
+            edges = None
+            if kind == "alphac":
+                if not hasattr(self, "lattice_builder"):
+                    from lattice import LatticeBuilder
+                    self.lattice_builder = LatticeBuilder()
+                from lattice import add_number_edges
+                edges = add_number_edges(self.lattice_builder.build(reading))
+            return self.alpha_model.convert_beam(context, reading, edges, int(beam or 1)), []
         if system.startswith("gen:"):
             return self.generator(system[4:]).convert(context, reading), []
         if system.startswith("genc:"):
@@ -140,6 +215,8 @@ class Systems:
             return self.generator(system[5:]).convert_constrained(context, reading, edges), []
         if system.startswith("lattice:"):
             return self.lattice(system[8:], context, reading), []
+        if system in EXTERNAL:
+            return self.external(system, context, reading), []
         if system.startswith("zenz-"):
             return self.zenz(system[5:], context, reading), []
         segs = self.conv.convert([reading])
@@ -182,8 +259,9 @@ def main():
     model_tag = os.path.basename(os.path.abspath(args.model_dir))
     print(f"データ {args.data}: {len(items)} 文")
     for system in args.systems.split(","):
-        tag = system if system in ("mozc", "api") or system.startswith("zenz-") else f"{system}.{model_tag}"
-        if system.startswith(("lattice:", "gen:", "genc:")):
+        tag = system if system in ("mozc", "api") or system in EXTERNAL or system.startswith("zenz-") \
+            else f"{system}.{model_tag}"
+        if system.startswith(("lattice:", "gen:", "genc:", "alpha:", "alphab:", "alphac:")):
             kind, path = system.split(":", 1)
             tag = kind + "." + os.path.basename(os.path.normpath(path))
         if system == "mixed":

@@ -57,6 +57,59 @@ class LatticeBuilder:
         return sorted((s, e, w, c) for (s, e, w), c in best.items())
 
 
+KANJI_DIGIT = {c: i for i, c in enumerate("〇一二三四五六七八九")}
+KANJI_UNIT = {"十": 10, "百": 100, "千": 1000}
+KANJI_BIG = {"万": 10 ** 4, "億": 10 ** 8, "兆": 10 ** 12}
+FULL_WIDTH = str.maketrans("0123456789", "０１２３４５６７８９")
+
+
+def kanji_value(s):
+    """漢数字の文字列を算用数字の文字列に。位の字が無ければ 1 字ずつ読む(「一九八」→ 198)。"""
+    if not any(c in KANJI_UNIT or c in KANJI_BIG for c in s):
+        return "".join(str(KANJI_DIGIT[c]) for c in s)
+    total = part = cur = 0
+    for c in s:
+        if c in KANJI_DIGIT:
+            cur = cur * 10 + KANJI_DIGIT[c]
+        elif c in KANJI_UNIT:
+            part += (cur or 1) * KANJI_UNIT[c]
+            cur = 0
+        else:
+            total += (part + cur or 1) * KANJI_BIG[c]
+            part = cur = 0
+    return str(total + part + cur)
+
+
+def add_number_edges(edges):
+    """漢数字の辺をつないだ区間に、算用数字(半角・全角)の辺を足す。Mozc の辞書の語には算用数字の表記が少ないので。"""
+    numeral = set(KANJI_DIGIT) | set(KANJI_UNIT) | set(KANJI_BIG)
+    by_start = {}
+    for s, e, w, _ in edges:
+        if numeral.issuperset(w):
+            by_start.setdefault(s, []).append((e, w))
+    spans = set()
+    for start in by_start:
+        stack = [(start, "")]
+        seen = set()
+        while stack:
+            pos, text = stack.pop()
+            for e, w in by_start.get(pos, ()):
+                key = (e, text + w)
+                if key not in seen and len(key[1]) <= 12:
+                    seen.add(key)
+                    spans.add((start, e, key[1]))
+                    stack.append(key)
+    have = {(s, e, w) for s, e, w, _ in edges}
+    out = list(edges)
+    for s, e, text in spans:
+        v = kanji_value(text)
+        for w in (v, v.translate(FULL_WIDTH)):
+            if (s, e, w) not in have:
+                have.add((s, e, w))
+                out.append((s, e, w, FALLBACK_COST))
+    return sorted(out)
+
+
 def gold_dag(edges, n, gold):
     """表記をつなぐと gold になる道筋をすべてまとめた網。無ければ None。
     状態は (読みの位置, 表記の位置) で、(0, 0) から (n, len(gold)) まで。
