@@ -11,6 +11,7 @@ import logging
 import math
 import os
 import threading
+import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
@@ -284,7 +285,8 @@ class Engine:
 
     def ensure(self, readings, context, auto=True):
         """auto: 読みを自動で文節に区切る(Space での変換)。False なら readings の区切りのまま。"""
-        key = (tuple(readings), context, auto)
+        # 日付や時刻の候補が古くならないように、分が変わったら作り直す
+        key = (tuple(readings), context, auto, int(time.time() // 60))
         with self.lock:
             entry = self.cache.get(key)
             if entry is None:
