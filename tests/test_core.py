@@ -1,3 +1,4 @@
+import datetime
 import ctypes
 import os
 import sys
@@ -9,10 +10,10 @@ from ctypes import wintypes
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from exner import ai, engine as engine_mod, win32  # noqa: E402
+from exner import engine as engine_mod, local_lm, win32  # noqa: E402
 from exner.config import Settings  # noqa: E402
-from exner.converter import Converter  # noqa: E402
-from exner.romaji import Romaji  # noqa: E402
+from exner.converter import Converter, extra_candidates, is_extra  # noqa: E402
+from exner.romaji import Romaji, to_katakana  # noqa: E402
 
 
 def kana(s):
@@ -27,7 +28,8 @@ class RomajiTest(unittest.TestCase):
         for src, want in [("asitaekimaede", "あしたえきまえで"), ("konnnichiha", "こんにちは"), ("kitte", "きって"),
                           ("shinbun", "しんぶん"), ("ryokou", "りょこう"), ("tsukue", "つくえ"), ("chotto-", "ちょっとー"),
                           ("nyuugaku", "にゅうがく"), ("kanzi", "かんじ"), ("tesutochuu", "てすとちゅう"),
-                          ("kyouha,iitenki.", "きょうは、いいてんき。"), ("n", "ん")]:
+                          ("kyouha,iitenki.", "きょうは、いいてんき。"), ("n", "ん"), ("who", "うぉ"),
+                          ("wo", "を"), ("whisuki-", "うぃすきー"), ("kwa", "くぁ"), ("wan", "わん")]:
             self.assertEqual(kana(src), want, src)
 
     def test_backspace(self):
@@ -66,6 +68,29 @@ class ConverterTest(unittest.TestCase):
         path = converter._without_spaces(spaced)
         self.assertNotIn(" ", path)
         self.assertTrue(os.path.exists(os.path.join(path, "sys.dic")))
+
+    def test_symbols_offered_after_words(self):
+        for reading, symbol in [("みぎ", "→"), ("あるふぁ", "α"), ("おめが", "Ω")]:
+            cands = self.c.candidates(reading)
+            self.assertIn(symbol, cands)
+            self.assertLess(cands.index(to_katakana(reading)), cands.index(symbol))
+
+    def test_date_and_time_candidates(self):
+        now = datetime.datetime(2026, 10, 30, 22, 5)
+        self.assertEqual(extra_candidates("きょう", now)[0], "2026年10月30日(金)")
+        self.assertIn("令和8年10月30日", extra_candidates("きょう", now))
+        self.assertEqual(extra_candidates("あした", now)[0], "2026年10月31日(土)")
+        self.assertEqual(extra_candidates("きのう", now)[1], "2026/10/29")
+        self.assertEqual(extra_candidates("いま", now), ["22:05", "午後10時5分"])
+        self.assertEqual(extra_candidates("いま", datetime.datetime(2026, 1, 1, 0, 0))[1], "午前0時0分")
+        self.assertEqual(extra_candidates("てすと", now), [])
+
+    def test_extras_are_not_first(self):
+        cands = self.c.candidates("きょう")
+        self.assertIn("今日", cands)
+        self.assertLess(cands.index("今日"), cands.index(extra_candidates("きょう")[0]))
+        self.assertTrue(is_extra("きょう", extra_candidates("きょう")[0]))
+        self.assertFalse(is_extra("きょう", "今日"))
 
     def test_kana_always_offered(self):
         cands = self.c.candidates("きのう")
@@ -114,8 +139,9 @@ class EngineTest(unittest.TestCase):
         cls.converter = Converter()
 
     def setUp(self):
-        self.saved_rerank = ai.rerank
-        ai.rerank = lambda ctx, segs: None
+        self.saved = local_lm.rerank, local_lm.loading
+        local_lm.rerank = lambda ctx, segs: [None] * len(segs)
+        local_lm.loading = lambda: False
         engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
         settings = FakeSettings()
         settings["ai_enabled"] = False
@@ -124,7 +150,7 @@ class EngineTest(unittest.TestCase):
         self.app = FakeApp(self.e)
 
     def tearDown(self):
-        ai.rerank = self.saved_rerank
+        local_lm.rerank, local_lm.loading = self.saved
 
     def test_composition_and_commit(self):
         self.app.type("tesuto")
@@ -175,6 +201,20 @@ class EngineTest(unittest.TestCase):
         self.app.apply(self.e.handle("1:1", "STATE"))
         self.assertEqual(self.app.comp, second)  # 覚えた変換が先頭に来る
 
+    def test_candidates_are_paged(self):
+        seg = engine_mod.Segment("て", [f"候補{i}" for i in range(12)])
+        self.e.segments, self.e.focus = [seg], 0
+        self.e.romaji.kana = "て"
+        seg.idx = 10
+        cands = self.e.view()["cands"]
+        self.assertEqual([c[1] for c in cands], ["候補9", "候補10", "候補11"])
+        self.assertEqual([c[0] for c in cands], [1, 2, 3])
+        self.assertTrue(cands[1][2])
+        self.e.on_key_converting(0x33, 0)  # 3 はこのページの 3 番目
+        self.assertEqual(seg.text, "候補11")
+        self.e.on_key_converting(0x35, 0)  # このページに 5 番目は無い
+        self.assertEqual(seg.text, "候補11")
+
     def test_document_context_is_used(self):
         self.app.doc = "明日、駅前で"
         self.app.type("a")
@@ -187,18 +227,42 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.e.display_text(), "さ")
         self.assertEqual(self.e.handle("1:1", "STATE"), "0\t\t")
 
-    def test_ai_needs_confidence(self):
-        seg = engine_mod.Segment("あって", ["あって", "会って", "合って"])
-        engine_mod.Engine.apply_ai(seg, {"会って": 0.64, "あって": 0.25, "合って": 0.08})
-        self.assertEqual(seg.text, "あって")
-        seg = engine_mod.Segment("あう", ["合う", "会う"])
-        engine_mod.Engine.apply_ai(seg, {"会う": 0.98, "合う": 0.01})
+    def test_ai_reorders(self):
+        seg = engine_mod.Segment("あう", ["合う", "会う", "遭う"])
+        engine_mod.Engine.apply_ai(seg, {"会う": 0.6, "合う": 0.3, "遭う": 0.1})
         self.assertEqual(seg.text, "会う")
         self.assertTrue(seg.ai_moved)
 
+    def test_learned_choice_stays_first(self):
+        seg = engine_mod.Segment("あう", ["合う", "会う"])
+        seg.learned = True
+        engine_mod.Engine.apply_ai(seg, {"会う": 0.999, "合う": 0.0009})
+        self.assertEqual(seg.text, "合う")  # モデルが確実でも覚えた変換を残す
+        self.assertFalse(seg.ai_moved)
+        seg = engine_mod.Segment("みぎ", ["→", "右"])  # 記号はモデルの確率が無い
+        seg.learned = True
+        engine_mod.Engine.apply_ai(seg, {"右": 1.0})
+        self.assertEqual(seg.text, "→")
+
+    def test_last_choice_comes_first(self):
+        self.e.learned = {"あう": {"会う": 5, "遭う": 1}}
+        seg = engine_mod.Segment("あう", ["合う", "会う", "遭う"])
+        self.e.apply_learning(seg)
+        self.assertEqual(seg.text, "遭う")  # 回数ではなく、最後に選んだもの
+
+    def test_rerank_waits_for_model(self):
+        self.e.settings["ai_enabled"] = True
+        local_lm.loading = lambda: True
+        key, entry = self.e.ensure(["あう"], "")
+        for _ in range(200):
+            if entry["cands"] and not entry["ai_on"]:
+                break
+            time.sleep(0.01)
+        self.assertFalse(entry["ai_on"])  # 読み込み後にもう一度並べ替える
+
     def test_late_ai_result_is_pushed(self):
         self.e.settings["ai_enabled"] = True
-        ai.rerank = lambda ctx, segs: [{"会う": 0.98, "合う": 0.01} if r == "あう" else None for r, _ in segs]
+        local_lm.rerank = lambda ctx, segs: [{"会う": 0.98, "合う": 0.01} if r == "あう" else None for r, _ in segs]
         self.app.type("au ")
         for _ in range(200):
             if self.pushed:
@@ -209,10 +273,38 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.app.comp, "会う")
 
 
+class LocalModelTest(unittest.TestCase):
+    """手元のモデルが文脈で候補を選ぶこと。"""
+
+    @classmethod
+    def setUpClass(cls):
+        if not local_lm.load():
+            raise unittest.SkipTest("models/lm がない(python tools/export_lm.py で作る)")
+
+    def test_context_picks_candidate(self):
+        segs = [("あう", ["合う", "会う", "遭う", "逢う"]), ("、", ["、"])]
+        p = local_lm.rerank("先週から連絡が取れずに心配していたが、来週の金曜日に駅前の喫茶店で", segs)
+        self.assertEqual(max(p[0], key=p[0].get), "会う")
+        self.assertAlmostEqual(sum(p[0].values()), 1.0)
+        self.assertIsNone(p[1])  # 候補が1つの文節は並べ替えない
+
+    def test_close_call_keeps_mozc_top(self):
+        segs = Converter().convert(["あしたえきまえでたなかさんとあう"], True)
+        p = local_lm.rerank("テスト中", segs)
+        self.assertEqual(max(p[0], key=p[0].get), "明日")  # モデルだけなら「朝」
+        self.assertEqual(max(p[-1], key=p[-1].get), "会う")
+
+    def test_every_segment_is_scored(self):
+        segs = [("あう", ["合う", "会う"]), ("はやい", ["早い", "速い"])]
+        self.assertTrue(all(local_lm.rerank("来週の金曜日に駅前の喫茶店で", segs)))
+
+
 class PipeTest(unittest.TestCase):
     """実際の名前付きパイプで、入力方式と同じやりとりができるか。"""
 
     def test_round_trip(self):
+        if ctypes.WinDLL("kernel32").WaitNamedPipeW(win32.pipe_name(), 1):
+            self.skipTest("Exner IME が動いていて、同じパイプを使っている")
         server = win32.PipeServer(lambda client, line: f"{client}|{line}")
         server.start()
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)

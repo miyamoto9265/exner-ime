@@ -102,7 +102,7 @@ class SECURITY_ATTRIBUTES(ctypes.Structure):
 def pipe_name():
     session = wintypes.DWORD()
     kernel32.ProcessIdToSessionId(kernel32.GetCurrentProcessId(), ctypes.byref(session))
-    return rf"\\.\pipe\Exner.{session.value}"
+    return rf"\\.\pipe\ExnerIME.{session.value}"
 
 
 class PipeServer(threading.Thread):
@@ -204,7 +204,7 @@ TIP = f"0411:{CLSID}{PROFILE}"
 
 
 def install_layout(remove=False):
-    """いまのユーザーの「キーボード レイアウト」一覧に Exner を入れる(外す)。"""
+    """いまのユーザーの「キーボード レイアウト」一覧に Exner IME を入れる(外す)。"""
     fn = ctypes.WinDLL("input").InstallLayoutOrTip
     fn.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
     return bool(fn(TIP, 1 if remove else 0))
@@ -308,49 +308,6 @@ def hide(hwnd):
     user32.ShowWindow(hwnd, SW_HIDE)
 
 
-# ---------------------------------------------------------------- 資格情報マネージャー
-
-class CREDENTIALW(ctypes.Structure):
-    _fields_ = [("Flags", wintypes.DWORD), ("Type", wintypes.DWORD), ("TargetName", wintypes.LPWSTR),
-                ("Comment", wintypes.LPWSTR), ("LastWritten", wintypes.FILETIME),
-                ("CredentialBlobSize", wintypes.DWORD), ("CredentialBlob", ctypes.POINTER(ctypes.c_ubyte)),
-                ("Persist", wintypes.DWORD), ("AttributeCount", wintypes.DWORD), ("Attributes", wintypes.LPVOID),
-                ("TargetAlias", wintypes.LPWSTR), ("UserName", wintypes.LPWSTR)]
-
-
-CRED_TYPE_GENERIC, CRED_PERSIST_LOCAL_MACHINE = 1, 2
-advapi32.CredWriteW.argtypes = [ctypes.POINTER(CREDENTIALW), wintypes.DWORD]
-advapi32.CredReadW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
-                               ctypes.POINTER(ctypes.POINTER(CREDENTIALW))]
-advapi32.CredDeleteW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
-advapi32.CredFree.argtypes = [wintypes.LPVOID]
-
-
-def cred_write(target, secret):
-    blob = secret.encode("utf-16-le")
-    buf = (ctypes.c_ubyte * len(blob)).from_buffer_copy(blob)
-    cred = CREDENTIALW(Type=CRED_TYPE_GENERIC, TargetName=target, CredentialBlobSize=len(blob),
-                       CredentialBlob=ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte)),
-                       Persist=CRED_PERSIST_LOCAL_MACHINE, UserName="Exner")
-    if not advapi32.CredWriteW(ctypes.byref(cred), 0):
-        raise OSError(ctypes.get_last_error(), "CredWrite failed")
-
-
-def cred_read(target):
-    p = ctypes.POINTER(CREDENTIALW)()
-    if not advapi32.CredReadW(target, CRED_TYPE_GENERIC, 0, ctypes.byref(p)):
-        return None
-    try:
-        c = p.contents
-        return ctypes.string_at(c.CredentialBlob, c.CredentialBlobSize).decode("utf-16-le")
-    finally:
-        advapi32.CredFree(p)
-
-
-def cred_delete(target):
-    advapi32.CredDeleteW(target, CRED_TYPE_GENERIC, 0)
-
-
 # ---------------------------------------------------------------- 起動・多重起動
 
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -429,9 +386,9 @@ class TrayIcon(threading.Thread):
 
     def run(self):
         hinst = kernel32.GetModuleHandleW(None)
-        wc = WNDCLASSW(lpfnWndProc=self.proc, hInstance=hinst, lpszClassName="ExnerTray")
+        wc = WNDCLASSW(lpfnWndProc=self.proc, hInstance=hinst, lpszClassName="ExnerIMETray")
         user32.RegisterClassW(ctypes.byref(wc))
-        self.hwnd = user32.CreateWindowExW(0, "ExnerTray", "Exner", 0, 0, 0, 0, 0, None, None, hinst, None)
+        self.hwnd = user32.CreateWindowExW(0, "ExnerIMETray", "Exner IME", 0, 0, 0, 0, 0, None, None, hinst, None)
         self._notify(NIM_ADD)
         self.ready.set()
         msg = wintypes.MSG()

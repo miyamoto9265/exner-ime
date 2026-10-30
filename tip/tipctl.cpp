@@ -1,7 +1,7 @@
-// Exner を、いまのユーザーのキーボード一覧に入れる・外す・切り替える小さな道具。
+// Exner IME を、いまのユーザーのキーボード一覧に入れる・外す・切り替える小さな道具。
 //   tipctl add       … 一覧に入れる(インストール後に、管理者ではなく本人として実行する)
 //   tipctl remove    … 一覧から外す
-//   tipctl activate  … いま使う入力方式を Exner にする(テスト用)
+//   tipctl activate  … いま使う入力方式を Exner IME にする(テスト用)
 //   tipctl status    … 一覧に入っているか(0/1 を表示)
 //   tipctl save / restore <save の出力> … いまの入力方式を控える・戻す(テスト用)
 #define INITGUID

@@ -1,9 +1,8 @@
 """画面: 候補ウィンドウ、オン/オフの表示、設定画面。"""
-import threading
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import APP_NAME, __version__, ai, win32
+from . import APP_NAME, __version__, win32
 from .config import resource_path
 
 FONT = "Yu Gothic UI"
@@ -95,7 +94,7 @@ class CandidateWindow:
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
         px, py = min(max(0, x), sw - w), top + h + 4
         if py + wh > sh - 8:
-            py = top - wh - 4
+            py = max(0, top - wh - 4)
         self.win.geometry(f"{w}x{wh}+{px}+{py}")
         win32.place(self.hwnd, px, py, w, wh)
         self.visible = True
@@ -153,27 +152,15 @@ class SettingsWindow:
         if welcome:
             ttk.Label(f, text=f"{APP_NAME} へようこそ", font=(FONT, 14, "bold")).pack(anchor="w")
             ttk.Label(f, style="Body.TLabel", wraplength=wrap, justify="left",
-                      text="Win+Spaceか、タスクバーの入力方式の一覧から「Exner」を選ぶと使えます。"
+                      text="Win+Spaceか、タスクバーの入力方式の一覧から「Exner IME」を選ぶと使えます。"
                            "日本語と英字は半角/全角キーで切り替えます。").pack(anchor="w", pady=(4, 14))
 
         ttk.Label(f, text="AI による並べ替え", style="Head.TLabel").pack(anchor="w")
         ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
-                  text="文脈から、ふさわしい変換を先頭に出します。使うにはOpenAIのAPIキーが必要です。"
-                       "なくても通常の変換は使えます。").pack(anchor="w", pady=(2, 6))
+                  text="同じ読みの言葉（会う・合う など）を、前後の文脈から判断して、ふさわしいものを先頭に出します。"
+                       "判断はこのPCの中の言語モデルで行います。").pack(anchor="w", pady=(2, 6))
         self.ai_var = tk.BooleanVar(value=app.settings["ai_enabled"])
         ttk.Checkbutton(f, text="AI で並べ替える", variable=self.ai_var, command=self.save_ai).pack(anchor="w")
-
-        keyrow = ttk.Frame(f)
-        keyrow.pack(fill="x", pady=(8, 0))
-        ttk.Label(keyrow, text="API キー", style="Body.TLabel").pack(side="left")
-        self.key_var = tk.StringVar()
-        self.key_entry = ttk.Entry(keyrow, textvariable=self.key_var, show="•", width=34)
-        self.key_entry.pack(side="left", padx=(8, 6))
-        ttk.Button(keyrow, text="保存", command=self.save_key, width=6).pack(side="left")
-        ttk.Button(keyrow, text="削除", command=self.delete_key, width=6).pack(side="left", padx=(4, 0))
-        self.key_status = ttk.Label(f, style="Note.TLabel")
-        self.key_status.pack(anchor="w", pady=(4, 0))
-        self.refresh_key_status()
 
         ttk.Separator(f).pack(fill="x", pady=14)
         ttk.Label(f, text="起動", style="Head.TLabel").pack(anchor="w")
@@ -187,9 +174,8 @@ class SettingsWindow:
         ttk.Separator(f).pack(fill="x", pady=14)
         ttk.Label(f, text="学習とプライバシー", style="Head.TLabel").pack(anchor="w")
         ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
-                  text="かな漢字変換はこのPCの中だけで行います。AIで並べ替えるときは、変換中の文と"
-                       "その直前の文章（最大200文字）をOpenAIに送ります。入力した文章を記録することはありません。"
-                       "選び直した変換は、このPCに覚えておきます。").pack(anchor="w", pady=(2, 8))
+                  text="かな漢字変換と AI による並べ替えは、このPCの中だけで行います。入力した文章を外部に送ることも、"
+                       "記録することもありません。選び直した変換は、このPCに覚えておきます。").pack(anchor="w", pady=(2, 8))
         ttk.Button(f, text="覚えた変換を消去", command=self.clear_learned).pack(anchor="w")
 
         bottom = ttk.Frame(f)
@@ -203,48 +189,9 @@ class SettingsWindow:
         self.win.geometry(f"+{(sw - w) // 2}+{(sh - h) // 3}")
         self.win.lift()
         self.win.focus_force()
-        if welcome:
-            self.key_entry.focus_set()
-
-    def refresh_key_status(self, text=None):
-        if text is None:
-            saved = ai.saved_key()
-            if saved:
-                text = f"保存済み（…{saved[-4:]}）"
-            elif ai.get_key():
-                text = "環境変数 OPENAI_API_KEY のキーを使っています"
-            else:
-                text = "未設定"
-        self.key_status.config(text=text)
 
     def save_ai(self):
         self.app.set_setting("ai_enabled", self.ai_var.get())
-
-    def save_key(self):
-        key = self.key_var.get().strip()
-        if not key:
-            return
-        self.refresh_key_status("確認しています…")
-
-        def check():
-            problem = ai.check_key(key)
-            if problem is None:
-                ai.set_key(key)
-            self.win.after(0, self._after_check, problem)
-
-        threading.Thread(target=check, daemon=True).start()
-
-    def _after_check(self, problem):
-        if problem:
-            self.refresh_key_status(problem)
-            return
-        self.key_var.set("")
-        self.refresh_key_status("保存しました")
-        self.win.after(1500, self.refresh_key_status)
-
-    def delete_key(self):
-        ai.set_key("")
-        self.refresh_key_status()
 
     def clear_learned(self):
         if messagebox.askyesno(APP_NAME, "覚えた変換をすべて消去しますか？", parent=self.win):

@@ -1,8 +1,8 @@
-// Exner の入力方式本体 (TSF テキストサービス)。
+// Exner IME の入力方式本体 (TSF テキストサービス)。
 //
-// 各アプリに読み込まれ、キー入力を名前付きパイプで Exner.exe (変換と AI を担当) に渡す。
+// 各アプリに読み込まれ、キー入力を名前付きパイプで ExnerIME.exe (変換と AI を担当) に渡す。
 // 返ってきた「確定する文字」と「入力中の文字」を、TSF の作法でアプリの文書に反映する。
-// Exner.exe とつながらないときは、キーをそのままアプリに渡す(英字が打てなくなることはない)。
+// ExnerIME.exe とつながらないときは、キーをそのままアプリに渡す(英字が打てなくなることはない)。
 #define INITGUID
 #include "common.h"
 #include <initguid.h>
@@ -72,12 +72,12 @@ std::vector<std::wstring> Split(const std::wstring &s) {
     return parts;
 }
 
-// ------------------------------------------------------------------ Exner.exe とのやりとり
+// ------------------------------------------------------------------ ExnerIME.exe とのやりとり
 
 std::wstring PipeName() {
     DWORD session = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &session);
-    return L"\\\\.\\pipe\\Exner." + std::to_wstring(session);
+    return L"\\\\.\\pipe\\ExnerIME." + std::to_wstring(session);
 }
 
 // メッセージ単位の名前付きパイプ。待ちすぎてアプリを固めないよう、必ず時間切れを付ける
@@ -175,7 +175,7 @@ bool IsOwnProcess() {
     wchar_t path[MAX_PATH];
     GetModuleFileNameW(nullptr, path, MAX_PATH);
     const wchar_t *name = wcsrchr(path, L'\\');
-    return name && _wcsicmp(name + 1, L"Exner.exe") == 0;
+    return name && _wcsicmp(name + 1, L"ExnerIME.exe") == 0;
 }
 
 bool IsAppContainer() {
@@ -187,19 +187,36 @@ bool IsAppContainer() {
     return is != 0;
 }
 
-// Exner.exe が動いていなければ起動する(インストール先はレジストリに書いてある)
+// 管理者として動くアプリ(インストーラーなど)やサービスか。そこから起動すると ExnerIME.exe も同じ権限で動いてしまう
+bool IsAboveMediumIntegrity() {
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return true;
+    BYTE buf[64];
+    DWORD len = 0;
+    bool above = true;
+    if (GetTokenInformation(token, TokenIntegrityLevel, buf, sizeof(buf), &len)) {
+        PSID sid = reinterpret_cast<TOKEN_MANDATORY_LABEL *>(buf)->Label.Sid;
+        DWORD level = *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1);
+        above = level > SECURITY_MANDATORY_MEDIUM_RID;
+    }
+    CloseHandle(token);
+    return above;
+}
+
+// ExnerIME.exe が動いていなければ起動する(インストール先はレジストリに書いてある)。
+// 管理者のアプリからは起動しない(ログイン時の自動起動か、普通のアプリが起動したものを使う)
 void LaunchBackend() {
     static DWORD last = 0;
     DWORD now = GetTickCount();
     if (last && now - last < 10000) return;
     last = now;
-    if (IsAppContainer()) return;
+    if (IsAppContainer() || IsAboveMediumIntegrity()) return;
     wchar_t dir[MAX_PATH];
     DWORD size = sizeof(dir);
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\Exner", L"InstallDir", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\ExnerIME", L"InstallDir", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
                      nullptr, dir, &size) != ERROR_SUCCESS)
         return;
-    std::wstring exe = std::wstring(dir) + L"\\Exner.exe";
+    std::wstring exe = std::wstring(dir) + L"\\ExnerIME.exe";
     STARTUPINFOW si = {sizeof(si)};
     PROCESS_INFORMATION pi = {};
     std::wstring cmd = L"\"" + exe + L"\"";
@@ -240,7 +257,7 @@ public:
         return S_OK;
     }
     STDMETHODIMP GetDescription(BSTR *desc) override {
-        *desc = SysAllocString(L"Exner 入力中");
+        *desc = SysAllocString(L"Exner IME 入力中");
         return *desc ? S_OK : E_OUTOFMEMORY;
     }
     STDMETHODIMP GetAttributeInfo(TF_DISPLAYATTRIBUTE *pda) override {
@@ -752,7 +769,7 @@ void TextService::Apply(TfEditCookie ec, ITfContext *ctx, const std::wstring &co
     if (attr) attr->Release();
 }
 
-// AI の結果が後から届いたときなど、Exner.exe から知らせが来たら入力中の文字を取り直す
+// AI の結果が後から届いたときなど、ExnerIME.exe から知らせが来たら入力中の文字を取り直す
 void TextService::Refresh() {
     if (!comp_ || !compCtx_) return;
     std::wstring resp;
@@ -774,7 +791,7 @@ LRESULT CALLBACK TextService::MsgWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM 
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-// Exner.exe からの知らせを待つ。切れたらつなぎ直す
+// ExnerIME.exe からの知らせを待つ。切れたらつなぎ直す
 DWORD WINAPI TextService::EventsThread(void *param) {
     auto *ts = (TextService *)param;
     Pipe events;
@@ -873,7 +890,7 @@ STDAPI DllRegisterServer() {
     HKEY h = nullptr;
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, key.c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &h, nullptr) != ERROR_SUCCESS)
         return SELFREG_E_CLASS;
-    RegSetValueExW(h, nullptr, 0, REG_SZ, (const BYTE *)L"Exner", sizeof(L"Exner"));
+    RegSetValueExW(h, nullptr, 0, REG_SZ, (const BYTE *)L"Exner IME", sizeof(L"Exner IME"));
     RegCloseKey(h);
     if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, (key + L"\\InprocServer32").c_str(), 0, nullptr, 0, KEY_WRITE, nullptr, &h,
                         nullptr) != ERROR_SUCCESS)
@@ -887,7 +904,7 @@ STDAPI DllRegisterServer() {
     ITfInputProcessorProfileMgr *mgr = nullptr;
     if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
                                    IID_ITfInputProcessorProfileMgr, (void **)&mgr))) {
-        const wchar_t *desc = L"Exner";
+        const wchar_t *desc = L"Exner IME";
         hr = mgr->RegisterProfile(CLSID_Exner, EXNER_LANGID, GUID_ExnerProfile, desc, (ULONG)wcslen(desc),
                                   path, (ULONG)wcslen(path), 0, nullptr, 0, TRUE, 0);
         mgr->Release();

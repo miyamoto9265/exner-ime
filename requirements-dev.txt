@@ -1,0 +1,4 @@
+# tools/ の学習データ作り・評価に使う(配布物には入らない)
+-r requirements.txt
+unidic-lite==1.0.8
+pyarrow==24.0.0
