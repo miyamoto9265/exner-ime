@@ -219,15 +219,22 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(seg.text, "会う")
         self.assertTrue(seg.ai_moved)
 
-    def test_learned_choice_needs_a_sure_model(self):
+    def test_learned_choice_stays_first(self):
         seg = engine_mod.Segment("あう", ["合う", "会う"])
         seg.learned = True
-        engine_mod.Engine.apply_ai(seg, {"会う": 0.9, "合う": 0.1})
-        self.assertEqual(seg.text, "合う")  # 覚えた変換を残す
-        seg = engine_mod.Segment("あう", ["合う", "会う"])
+        engine_mod.Engine.apply_ai(seg, {"会う": 0.999, "合う": 0.0009})
+        self.assertEqual(seg.text, "合う")  # モデルが確実でも覚えた変換を残す
+        self.assertFalse(seg.ai_moved)
+        seg = engine_mod.Segment("みぎ", ["→", "右"])  # 記号はモデルの確率が無い
         seg.learned = True
-        engine_mod.Engine.apply_ai(seg, {"会う": 0.999, "合う": 0.0009})  # 差は log(1110) > 6
-        self.assertEqual(seg.text, "会う")
+        engine_mod.Engine.apply_ai(seg, {"右": 1.0})
+        self.assertEqual(seg.text, "→")
+
+    def test_last_choice_comes_first(self):
+        self.e.learned = {"あう": {"会う": 5, "遭う": 1}}
+        seg = engine_mod.Segment("あう", ["合う", "会う", "遭う"])
+        self.e.apply_learning(seg)
+        self.assertEqual(seg.text, "遭う")  # 回数ではなく、最後に選んだもの
 
     def test_rerank_waits_for_model(self):
         self.e.settings["ai_enabled"] = True

@@ -8,7 +8,6 @@
 """
 import json
 import logging
-import math
 import os
 import threading
 import time
@@ -366,7 +365,7 @@ class Engine:
     def apply_learning(self, seg):
         counts = self.learned.get(seg.reading)
         if counts:
-            best = max(counts, key=counts.get)
+            best = next(reversed(counts))  # 最後に選んだもの(選ぶたびに辞書の末尾へ移す)
             if best in seg.cands:
                 seg.learned = True
                 seg.cands.remove(best)
@@ -378,9 +377,7 @@ class Engine:
         current, base = seg.text, seg.base_top
         seg.cands.sort(key=lambda c: -p.get(c, 0))
         seg.probs = p
-        top = seg.cands[0]
-        # 覚えた変換は、モデルが確実なとき(対数確率の差が MARGIN 以上)だけ入れ替える
-        if top != base and seg.learned and math.log(p[top] / max(p.get(base, 0), 1e-300)) < local_lm.MARGIN:
+        if seg.learned:  # 覚えた変換はいつも先頭に残す
             seg.cands.remove(base)
             seg.cands.insert(0, base)
         seg.ai_moved = seg.cands[0] != base
@@ -416,9 +413,10 @@ class Engine:
             return
         learned = False
         for s in self.segments:
-            if s.touched and s.idx != 0:  # 自分で選び直したものを覚える
+            # 自分で選び直したものを覚える。覚えた語がある読みでは、先頭に戻して選んだときも覚え直す
+            if s.touched and (s.idx != 0 or s.reading in self.learned):
                 counts = self.learned.setdefault(s.reading, {})
-                counts[s.text] = counts.get(s.text, 0) + 1
+                counts[s.text] = counts.pop(s.text, 0) + 1
                 learned = True
         if learned:
             self.pool.submit(self.save_learned)
