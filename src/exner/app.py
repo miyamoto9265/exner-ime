@@ -5,17 +5,16 @@ import os
 import queue
 import sys
 import threading
-import time
 import tkinter as tk
 
-from . import APP_NAME, ai, win32
+from . import APP_NAME, local_lm, win32
 from .config import Settings, resource_path, setup_logging
 from .converter import Converter
 from .engine import Engine
 from .ui import CandidateWindow, ModeFlash, SettingsWindow
 
 log = logging.getLogger(__name__)
-MUTEX_NAME = "SakiyomiSingleInstance"
+MUTEX_NAME = "ExnerIMESingleInstance"
 CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_QUIT = 1, 2, 3, 9
 
 
@@ -42,7 +41,7 @@ class App:
     def run(self):
         self.tray.start()
         self.server.start()
-        threading.Thread(target=self.keep_warm, daemon=True, name="keep-warm").start()
+        threading.Thread(target=local_lm.load, daemon=True, name="local-lm").start()
         self.update_tray()
         if not self.settings["welcomed"]:
             self.settings["welcomed"] = True
@@ -53,13 +52,6 @@ class App:
             self.root.after(300, self.open_settings, True)
         self.root.after(10, self.poll)
         self.root.mainloop()
-
-    def keep_warm(self):
-        """AI への接続が切れないよう、ときどき軽い通信をする。"""
-        while True:
-            if self.engine.ai_enabled:
-                ai.keep_warm()
-            time.sleep(30)
 
     # ---- UI スレッド
     def poll(self):
@@ -122,9 +114,6 @@ class App:
 def main():
     setup_logging()
     args = sys.argv[1:]
-    if "--remove-key" in args:  # アンインストール時: 保存した API キーを消す
-        ai.set_key("")
-        return
     if "--setup" in args:  # インストール時(本人として): キーボード一覧に入れ、ログイン時に起動する
         win32.install_layout()
         win32.set_autostart(APP_NAME, True)
@@ -139,6 +128,6 @@ def main():
         App().run()
     except Exception:
         log.exception("fatal error")
-        win32.message_box(f"{APP_NAME} を続けられなくなりました。\n記録: %LOCALAPPDATA%\\{APP_NAME}\\sakiyomi.log",
+        win32.message_box(f"{APP_NAME} を続けられなくなりました。\n記録: %LOCALAPPDATA%\\{APP_NAME}\\exner.log",
                           APP_NAME, 0x10)
         raise

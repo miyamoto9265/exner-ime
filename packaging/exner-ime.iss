@@ -1,8 +1,9 @@
 ; Inno Setup のインストーラ設定。build.ps1 から使う。
 ; 入力方式として Windows に登録するため、管理者権限でインストールする。
-#define AppName "Sakiyomi"
+#define AppName "Exner IME"
+#define ExeName "ExnerIME"
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.3.3"
 #endif
 
 [Setup]
@@ -10,16 +11,16 @@ AppId={{6A1F3C2E-5B7D-4E8A-9C21-5A4B3D2E1F70}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppVerName={#AppName} {#AppVersion}
-AppPublisher=Sakiyomi
+AppPublisher=Exner IME
 DefaultDirName={autopf}\{#AppName}
 DefaultGroupName={#AppName}
 DisableProgramGroupPage=yes
 DisableDirPage=yes
 PrivilegesRequired=admin
 OutputDir=..\dist
-OutputBaseFilename={#AppName}-{#AppVersion}-setup
+OutputBaseFilename=exner-ime-{#AppVersion}-setup
 SetupIconFile=..\assets\app.ico
-UninstallDisplayIcon={app}\{#AppName}.exe
+UninstallDisplayIcon={app}\{#ExeName}.exe
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -34,50 +35,35 @@ ArchitecturesInstallIn64BitMode=x64compatible
 Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Files]
-Source: "..\build\pyinstaller\dist\Sakiyomi\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "..\build\pyinstaller\dist\{#ExeName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; 入力方式の本体。使用中の古い版はそのまま残り、新しく起動したアプリから新しい版が読み込まれる
-Source: "..\build\tip\SakiyomiTIP64.dll"; DestDir: "{app}\{#AppVersion}"; Flags: ignoreversion regserver 64bit uninsrestartdelete
-Source: "..\build\tip\SakiyomiTIP32.dll"; DestDir: "{app}\{#AppVersion}"; Flags: ignoreversion regserver 32bit uninsrestartdelete
+Source: "..\build\tip\ExnerTIP64.dll"; DestDir: "{app}\{#AppVersion}"; Flags: ignoreversion regserver 64bit uninsrestartdelete
+Source: "..\build\tip\ExnerTIP32.dll"; DestDir: "{app}\{#AppVersion}"; Flags: ignoreversion regserver 32bit uninsrestartdelete
 Source: "..\build\tip\tipctl.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Registry]
-; 入力方式の DLL が Sakiyomi.exe を見つけて起動するため
-Root: HKLM64; Subkey: "Software\{#AppName}"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletekey
+; 入力方式の DLL が ExnerIME.exe を見つけて起動するため
+Root: HKLM64; Subkey: "Software\{#ExeName}"; ValueType: string; ValueName: "InstallDir"; ValueData: "{app}"; Flags: uninsdeletekey
 
 [Icons]
-Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#AppName}.exe"
+Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#ExeName}.exe"
 
 [Run]
 ; ストアアプリなど、隔離されたアプリからも DLL を読めるようにする
 Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /grant *S-1-15-2-1:(OI)(CI)RX *S-1-15-2-2:(OI)(CI)RX /T /Q"; Flags: runhidden
 ; インストールした本人のキーボード一覧に入れ、ログイン時に起動するようにする
-Filename: "{app}\{#AppName}.exe"; Parameters: "--setup"; Flags: runasoriginaluser runhidden waituntilterminated
-Filename: "{app}\{#AppName}.exe"; Description: "{#AppName} を起動する"; Flags: runasoriginaluser nowait postinstall skipifsilent
+Filename: "{app}\{#ExeName}.exe"; Parameters: "--setup"; Flags: runasoriginaluser runhidden waituntilterminated
+Filename: "{app}\{#ExeName}.exe"; Description: "{#AppName} を起動する"; Flags: runasoriginaluser nowait postinstall skipifsilent
 
 [UninstallRun]
-Filename: "{cmd}"; Parameters: "/C taskkill /IM {#AppName}.exe /F"; Flags: runhidden; RunOnceId: "StopApp"
-Filename: "{app}\{#AppName}.exe"; Parameters: "--unsetup"; Flags: runhidden waituntilterminated; RunOnceId: "Unsetup"
-Filename: "{app}\{#AppName}.exe"; Parameters: "--remove-key"; Flags: runhidden waituntilterminated; RunOnceId: "RemoveKey"
+Filename: "{cmd}"; Parameters: "/C taskkill /IM {#ExeName}.exe /F"; Flags: runhidden; RunOnceId: "StopApp"
+Filename: "{app}\{#ExeName}.exe"; Parameters: "--unsetup"; Flags: runhidden waituntilterminated; RunOnceId: "Unsetup"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}"
 
 [Code]
-// 0.1 はユーザー単位で入れていたので、あれば先に静かに外す
-procedure RemoveUserInstall();
-var
-  Uninstaller: String;
-  Code: Integer;
-begin
-  if not RegQueryStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{6A1F3C2E-5B7D-4E8A-9C21-5A4B3D2E1F70}_is1',
-                             'UninstallString', Uninstaller) then
-    Uninstaller := ExpandConstant('{localappdata}\Programs\{#AppName}\unins000.exe');
-  Uninstaller := RemoveQuotes(Uninstaller);
-  if FileExists(Uninstaller) then
-    Exec(Uninstaller, '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART', '', SW_HIDE, ewWaitUntilTerminated, Code);
-end;
-
 // 使われていない古い版の DLL を消す(使用中のものは消えずに残るが、害はない)
 procedure RemoveOldDlls();
 var
@@ -85,8 +71,6 @@ var
   Dir: String;
 begin
   Dir := ExpandConstant('{app}');
-  DeleteFile(Dir + '\SakiyomiTIP64.dll');
-  DeleteFile(Dir + '\SakiyomiTIP32.dll');
   if FindFirst(Dir + '\0.*', Found) then
   try
     repeat
@@ -102,14 +86,12 @@ function PrepareToInstall(var NeedsRestart: Boolean): String;
 var
   Code: Integer;
 begin
-  Exec(ExpandConstant('{cmd}'), '/C taskkill /IM {#AppName}.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Exec(ExpandConstant('{cmd}'), '/C taskkill /IM {#ExeName}.exe /F', '', SW_HIDE, ewWaitUntilTerminated, Code);
   Result := '';
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
-  if CurStep = ssInstall then
-    RemoveUserInstall();
   if CurStep = ssPostInstall then
     RemoveOldDlls();
 end;

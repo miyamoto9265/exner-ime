@@ -2,6 +2,15 @@
 __pycache__/
 *.pyc
 build/
+models/
 dist/
 .*_out.txt
 .probe_*
+data/
+
+# 手元だけのファイル
+local/
+bench_results/
+HANDOVER-*.md
+gpu-ledger.md
+*.log

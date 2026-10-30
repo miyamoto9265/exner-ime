@@ -1,8 +1,8 @@
-"""実物の Sakiyomi を入力方式として使い、テスト用ウィンドウにキーを送って、入った文字を確かめる。
+"""実物の Exner IME を入力方式として使い、テスト用ウィンドウにキーを送って、入った文字を確かめる。
 
-使い方: python tools/e2e.py [Sakiyomi.exe のパス]   (省略時は python -m sakiyomi で起動)
+使い方: python tools/e2e.py [ExnerIME.exe のパス]   (省略時は python -m exner で起動)
   前提: 入力方式の DLL が登録済み(インストール済み、または regsvr32 済み)
-  環境変数 E2E_PYTHON … Sakiyomi を動かす Python(既定は今の Python)
+  環境変数 E2E_PYTHON … Exner IME を動かす Python(既定は今の Python)
 画面とキーボードを十数秒使う。テスト用ウィンドウが前面にないときは、キーを送らずに止まる。
 終わったら、入力方式を元に戻す。
 """
@@ -55,29 +55,29 @@ def tipctl(*args):
 
 def main():
     exe = sys.argv[1] if len(sys.argv) > 1 else None
-    out_dir = tempfile.mkdtemp(prefix="sakiyomi-e2e-")
+    out_dir = tempfile.mkdtemp(prefix="exner-e2e-")
     home = os.path.join(out_dir, "home")
     os.makedirs(home)
     with open(os.path.join(home, "settings.json"), "w", encoding="utf-8") as f:
         json.dump({"welcomed": True, "start_on": True}, f)  # 最初の案内画面を出さない
-    env = dict(os.environ, SAKIYOMI_HOME=home, PYTHONPATH=os.path.join(ROOT, "src"))
-    if not exe:  # 開発中: すでに動いている Sakiyomi があれば止めてから
-        subprocess.run(["taskkill", "/IM", "Sakiyomi.exe", "/F"], capture_output=True)
-    cmd = [exe] if exe else [os.environ.get("E2E_PYTHON", sys.executable), "-m", "sakiyomi"]
+    env = dict(os.environ, EXNER_HOME=home, PYTHONPATH=os.path.join(ROOT, "src"))
+    if not exe:  # 開発中: すでに動いている Exner IME があれば止めてから
+        subprocess.run(["taskkill", "/IM", "ExnerIME.exe", "/F"], capture_output=True)
+    cmd = [exe] if exe else [os.environ.get("E2E_PYTHON", sys.executable), "-m", "exner"]
     proc = subprocess.Popen(cmd, env=env)
     saved = tipctl("save").split()
     tipctl("add")
     k32 = ctypes.WinDLL("kernel32")
     session = wintypes.DWORD()
     k32.ProcessIdToSessionId(k32.GetCurrentProcessId(), ctypes.byref(session))
-    for _ in range(60):  # Sakiyomi が受け付けを始めるまで待つ(初回の起動はウイルス検査で遅いことがある)
-        if k32.WaitNamedPipeW(rf"\\.\pipe\Sakiyomi.{session.value}", 500):
+    for _ in range(60):  # Exner IME が受け付けを始めるまで待つ(初回の起動はウイルス検査で遅いことがある)
+        if k32.WaitNamedPipeW(rf"\\.\pipe\ExnerIME.{session.value}", 500):
             break
         time.sleep(0.5)
     time.sleep(1)
 
     root = tk.Tk()
-    root.title("Sakiyomi e2e")
+    root.title("Exner IME e2e")
     root.geometry("760x220+200+200")
     text = tk.Text(root, font=("Yu Gothic UI", 16))
     text.pack(fill="both", expand=True)

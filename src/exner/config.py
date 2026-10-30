@@ -8,15 +8,15 @@ from logging.handlers import RotatingFileHandler
 
 from . import APP_NAME
 
-_home = os.environ.get("SAKIYOMI_HOME")  # テスト用に保存先を差し替える
+_home = os.environ.get("EXNER_HOME")  # テスト用に保存先を差し替える
 ROAMING = _home or os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
 LOCAL = _home or os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), APP_NAME)
 SETTINGS_PATH = os.path.join(ROAMING, "settings.json")
 DICT_PATH = os.path.join(ROAMING, "user_dict.json")
-LOG_PATH = os.path.join(LOCAL, "sakiyomi.log")
+LOG_PATH = os.path.join(LOCAL, "exner.log")
 
 DEFAULTS = {
-    "ai_enabled": True,  # AI で並べ替える(API キーがあるときだけ効く)
+    "ai_enabled": True,  # 手元のモデルで、文脈に合う順に並べ替える
     "start_on": True,    # 日本語入力から始める
     "welcomed": False,
 }
@@ -60,5 +60,5 @@ def setup_logging():
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     root.addHandler(handler)
-    if sys.stderr is not None and os.environ.get("SAKIYOMI_DEBUG"):
+    if sys.stderr is not None and os.environ.get("EXNER_DEBUG"):
         root.addHandler(logging.StreamHandler())

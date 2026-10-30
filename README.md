@@ -1,20 +1,19 @@
 <p align="center"><img src="assets/app.png" width="96" alt=""></p>
 
-<h1 align="center">Sakiyomi</h1>
+<h1 align="center">Exner IME</h1>
 <p align="center">文脈で選ぶ日本語入力</p>
 
 ---
 
-変換はこの PC の中で。迷う同音異義語だけ、AI が前後の文から選び直します。
+変換も AI も、この PC の中で。同音異義語は、手元の言語モデルが前後の文から選びます。
 
 - 明日、田中さんと **会う** ／ シャツがズボンに **合う**
 - **昨日** 田中さんから電話があって ／ この **機能** は
 
 ## はじめる
 
-1. [Releases](https://github.com/miyamoto9265/ai-ime/releases) から `Sakiyomi-<版>-setup.exe` を入れる
-2. **Win+Space** で「Sakiyomi」を選ぶ
-3. AI を使うなら、設定に OpenAI の API キーを入れる（なくても使えます）
+1. [Releases](https://github.com/miyamoto9265/exner-ime/releases) から `exner-ime-<版>-setup.exe` を入れる
+2. **Win+Space** で「Exner IME」を選ぶ
 
 | キー | |
 |---|---|
@@ -29,12 +28,20 @@
 
 ## プライバシー
 
-AI を使うときだけ、変換中の文と直前の文（最大 200 文字）を OpenAI に送ります。入力した文章は記録しません。API キーは Windows の資格情報マネージャーに保存します。
+かな漢字変換も AI による並べ替えも、この PC の中だけで行います。入力した文章を外部に送ることも、記録することもありません。選び直した変換だけを、この PC に覚えておきます。
+
+## AI のモデル
+
+並べ替えには **exner-rerank-gpt2-small-ja-int8**（約 160MB、インストーラに同梱）を使います。[rinna/japanese-gpt2-small](https://huggingface.co/rinna/japanese-gpt2-small)（MIT License）を、変換候補の比較でファインチューニングし、int8 にしたものです。rinna 社の公式モデルではありません。
+
+- 学習と評価には、[CulturaX](https://huggingface.co/datasets/uonlp/CulturaX)（mC4 と OSCAR から作られたデータセット）の日本語の文章を使いました。学習データは配布していません
+- 評価用の文章（約 2,000 文）では、同音異義語のある文節の正解率が、Mozc の1位のままの 89% から 93% に上がります
+- 1文節の判断は 30〜100ms ほどで、通信はしません
 
 ## 開発
 
-- `tip/` … Windows の入力方式 (TSF) の DLL。C++。キーを名前付きパイプで Sakiyomi.exe に渡す
-- `src/sakiyomi/` … 変換・AI・候補ウィンドウ。Python
+- `tip/` … Windows の入力方式 (TSF) の DLL。C++。キーを名前付きパイプで ExnerIME.exe に渡す
+- `src/exner/` … 変換・AI・候補ウィンドウ。Python
 
 ```powershell
 python -m venv .venv
@@ -44,4 +51,4 @@ winget install JRSoftware.InnoSetup MartinStorsjo.LLVM-MinGW.UCRT
 .\build.ps1                                            # dist\ にインストーラ
 ```
 
-`tools/e2e.py` は、入力方式を Sakiyomi に切り替えて実際にキーを送る自動テストです（十数秒、画面とキーボードを使い、終わったら元の入力方式に戻します）。
+`tools/e2e.py` は、入力方式を Exner IME に切り替えて実際にキーを送る自動テストです（十数秒、画面とキーボードを使い、終わったら元の入力方式に戻します）。

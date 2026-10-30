@@ -1,19 +1,20 @@
 """入力の状態とキー処理。
 
 アプリに読み込まれた入力方式 (tip/tip.cpp) から、名前付きパイプでキーが届く。
-  TEST  … このキーを Sakiyomi が受け取るか(状態は変えない)
+  TEST  … このキーを Exner IME が受け取るか(状態は変えない)
   KEY   … キーを処理し、「確定する文字」と「入力中の文字」を返す
-  STATE … いまの状態を返す(AI の結果が後から届いたとき、入力方式が取りに来る)
-AI の通信はワーカー、画面は UI スレッドで行う。
+  STATE … いまの状態を返す(並べ替えの結果が後から届いたとき、入力方式が取りに来る)
+変換と並べ替えはワーカー、画面は UI スレッドで行う。
 """
 import json
 import logging
 import os
 import threading
+import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from . import ai
+from . import local_lm
 from .config import DICT_PATH
 from .romaji import Romaji, to_katakana
 
@@ -44,11 +45,14 @@ def unescape(s):
             i += 1
     return "".join(out)
 
+PAGE_SIZE = 9  # 候補ウィンドウの 1 ページの候補の数(数字キーで選ぶ)
+
 
 class Segment:
     def __init__(self, reading, cands):
         self.reading, self.cands, self.idx = reading, list(cands), 0
         self.probs, self.touched, self.base_top, self.ai_moved = None, False, cands[0], False
+        self.learned = False  # 選び直して覚えた変換がある
 
     @property
     def text(self):
@@ -60,7 +64,7 @@ class Engine:
         """on_change(what): 画面を更新してほしいとき。push(client): 入力方式に状態を取りに来てほしいとき。"""
         self.converter, self.settings, self.on_change, self.push = converter, settings, on_change, push
         self.lock = threading.RLock()
-        self.pool = ThreadPoolExecutor(4, thread_name_prefix="sakiyomi")
+        self.pool = ThreadPoolExecutor(4, thread_name_prefix="exner")
         self.enabled = bool(settings["start_on"])  # 日本語入力か英字か
         self.context, self.client = "", None
         self.cache = OrderedDict()  # (読みのタプル, 文脈, 自動で区切るか) → 変換と AI の結果
@@ -136,7 +140,9 @@ class Engine:
             if not self.composing() or self.segments is None:
                 return None
             seg = self.segments[self.focus]
-            cands = [(i + 1, c, i == seg.idx, seg.ai_moved and i == 0) for i, c in enumerate(seg.cands[:9])]
+            start = seg.idx // PAGE_SIZE * PAGE_SIZE  # 選んでいる候補のあるページを出す
+            cands = [(i - start + 1, c, i == seg.idx, seg.ai_moved and i == 0)
+                     for i, c in enumerate(seg.cands) if start <= i < start + PAGE_SIZE]
             segs = [(s.text, i == self.focus) for i, s in enumerate(self.segments)] if len(self.segments) > 1 else []
             return {"segs": segs, "cands": cands, "note": self.ai_note, "rect": self.rect,
                     "page": f"{seg.idx + 1}/{len(seg.cands)}"}
@@ -224,8 +230,8 @@ class Engine:
             seg.idx, seg.touched = (seg.idx + 1) % len(seg.cands), True
         elif vk == VK_UP:
             seg.idx, seg.touched = (seg.idx - 1) % len(seg.cands), True
-        elif 0x31 <= vk <= 0x39 and vk - 0x31 < len(seg.cands) and not shift:
-            seg.idx, seg.touched = vk - 0x31, True
+        elif 0x31 <= vk <= 0x39 and seg.idx // PAGE_SIZE * PAGE_SIZE + vk - 0x31 < len(seg.cands) and not shift:
+            seg.idx, seg.touched = seg.idx // PAGE_SIZE * PAGE_SIZE + vk - 0x31, True
             self.focus = min(self.focus + 1, len(segs) - 1)
         elif vk == VK_LEFT and shift:
             self.resize(-1)
@@ -282,11 +288,12 @@ class Engine:
 
     def ensure(self, readings, context, auto=True):
         """auto: 読みを自動で文節に区切る(Space での変換)。False なら readings の区切りのまま。"""
-        key = (tuple(readings), context, auto)
+        # 日付や時刻の候補が古くならないように、分が変わったら作り直す
+        key = (tuple(readings), context, auto, int(time.time() // 60))
         with self.lock:
             entry = self.cache.get(key)
             if entry is None:
-                entry = {"cands": None, "ai": None, "ai_error": None, "ai_on": self.ai_enabled}
+                entry = {"cands": None, "ai": None, "ai_on": self.ai_enabled}
                 self.cache[key] = entry
                 while len(self.cache) > 300:
                     self.cache.popitem(last=False)
@@ -308,11 +315,13 @@ class Engine:
             self.ai_job(key, entry, context)
 
     def ai_job(self, key, entry, context):
+        if local_lm.loading():  # 起動直後: 読み込みが終わってから、次に同じ変換をしたときに並べ替える
+            entry["ai_on"] = False
+            return
         try:
-            entry["ai"] = ai.rerank(context, entry["cands"])
-        except Exception as e:
-            entry["ai_error"] = "AI に接続できません" if isinstance(e, OSError) else "AI を使えません"
-            log.warning("rerank failed: %s", e)
+            entry["ai"] = local_lm.rerank(context, entry["cands"])
+        except Exception:
+            log.exception("rerank failed")
         self.on_result(key)
 
     def start_conversion(self, readings, auto=True):
@@ -356,14 +365,13 @@ class Engine:
                     self.apply_ai(seg, p)
             if any(s.ai_moved for s in self.segments):
                 self.ai_note = "文脈で並べ替えました"
-        elif entry["ai_error"]:
-            self.ai_note = entry["ai_error"]
 
     def apply_learning(self, seg):
         counts = self.learned.get(seg.reading)
         if counts:
-            best = max(counts, key=counts.get)
-            if best in seg.cands and seg.cands[0] != best:
+            best = next(reversed(counts))  # 最後に選んだもの(選ぶたびに辞書の末尾へ移す)
+            if best in seg.cands:
+                seg.learned = True
                 seg.cands.remove(best)
                 seg.cands.insert(0, best)
         seg.base_top = seg.cands[0]
@@ -373,9 +381,7 @@ class Engine:
         current, base = seg.text, seg.base_top
         seg.cands.sort(key=lambda c: -p.get(c, 0))
         seg.probs = p
-        top = seg.cands[0]
-        # 自信がないときは元の1位を残す(例: 「電話があって」を「会って」にしてしまう)
-        if top != base and (p.get(top, 0) < ai.MIN_PROB or p.get(top, 0) - p.get(base, 0) < ai.MIN_MARGIN):
+        if seg.learned:  # 覚えた変換はいつも先頭に残す
             seg.cands.remove(base)
             seg.cands.insert(0, base)
         seg.ai_moved = seg.cands[0] != base
@@ -411,9 +417,10 @@ class Engine:
             return
         learned = False
         for s in self.segments:
-            if s.touched and s.idx != 0:  # 自分で選び直したものを覚える
+            # 自分で選び直したものを覚える。覚えた語がある読みでは、先頭に戻して選んだときも覚え直す
+            if s.touched and (s.idx != 0 or s.reading in self.learned):
                 counts = self.learned.setdefault(s.reading, {})
-                counts[s.text] = counts.get(s.text, 0) + 1
+                counts[s.text] = counts.pop(s.text, 0) + 1
                 learned = True
         if learned:
             self.pool.submit(self.save_learned)
