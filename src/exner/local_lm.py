@@ -13,6 +13,7 @@ import threading
 from collections import OrderedDict
 
 from .config import resource_path
+from .converter import SYMBOLS
 
 # numpy の OpenBLAS は、CPU のスレッドの数だけ作業用のメモリを確保する(20 スレッドで約 620MB)。
 # ここでは行列計算に使わないので1本にする。numpy を読み込む前に決める必要がある
@@ -136,10 +137,12 @@ def rerank(context, segments):
     result = [None] * len(segments)
     if not _model:
         return result
-    for i, (_, cands) in enumerate(segments):
+    for i, (reading, cands) in enumerate(segments):
         if len(cands) < 2:
             continue
         s = _model.scores(context, segments, i)
+        for c in SYMBOLS.get(reading, ""):  # 記号は確定されないように、順位をつけず後ろに残す
+            s.pop(c, None)
         s[cands[0]] += MOZC_BONUS
         top = max(s.values())
         z = sum(math.exp(v - top) for v in s.values())

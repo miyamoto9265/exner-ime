@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from exner import engine as engine_mod, local_lm, win32  # noqa: E402
 from exner.config import Settings  # noqa: E402
 from exner.converter import Converter  # noqa: E402
-from exner.romaji import Romaji  # noqa: E402
+from exner.romaji import Romaji, to_katakana  # noqa: E402
 
 
 def kana(s):
@@ -27,7 +27,8 @@ class RomajiTest(unittest.TestCase):
         for src, want in [("asitaekimaede", "あしたえきまえで"), ("konnnichiha", "こんにちは"), ("kitte", "きって"),
                           ("shinbun", "しんぶん"), ("ryokou", "りょこう"), ("tsukue", "つくえ"), ("chotto-", "ちょっとー"),
                           ("nyuugaku", "にゅうがく"), ("kanzi", "かんじ"), ("tesutochuu", "てすとちゅう"),
-                          ("kyouha,iitenki.", "きょうは、いいてんき。"), ("n", "ん")]:
+                          ("kyouha,iitenki.", "きょうは、いいてんき。"), ("n", "ん"), ("who", "うぉ"),
+                          ("wo", "を"), ("whisuki-", "うぃすきー"), ("kwa", "くぁ"), ("wan", "わん")]:
             self.assertEqual(kana(src), want, src)
 
     def test_backspace(self):
@@ -66,6 +67,12 @@ class ConverterTest(unittest.TestCase):
         path = converter._without_spaces(spaced)
         self.assertNotIn(" ", path)
         self.assertTrue(os.path.exists(os.path.join(path, "sys.dic")))
+
+    def test_symbols_offered_after_words(self):
+        for reading, symbol in [("みぎ", "→"), ("あるふぁ", "α"), ("おめが", "Ω")]:
+            cands = self.c.candidates(reading)
+            self.assertIn(symbol, cands)
+            self.assertLess(cands.index(to_katakana(reading)), cands.index(symbol))
 
     def test_kana_always_offered(self):
         cands = self.c.candidates("きのう")
