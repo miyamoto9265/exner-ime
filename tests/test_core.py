@@ -201,6 +201,20 @@ class EngineTest(unittest.TestCase):
         self.app.apply(self.e.handle("1:1", "STATE"))
         self.assertEqual(self.app.comp, second)  # 覚えた変換が先頭に来る
 
+    def test_candidates_are_paged(self):
+        seg = engine_mod.Segment("て", [f"候補{i}" for i in range(12)])
+        self.e.segments, self.e.focus = [seg], 0
+        self.e.romaji.kana = "て"
+        seg.idx = 10
+        cands = self.e.view()["cands"]
+        self.assertEqual([c[1] for c in cands], ["候補9", "候補10", "候補11"])
+        self.assertEqual([c[0] for c in cands], [1, 2, 3])
+        self.assertTrue(cands[1][2])
+        self.e.on_key_converting(0x33, 0)  # 3 はこのページの 3 番目
+        self.assertEqual(seg.text, "候補11")
+        self.e.on_key_converting(0x35, 0)  # このページに 5 番目は無い
+        self.assertEqual(seg.text, "候補11")
+
     def test_document_context_is_used(self):
         self.app.doc = "明日、駅前で"
         self.app.type("a")
