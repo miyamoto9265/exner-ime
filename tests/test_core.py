@@ -1,3 +1,4 @@
+import datetime
 import ctypes
 import os
 import sys
@@ -11,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from exner import engine as engine_mod, local_lm, win32  # noqa: E402
 from exner.config import Settings  # noqa: E402
-from exner.converter import Converter  # noqa: E402
+from exner.converter import Converter, extra_candidates, is_extra  # noqa: E402
 from exner.romaji import Romaji, to_katakana  # noqa: E402
 
 
@@ -73,6 +74,23 @@ class ConverterTest(unittest.TestCase):
             cands = self.c.candidates(reading)
             self.assertIn(symbol, cands)
             self.assertLess(cands.index(to_katakana(reading)), cands.index(symbol))
+
+    def test_date_and_time_candidates(self):
+        now = datetime.datetime(2026, 10, 30, 22, 5)
+        self.assertEqual(extra_candidates("きょう", now)[0], "2026年10月30日(金)")
+        self.assertIn("令和8年10月30日", extra_candidates("きょう", now))
+        self.assertEqual(extra_candidates("あした", now)[0], "2026年10月31日(土)")
+        self.assertEqual(extra_candidates("きのう", now)[1], "2026/10/29")
+        self.assertEqual(extra_candidates("いま", now), ["22:05", "午後10時5分"])
+        self.assertEqual(extra_candidates("いま", datetime.datetime(2026, 1, 1, 0, 0))[1], "午前0時0分")
+        self.assertEqual(extra_candidates("てすと", now), [])
+
+    def test_extras_are_not_first(self):
+        cands = self.c.candidates("きょう")
+        self.assertIn("今日", cands)
+        self.assertLess(cands.index("今日"), cands.index(extra_candidates("きょう")[0]))
+        self.assertTrue(is_extra("きょう", extra_candidates("きょう")[0]))
+        self.assertFalse(is_extra("きょう", "今日"))
 
     def test_kana_always_offered(self):
         cands = self.c.candidates("きのう")

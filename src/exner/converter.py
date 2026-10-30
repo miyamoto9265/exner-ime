@@ -1,5 +1,6 @@
 """端末内のかな漢字変換 (Mozc の辞書を MeCab で引く。mozcpy 同梱の辞書を使う)。"""
 import ctypes
+import datetime
 import importlib.util
 import os
 import shutil
@@ -34,6 +35,39 @@ SYMBOLS = {
     "にゅー": "νΝ", "ぐざい": "ξΞ", "くさい": "ξΞ", "おみくろん": "οΟ", "ぱい": "πΠ", "ろー": "ρΡ",
     "しぐま": "σΣ", "たう": "τΤ", "うぷしろん": "υΥ", "ふぁい": "φΦ", "かい": "χΧ", "ぷさい": "ψΨ", "おめが": "ωΩ",
 }
+
+DATE_OFFSETS = {"おととい": -2, "きのう": -1, "さくじつ": -1, "きょう": 0, "ほんじつ": 0, "あした": 1, "あす": 1,
+                "みょうにち": 1, "あさって": 2}
+TIME_READINGS = {"いま", "げんざい"}
+
+
+def _date_candidates(d):
+    day = f"{d.month}月{d.day}日"
+    week = "月火水木金土日"[d.weekday()]
+    return [f"{d.year}年{day}({week})", f"{d.year}/{d.month:02d}/{d.day:02d}", f"{d.year}-{d.month:02d}-{d.day:02d}",
+            f"令和{d.year - 2018}年{day}", f"{day}({week})"]
+
+
+def _time_candidates(t):
+    half = "午後" if t.hour >= 12 else "午前"
+    return [f"{t.hour}:{t.minute:02d}", f"{half}{t.hour % 12}時{t.minute}分"]
+
+
+def extra_candidates(reading, now=None):
+    """辞書の外から足す候補(記号、今日の日付、今の時刻)。"""
+    now = now or datetime.datetime.now()
+    if reading in DATE_OFFSETS:
+        return _date_candidates(now.date() + datetime.timedelta(days=DATE_OFFSETS[reading]))
+    if reading in TIME_READINGS:
+        return _time_candidates(now)
+    return list(SYMBOLS.get(reading, ""))
+
+
+def is_extra(reading, candidate):
+    """extra_candidates の候補か(時刻は変わるので、読みと数字の有無で見る)。"""
+    if reading in DATE_OFFSETS or reading in TIME_READINGS:
+        return any(c.isdigit() for c in candidate)
+    return candidate in SYMBOLS.get(reading, "")
 
 
 def _dict_dir():
@@ -78,7 +112,7 @@ class Converter:
         with self.lock:
             out = self.surface.parseNBest(n, reading).replace(" \n", "\n").splitlines()
         seen = []
-        for c in out + [reading, to_katakana(reading), *SYMBOLS.get(reading, "")]:
+        for c in out + [reading, to_katakana(reading), *extra_candidates(reading)]:
             c = c.strip()
             if c and c not in seen:
                 seen.append(c)
