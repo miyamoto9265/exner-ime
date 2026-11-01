@@ -13,6 +13,7 @@
   必要: torch(GPU)。変換は Alpha(フォルダー).convert(文脈, 読み)(tools/eval_sentence.py の alpha:<フォルダー>)。
 """
 import argparse
+import copy
 import collections
 import glob
 import gzip
@@ -493,7 +494,10 @@ def main():
     ap.add_argument("--lr", type=float, default=1e-3)
     ap.add_argument("--warmup", type=int, default=1000)
     ap.add_argument("--eval-every", type=int, default=2000)
+    ap.add_argument("--dev-size", type=int, default=500, help="dev で評価する文の数")
+    ap.add_argument("--ema", type=float, default=0.0, help="重みの移動平均の係数(例: 0.999)。0 で使わない。評価と model.pt は平均の重みになる")
     ap.add_argument("--save-every", type=int, default=2000, help="続きから学習するための保存の間隔")
+    ap.add_argument("--keep-from", type=int, default=0, help="この歩数以降は、保存のたびに last-<歩数>.pt を残す(揺れの確認用)")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--src-keep", default="kokkai=0.5", help="出典ごとに例を残す割合(例: kokkai=0.5,aozora=1)")
     ap.add_argument("--extra", default="", help="追加のデータ(jsonl)の glob")
@@ -527,7 +531,7 @@ def main():
     opt = torch.optim.AdamW([{"params": decay, "weight_decay": 0.1}, {"params": other, "weight_decay": 0.0}],
                             lr=args.lr, betas=(0.9, 0.95), fused=True)
     steps = args.examples // args.batch
-    step, rewarm = 0, None
+    step, rewarm, ema_state = 0, None, None
     if args.resume:
         model.load_state_dict(torch.load(os.path.join(args.out, "last.pt"), map_location=dev))
         state_path = os.path.join(args.out, "train_state.pt")
@@ -535,6 +539,7 @@ def main():
             state = torch.load(state_path, map_location=dev)
             opt.load_state_dict(state["opt"])
             step = state["step"]
+            ema_state = state.get("ema")
         else:  # 重みしか無いときは、最適化の状態を作り直して続ける
             step = rewarm = args.start_step
         print("続きから:", step, flush=True)
@@ -550,13 +555,19 @@ def main():
         t = (step - args.warmup) / max(1, steps - args.warmup)
         return args.lr * (0.05 + 0.95 * 0.5 * (1 + math.cos(math.pi * min(t, 1.0))))
 
+    ema = None
+    if args.ema:
+        ema = copy.deepcopy(model).eval().requires_grad_(False)
+        if ema_state is not None:
+            ema.load_state_dict(ema_state)
+
     fwd = torch.compile(model, dynamic=True) if args.compile else model
     src_keep = {k: float(v) for k, v in (x.split("=") for x in args.src_keep.split(",") if x)}
     loader = torch.utils.data.DataLoader(Stream(paths, vocab, args.batch // args.accum, step + 1, args.max_ctx, src_keep,
                                                 sorted(glob.glob(args.extra)) if args.extra else (), args.extra_ratio),
                                          batch_size=None,
                                          num_workers=args.workers, prefetch_factor=8, persistent_workers=True)
-    dev_exs = dev_examples(os.path.join(args.data, "dev-0000.jsonl.gz"), 500, args.max_ctx)
+    dev_exs = dev_examples(os.path.join(args.data, "dev-0000.jsonl.gz"), args.dev_size, args.max_ctx)
     best = -1.0
     t0, seen, loss_sum, n_sum = time.time(), 0, 0.0, 0
     batches = iter(loader)
@@ -574,6 +585,10 @@ def main():
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
         opt.zero_grad(set_to_none=True)
+        if ema is not None:
+            with torch.no_grad():
+                for e, p in zip(ema.parameters(), model.parameters()):
+                    e.lerp_(p, 1 - args.ema)
         step += 1
         if step % 50 == 0:
             loss_sum += loss.item()
@@ -584,14 +599,22 @@ def main():
                   flush=True)
             loss_sum, n_sum = 0.0, 0
         if step % args.eval_every == 0 or step == steps:
-            acc = evaluate(model, vocab, dev_exs, dev)
+            acc = evaluate(ema if ema is not None else model, vocab, dev_exs, dev)
             print(f"  dev 文正解率 {acc:.1%}", flush=True)
             if acc > best:
                 best = acc
-                torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
+                torch.save((ema if ema is not None else model).state_dict(), os.path.join(args.out, "model.pt"))
         if step % args.save_every == 0 or step == steps:
             torch.save(model.state_dict(), os.path.join(args.out, "last.pt"))
-            torch.save({"opt": opt.state_dict(), "step": step}, os.path.join(args.out, "train_state.pt"))
+            state = {"opt": opt.state_dict(), "step": step}
+            if ema is not None:
+                state["ema"] = ema.state_dict()
+                torch.save(state["ema"], os.path.join(args.out, "ema.pt"))
+            torch.save(state, os.path.join(args.out, "train_state.pt"))
+            if args.keep_from and step >= args.keep_from:
+                torch.save(model.state_dict(), os.path.join(args.out, f"last-{step}.pt"))
+                if ema is not None:
+                    torch.save(ema.state_dict(), os.path.join(args.out, f"ema-{step}.pt"))
     print(f"wrote {args.out} (dev 最高 {best:.1%})", flush=True)
 
 
