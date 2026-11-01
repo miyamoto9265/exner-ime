@@ -1,0 +1,407 @@
+"""Werni(推敲方式)の変換モデルを学習する。
+
+Mozc の第1候補(下書き)を漢字かな混じりのまま事前学習済みの encoder に読ませ、Mozc の辞書のラティスの全部の辺に
+点数を付けて、ビタビ法で道筋を選び直す。区切りの誤りも語の誤りも「網の中の別の道筋」として同じ仕組みで直す。
+1 文字ずつの生成はしない。
+
+  入力: [CLS] 前の文脈 [SEP] 下書き(Mozc の語ごとにトークン化) [SEP] 読み(1 文字 = 1 トークン) [SEP]
+        下書きの k 番目の語のトークンと、その語の読みの文字には、同じ「対応の埋め込み」(k)を足す
+  辺の点数: 読みの区間の最初と最後の文字の表現 × 表記のベクトル(土台の語彙表の埋め込みの平均)
+           + Mozc の語のコスト + 1 文字そのままの辺の補正 + 下書きと同じ辺の補正
+  学習: semi-Markov CRF(正解の網全体の確率を上げる。tools/train_lattice.py と同じ)
+  データ: data/alpha の train-*.jsonl.gz(tools/train_alpha.py と同じ文の切り出し)。ラティス・正解の網・下書きは
+         学習中にその場で作る(前処理のファイルは要らない)。一部の例では、Mozc の 2〜5 位を下書きにして、
+         下書きの誤りを直すことを覚えさせる。
+土台は sbintuitions/modernbert-ja-310m(MIT)。
+
+使い方: python tools/train_werni.py --data data/alpha --out models/werni-v1 [--base ...] [--steps 20000] [--batch 32]
+評価:   python tools/eval_sentence.py --systems werni:models/werni-v1
+  必要: torch、transformers(4.48 以上)、mecab-python3、mozcpy
+"""
+import argparse
+import glob
+import gzip
+import json
+import math
+import os
+import random
+import sys
+import time
+
+import MeCab
+import numpy as np
+import torch
+from transformers import AutoModel, AutoTokenizer, get_linear_schedule_with_warmup
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
+from exner import converter  # noqa: E402
+from lattice import FALLBACK_COST, LatticeBuilder, add_number_edges, gold_dag  # noqa: E402
+from train_alpha import make_example  # noqa: E402
+from train_lattice import crf_loss, kbest, to_device, viterbi  # noqa: E402
+
+BASE = "sbintuitions/modernbert-ja-310m"
+MAX_CTX = 48          # 前の文脈のトークン数
+MAX_READING = 64      # 読みの文字数(これより長い例は学習に使わない)
+MAX_SEG = 64          # 対応の埋め込みの数(下書きの語の数の上限)
+MAX_WORD_TOKENS = 8
+
+
+# ---------------------------------------------------------------- 下書き
+
+class Drafter:
+    """Mozc の辞書で読みを変換し、下書きを [(読みの開始, 終了, 表記)] で返す。"""
+
+    def __init__(self):
+        self.tagger = MeCab.Tagger("-d " + converter._dict_dir().replace("\\", "\\\\") + " -r " + os.devnull)
+
+    @staticmethod
+    def _segments(node):
+        segs, pos = [], 0
+        while node:
+            if node.surface:
+                r = node.surface
+                w = node.feature if node.stat == MeCab.MECAB_NOR_NODE else r
+                segs.append((pos, pos + len(r), w))
+                pos += len(r)
+            node = node.next
+        return segs
+
+    def best(self, reading):
+        return self._segments(self.tagger.parseToNode(reading))
+
+    def nth(self, reading, k):
+        """k 位(1 始まり)の下書き。k 本も無ければいちばん下の位。"""
+        self.tagger.parseNBestInit(reading)
+        segs = None
+        for _ in range(k):
+            node = self.tagger.nextNode()
+            if node is None:
+                break
+            segs = self._segments(node)
+        return segs or self.best(reading)
+
+
+# ---------------------------------------------------------------- 入力の組み立て
+
+class Collator:
+    def __init__(self, tok):
+        self.tok = tok
+        self.cache = {}
+
+    def ids(self, s):
+        v = self.cache.get(s)
+        if v is None:
+            if len(self.cache) > 500_000:
+                self.cache.clear()
+            v = self.tok(s, add_special_tokens=False).input_ids or [self.tok.unk_token_id]
+            self.cache[s] = v
+        return v
+
+    def __call__(self, exs):
+        tok = self.tok
+        seqs, segs_of, offsets = [], [], []
+        for ex in exs:
+            ctx = self.ids(ex["ctx"])[-MAX_CTX:] if ex["ctx"] else []
+            seq = [tok.cls_token_id] + ctx + [tok.sep_token_id]
+            seg = [0] * len(seq)
+            covered = [0] * len(ex["reading"])
+            for k, (s, e, w) in enumerate(ex["draft"][:MAX_SEG], 1):
+                t = self.ids(w)
+                seq += t
+                seg += [k] * len(t)
+                for p in range(s, e):
+                    covered[p] = k
+            seq.append(tok.sep_token_id)
+            seg.append(0)
+            offsets.append(len(seq))
+            seq += [self.ids(c)[0] for c in ex["reading"]] + [tok.sep_token_id]
+            seg += covered + [0]
+            seqs.append(seq)
+            segs_of.append(seg)
+        width = max(map(len, seqs))
+        input_ids = torch.full((len(seqs), width), tok.pad_token_id, dtype=torch.long)
+        align = torch.zeros_like(input_ids)
+        mask = torch.zeros_like(input_ids)
+        for i, (s, g) in enumerate(zip(seqs, segs_of)):
+            input_ids[i, :len(s)] = torch.tensor(s)
+            align[i, :len(g)] = torch.tensor(g)
+            mask[i, :len(s)] = 1
+        words, wid = [], {}
+        eb, es, ee, ew, ec, ef, ed, src, dst = [], [], [], [], [], [], [], [], []
+        node_base, nodes, edge_base = [], 0, 0
+        g_base, g_states, g_edge, g_from, g_to, g_pos = [], 0, [], [], [], []
+        for b, ex in enumerate(exs):
+            n = len(ex["reading"])
+            node_base.append(nodes)
+            in_draft = set(ex["draft"])
+            for s, e, w, c in ex["edges"]:
+                if w not in wid:
+                    wid[w] = len(words)
+                    words.append(w)
+                eb.append(b)
+                es.append(offsets[b] + s)
+                ee.append(offsets[b] + e - 1)
+                ew.append(wid[w])
+                ec.append(min(c, 15000.0))
+                ef.append(1.0 if c >= FALLBACK_COST else 0.0)
+                ed.append(1.0 if (s, e, w) in in_draft else 0.0)
+                src.append(nodes + s)
+                dst.append(nodes + e)
+            positions, trans = ex["dag"]
+            g_base.append(g_states)
+            g_pos.extend(nodes + p for p in positions)
+            g_edge.extend(edge_base + k for k, _, _ in trans)
+            g_from.extend(g_states + a for _, a, _ in trans)
+            g_to.extend(g_states + z for _, _, z in trans)
+            g_states += len(positions)
+            edge_base += len(ex["edges"])
+            nodes += n + 1
+        wt = [self.ids(w)[:MAX_WORD_TOKENS] for w in words]
+        wl = max(map(len, wt))
+        word_ids = torch.full((len(wt), wl), tok.pad_token_id, dtype=torch.long)
+        word_mask = torch.zeros_like(word_ids)
+        for i, t in enumerate(wt):
+            word_ids[i, :len(t)] = torch.tensor(t)
+            word_mask[i, :len(t)] = 1
+        L = lambda x, dt=torch.long: torch.tensor(x, dtype=dt)  # noqa: E731
+        return {
+            "input_ids": input_ids, "attention_mask": mask, "align": align,
+            "word_ids": word_ids, "word_mask": word_mask,
+            "edge_b": L(eb), "edge_s_tok": L(es), "edge_e_tok": L(ee), "edge_w": L(ew),
+            "edge_cost": L(ec, torch.float32), "edge_fallback": L(ef, torch.float32),
+            "edge_draft": L(ed, torch.float32),
+            "edge_src": L(src), "edge_dst": L(dst),
+            "node_base": L(node_base), "n": L([len(ex["reading"]) for ex in exs]), "nodes": nodes,
+            "g_pos": L(g_pos), "g_edge": L(g_edge), "g_from": L(g_from), "g_to": L(g_to),
+            "g_states": g_states, "g_base": L(g_base),
+        }
+
+
+# ---------------------------------------------------------------- モデル
+
+class Model(torch.nn.Module):
+    def __init__(self, base=BASE):
+        super().__init__()
+        self.enc = AutoModel.from_pretrained(base)
+        d = self.enc.config.hidden_size
+        self.align = torch.nn.Embedding(MAX_SEG + 1, d)
+        torch.nn.init.zeros_(self.align.weight)  # 最初は土台の入力をそのまま保つ
+        self.span = torch.nn.Sequential(torch.nn.Linear(2 * d, d), torch.nn.GELU(), torch.nn.Linear(d, d))
+        self.word_proj = torch.nn.Linear(d, d)
+        self.cost_scale = torch.nn.Parameter(torch.zeros(()))
+        self.fallback_bias = torch.nn.Parameter(torch.zeros(()))
+        self.draft_bias = torch.nn.Parameter(torch.zeros(()))
+        self.d = d
+
+    def tok_embeddings(self):
+        return self.enc.get_input_embeddings()
+
+    def word_vectors(self, word_ids, word_mask):
+        emb = self.tok_embeddings()(word_ids)
+        m = word_mask.unsqueeze(-1).to(emb.dtype)
+        return self.word_proj((emb * m).sum(1) / m.sum(1).clamp(min=1))
+
+    def edge_scores(self, batch):
+        x = self.tok_embeddings()(batch["input_ids"]) + self.align(batch["align"])
+        h = self.enc(inputs_embeds=x, attention_mask=batch["attention_mask"]).last_hidden_state
+        hs = h[batch["edge_b"], batch["edge_s_tok"]]
+        he = h[batch["edge_b"], batch["edge_e_tok"]]
+        span = self.span(torch.cat([hs, he], -1))
+        words = self.word_vectors(batch["word_ids"], batch["word_mask"])[batch["edge_w"]]
+        score = (span * words).sum(-1) / math.sqrt(self.d)
+        return (score.float() - self.cost_scale.exp() * batch["edge_cost"] / 1000
+                + self.fallback_bias * batch["edge_fallback"] + self.draft_bias * batch["edge_draft"])
+
+
+# ---------------------------------------------------------------- データ
+
+class Builder:
+    """(文脈, 読み, 表記) から学習の例を作る。正解の道筋がラティスに無ければ None。"""
+
+    def __init__(self, noisy_draft=0.0):
+        self.lattice = LatticeBuilder()
+        self.drafter = Drafter()
+        self.noisy_draft = noisy_draft
+
+    def example(self, ctx, reading, gold, rng=None):
+        edges = add_number_edges(self.lattice.build(reading))
+        dag = gold_dag(edges, len(reading), gold) if gold is not None else ([], [])
+        if dag is None:
+            return None
+        if rng is not None and rng.random() < self.noisy_draft:
+            draft = self.drafter.nth(reading, rng.randint(2, 5))
+        else:
+            draft = self.drafter.best(reading)
+        return {"ctx": ctx, "reading": reading, "gold": gold, "edges": edges, "dag": dag, "draft": draft}
+
+
+class Stream(torch.utils.data.IterableDataset):
+    def __init__(self, paths, batch, seed, tok, noisy_draft, max_ctx=64):
+        self.paths, self.batch, self.seed, self.tok = paths, batch, seed, tok
+        self.noisy_draft, self.max_ctx = noisy_draft, max_ctx
+
+    def __iter__(self):
+        info = torch.utils.data.get_worker_info()
+        wid, nw = (info.id, info.num_workers) if info else (0, 1)
+        paths = list(self.paths[wid::nw] or self.paths)
+        rng = random.Random(self.seed * 1000 + wid)
+        builder, coll, buf = Builder(self.noisy_draft), Collator(self.tok), []
+        while True:
+            rng.shuffle(paths)
+            for p in paths:
+                with gzip.open(p, "rt", encoding="utf-8") as f:
+                    for line in f:
+                        sents = json.loads(line)["sents"]
+                        for i, (_, r) in enumerate(sents):
+                            if not r:
+                                continue
+                            ex = make_example(sents, i, rng, self.max_ctx)
+                            if not ex or len(ex[1]) > MAX_READING:
+                                continue
+                            ex = builder.example(*ex, rng=rng)
+                            if ex:
+                                buf.append(ex)
+                        if len(buf) >= self.batch * 32:
+                            rng.shuffle(buf)
+                            while len(buf) >= self.batch:
+                                b, buf = buf[:self.batch], buf[self.batch:]
+                                yield coll(b)
+
+
+def dev_examples(path, limit, seed=0, max_ctx=64):
+    rng, builder, out = random.Random(seed), Builder(), []
+    with gzip.open(path, "rt", encoding="utf-8") as f:
+        for line in f:
+            sents = json.loads(line)["sents"]
+            for i, (_, r) in enumerate(sents):
+                if r and rng.random() < 0.2:
+                    ex = make_example(sents, i, rng, max_ctx)
+                    if ex and len(ex[1]) <= MAX_READING:
+                        ex = builder.example(*ex)
+                        if ex:
+                            out.append(ex)
+                            if len(out) >= limit:
+                                return out
+    return out
+
+
+def decode(model, coll, exs, dev, k=1):
+    """[[(点数, 文)]]。"""
+    batch = to_device(coll(exs), dev)
+    sc = model.edge_scores(batch).float().cpu().numpy()
+    eb = batch["edge_b"].cpu().numpy()
+    out = []
+    for b, ex in enumerate(exs):
+        sel = eb == b
+        st = np.array([e[0] for e in ex["edges"]])
+        en = np.array([e[1] for e in ex["edges"]])
+        words = [e[2] for e in ex["edges"]]
+        if k == 1:
+            out.append([(0.0, viterbi(len(ex["reading"]), st, en, words, sc[sel]))])
+        else:
+            out.append(kbest(len(ex["reading"]), st, en, words, sc[sel], k))
+    return out
+
+
+def evaluate(model, coll, exs, dev):
+    model.eval()
+    right = draft_right = 0
+    with torch.inference_mode():
+        for i in range(0, len(exs), 32):
+            chunk = exs[i:i + 32]
+            for ex, hyp in zip(chunk, decode(model, coll, chunk, dev)):
+                right += hyp[0][1] == ex["gold"]
+                draft_right += "".join(w for _, _, w in ex["draft"]) == ex["gold"]
+    model.train()
+    return right / len(exs), draft_right / len(exs)
+
+
+class Converter:
+    """学習したモデルで変換する(tools/eval_sentence.py の werni:<フォルダー> から使う)。"""
+
+    def __init__(self, model_dir, device=None):
+        with open(os.path.join(model_dir, "base.txt")) as f:
+            base = f.read().strip()
+        self.dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self.tok = AutoTokenizer.from_pretrained(model_dir)
+        self.coll = Collator(self.tok)
+        self.model = Model(base)
+        self.model.load_state_dict(torch.load(os.path.join(model_dir, "model.pt"), map_location="cpu"))
+        self.model.to(self.dev).eval()
+        self.builder = Builder()
+
+    def convert(self, context, reading):
+        return self.nbest(context, reading, 1)[0][1]
+
+    def nbest(self, context, reading, k):
+        ex = self.builder.example(context, reading, None)
+        with torch.inference_mode():
+            out = decode(self.model, self.coll, [ex], self.dev, k)[0]
+        return out or [(0.0, reading)]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--data", default=os.path.join(ROOT, "data", "alpha"))
+    ap.add_argument("--out", default=os.path.join(ROOT, "models", "werni-v1"))
+    ap.add_argument("--base", default=BASE)
+    ap.add_argument("--steps", type=int, default=20000)
+    ap.add_argument("--batch", type=int, default=32)
+    ap.add_argument("--lr", type=float, default=5e-5)
+    ap.add_argument("--head-lr", type=float, default=1e-3, help="新しく足した部分の学習率")
+    ap.add_argument("--noisy-draft", type=float, default=0.3, help="Mozc の 2〜5 位を下書きにする割合")
+    ap.add_argument("--eval-every", type=int, default=2000)
+    ap.add_argument("--dev-size", type=int, default=1000)
+    ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--workers", type=int, default=6)
+    args = ap.parse_args()
+    torch.manual_seed(args.seed)
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    tok = AutoTokenizer.from_pretrained(args.base)
+    coll = Collator(tok)
+    model = Model(args.base).to(dev).train()
+    train = sorted(glob.glob(os.path.join(args.data, "train-*.jsonl.gz")))
+    dev_exs = dev_examples(sorted(glob.glob(os.path.join(args.data, "dev-*.jsonl.gz")))[0], args.dev_size)
+    enc_params = list(model.enc.parameters())
+    enc_ids = {id(p) for p in enc_params}
+    head_params = [p for p in model.parameters() if id(p) not in enc_ids]
+    opt = torch.optim.AdamW([{"params": enc_params, "lr": args.lr}, {"params": head_params, "lr": args.head_lr}],
+                            weight_decay=0.01)
+    sched = get_linear_schedule_with_warmup(opt, int(args.steps * 0.05), args.steps)
+    acc, draft_acc = evaluate(model, coll, dev_exs[:200], dev)
+    print(f"学習前 dev {acc:.1%}(下書きのまま {draft_acc:.1%}、{len(dev_exs)} 文中 200 文)", flush=True)
+    loader = torch.utils.data.DataLoader(Stream(train, args.batch, args.seed, tok, args.noisy_draft), batch_size=None,
+                                         num_workers=args.workers, persistent_workers=args.workers > 0,
+                                         prefetch_factor=4 if args.workers else None)
+    t0, loss_sum = time.perf_counter(), 0.0
+    os.makedirs(args.out, exist_ok=True)
+    tok.save_pretrained(args.out)
+    with open(os.path.join(args.out, "base.txt"), "w") as f:
+        f.write(args.base)
+    for step, batch in enumerate(loader, 1):
+        batch = to_device(batch, dev)
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev == "cuda"):
+            scores = model.edge_scores(batch)
+        loss = crf_loss(batch, scores.float())
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+        opt.step()
+        sched.step()
+        opt.zero_grad(set_to_none=True)
+        loss_sum += loss.item()
+        if step % 100 == 0:
+            print(f"{step}/{args.steps} 損失 {loss_sum / 100:.4f} {time.perf_counter() - t0:.0f}s", flush=True)
+            loss_sum = 0.0
+        if step % args.eval_every == 0 or step == args.steps:
+            acc, draft_acc = evaluate(model, coll, dev_exs, dev)
+            print(f"  dev 文正解率 {acc:.1%}(下書きのまま {draft_acc:.1%})", flush=True)
+            torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
+        if step >= args.steps:
+            break
+    print("wrote", args.out)
+
+
+if __name__ == "__main__":
+    main()
