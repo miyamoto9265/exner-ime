@@ -182,7 +182,7 @@ class Collator:
 # ---------------------------------------------------------------- モデル
 
 class Model(torch.nn.Module):
-    def __init__(self, base=BASE):
+    def __init__(self, base=BASE, draft_bias=0.0):
         super().__init__()
         self.enc = AutoModel.from_pretrained(base)
         d = self.enc.config.hidden_size
@@ -192,7 +192,7 @@ class Model(torch.nn.Module):
         self.word_proj = torch.nn.Linear(d, d)
         self.cost_scale = torch.nn.Parameter(torch.zeros(()))
         self.fallback_bias = torch.nn.Parameter(torch.zeros(()))
-        self.draft_bias = torch.nn.Parameter(torch.zeros(()))
+        self.draft_bias = torch.nn.Parameter(torch.tensor(float(draft_bias)))  # 大きく始めると、最初は下書きをそのまま出す
         self.d = d
 
     def tok_embeddings(self):
@@ -352,6 +352,7 @@ def main():
     ap.add_argument("--lr", type=float, default=5e-5)
     ap.add_argument("--head-lr", type=float, default=1e-3, help="新しく足した部分の学習率")
     ap.add_argument("--noisy-draft", type=float, default=0.3, help="Mozc の 2〜5 位を下書きにする割合")
+    ap.add_argument("--draft-bias", type=float, default=10.0, help="下書きと同じ辺の補正の初期値")
     ap.add_argument("--eval-every", type=int, default=2000)
     ap.add_argument("--dev-size", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
@@ -361,7 +362,7 @@ def main():
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     tok = AutoTokenizer.from_pretrained(args.base)
     coll = Collator(tok)
-    model = Model(args.base).to(dev).train()
+    model = Model(args.base, args.draft_bias).to(dev).train()
     train = sorted(glob.glob(os.path.join(args.data, "train-*.jsonl.gz")))
     dev_exs = dev_examples(sorted(glob.glob(os.path.join(args.data, "dev-*.jsonl.gz")))[0], args.dev_size)
     enc_params = list(model.enc.parameters())
@@ -375,7 +376,7 @@ def main():
     loader = torch.utils.data.DataLoader(Stream(train, args.batch, args.seed, tok, args.noisy_draft), batch_size=None,
                                          num_workers=args.workers, persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers else None)
-    t0, loss_sum = time.perf_counter(), 0.0
+    t0, loss_sum, best = time.perf_counter(), 0.0, -1.0
     os.makedirs(args.out, exist_ok=True)
     tok.save_pretrained(args.out)
     with open(os.path.join(args.out, "base.txt"), "w") as f:
@@ -397,7 +398,11 @@ def main():
         if step % args.eval_every == 0 or step == args.steps:
             acc, draft_acc = evaluate(model, coll, dev_exs, dev)
             print(f"  dev 文正解率 {acc:.1%}(下書きのまま {draft_acc:.1%})", flush=True)
-            torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
+            torch.save(model.state_dict(), os.path.join(args.out, "last.pt"))
+            if acc > best:
+                best = acc
+                torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
+                print(f"  dev の最高を更新したので model.pt に保存", flush=True)
         if step >= args.steps:
             break
     print("wrote", args.out)
