@@ -357,12 +357,16 @@ def main():
     ap.add_argument("--dev-size", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--init", default="", help="前の学習の重み(model.pt)から始める。データの順を変えるため --seed も変える")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     tok = AutoTokenizer.from_pretrained(args.base)
     coll = Collator(tok)
-    model = Model(args.base, args.draft_bias).to(dev).train()
+    model = Model(args.base, args.draft_bias)
+    if args.init:
+        model.load_state_dict(torch.load(args.init, map_location="cpu"))
+    model = model.to(dev).train()
     train = sorted(glob.glob(os.path.join(args.data, "train-*.jsonl.gz")))
     dev_exs = dev_examples(sorted(glob.glob(os.path.join(args.data, "dev-*.jsonl.gz")))[0], args.dev_size)
     enc_params = list(model.enc.parameters())
