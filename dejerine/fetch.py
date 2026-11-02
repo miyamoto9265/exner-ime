@@ -16,8 +16,12 @@ import random
 import sys
 import time
 import tomllib
+import urllib.error
 import urllib.parse
 import urllib.request
+
+
+PAUSE = 5  # ファイルの間に置く秒数(サーバーの制限に当たりにくくする)
 
 
 def api_json(url):
@@ -72,13 +76,17 @@ def sha256(path):
     return h.hexdigest()
 
 
-def download(url, dest):
-    """続きから取れるように .part に書き、終わったら名前を変える。"""
+def download(url, dest, attempts=20):
+    """続きから取れるように .part に書き、終わったら名前を変える。
+
+    サーバーは取りすぎると 429(Too Many Requests)を返すので、そのときは Retry-After か、
+    なければ長めに(最大 15 分)待ってから続ける。"""
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     part = dest + ".part"
-    for attempt in range(8):
+    for attempt in range(attempts):
         have = os.path.getsize(part) if os.path.exists(part) else 0
         req = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+        wait = min(60, 2 ** attempt)
         try:
             with urllib.request.urlopen(req, timeout=120) as r:
                 if have and r.status != 206:
@@ -94,9 +102,16 @@ def download(url, dest):
                 os.replace(part, dest)
                 return
             print(f"  途中で切れた({os.path.getsize(part)}/{total})。続きから", file=sys.stderr)
+        except urllib.error.HTTPError as e:
+            if e.code == 429:
+                after = e.headers.get("Retry-After")
+                wait = int(after) if after and after.isdigit() else min(900, 60 * (attempt + 1))
+                print(f"  429: {wait} 秒待つ", file=sys.stderr, flush=True)
+            else:
+                print("  再試行:", e, file=sys.stderr)
         except OSError as e:
             print("  再試行:", e, file=sys.stderr)
-        time.sleep(min(60, 2 ** attempt))
+        time.sleep(wait)
     raise RuntimeError("取れなかった: " + url)
 
 
@@ -145,6 +160,7 @@ def main():
         os.replace(state_path + ".tmp", state_path)
         mb = state["files"][rel]["bytes"] / 1e6
         print(f"[{i}/{len(todo)}] {rel} {mb:.0f}MB {mb / max(1e-9, time.time() - t0):.1f}MB/s", flush=True)
+        time.sleep(PAUSE)
     with open(state_path + ".tmp", "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=1)
     os.replace(state_path + ".tmp", state_path)
