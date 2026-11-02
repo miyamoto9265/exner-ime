@@ -1,9 +1,9 @@
-# Dejerine v1 のレシピ。出典・比率・掃除の閾値をすべてここで決める。
+# Dejerine v2 のレシピ(v1 から nwc2010 と WARP の PDF(e0)を全部取るように変えた)。出典・比率・掃除の閾値をすべてここで決める。
 # 変えたら version を上げる(同じ version の出力は同じレシピから作られたものだけにする)。
 # パスはすべて data/ からの相対パス。
 
 name = "Dejerine"
-version = "1"
+version = "2"
 seed = 20261102
 
 # 混ぜ方
@@ -74,7 +74,7 @@ ratio = 0.17
 priority = 7
 license = "CC-BY-4.0"
 kind = "llmjp"
-paths = [{ path = "ja/ja_nwc2010", sample_files = 18 }]
+paths = [{ path = "ja/ja_nwc2010" }]
 max_epochs = 1
 boilerplate = true
 
@@ -103,7 +103,7 @@ ratio = 0.08
 priority = 5
 license = "CC-BY-4.0"
 kind = "llmjp"
-paths = [{ path = "ja/ja_warp_html" }, { path = "ja/ja_warp_pdf/e0", sample_files = 5 }]
+paths = [{ path = "ja/ja_warp_html" }, { path = "ja/ja_warp_pdf/e0" }]  # e0.2(PowerPoint・Excel 由来)は質が低いので取らない
 max_epochs = 1
 boilerplate = true
 
