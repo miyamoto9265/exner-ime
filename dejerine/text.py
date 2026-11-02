@@ -116,8 +116,10 @@ def splitmix(x):
         return x ^ (x >> np.uint64(31))
 
 
-def ngram_hashes(cp, n):
-    """文字コードの配列の、長さ n の並びすべてのハッシュ(uint64)。"""
+def ngram_hashes(cp, n, mix=True):
+    """文字コードの配列の、長さ n の並びすべてのハッシュ(uint64)。
+
+    mix=False は多項式ハッシュのまま返す(一致を調べるだけならこれで足り、速い)。"""
     if len(cp) < n:
         return np.zeros(0, dtype=np.uint64)
     c = cp.astype(np.uint64)
@@ -126,7 +128,7 @@ def ngram_hashes(cp, n):
     with np.errstate(over="ignore"):
         for j in range(n):
             h = h * np.uint64(1000003) + c[j:j + m]
-    return splitmix(h)
+    return splitmix(h) if mix else h
 
 
 def strip_space(text):
@@ -143,14 +145,17 @@ def stable_hash(text):
 
 # --- 評価データとの重なり ---------------------------------------------------
 
-def contaminated(text, banned, n):
-    """text の空白を除いた n 文字の並びが一つでも banned(ソート済み uint64)にあるか。"""
-    h = ngram_hashes(codepoints(strip_space(text)), n)
+def _hits(h, banned):
     if not len(h) or not len(banned):
         return False
     idx = np.searchsorted(banned, h)
     idx[idx == len(banned)] = 0
     return bool((banned[idx] == h).any())
+
+
+def contaminated(text, banned, n):
+    """text の空白を除いた n 文字の並びが一つでも banned(ngram_hashes(mix=False) のソート済み)にあるか。"""
+    return _hits(ngram_hashes(codepoints(strip_space(text)), n, mix=False), banned)
 
 
 def drop_contaminated(text, banned, n):
@@ -181,6 +186,8 @@ class MinHasher:
     def __init__(self, seed, shingle=5, bands=16, rows=8, max_chars=20_000):
         rng = np.random.default_rng(seed)
         self.seeds = rng.integers(0, 2**63, size=bands * rows, dtype=np.int64).astype(np.uint64)
+        # 置換ごとのハッシュは「混ぜた値 xor 種」に奇数を掛けるだけにする(splitmix を置換の数だけ回すより速い)
+        self.mults = rng.integers(0, 2**63, size=bands * rows, dtype=np.int64).astype(np.uint64) * np.uint64(2) + np.uint64(1)
         self.shingle, self.bands, self.rows, self.max_chars = shingle, bands, rows, max_chars
 
     def bands_of(self, text):
@@ -189,7 +196,8 @@ class MinHasher:
         if not len(h):
             h = splitmix(cp.astype(np.uint64)) if len(cp) else np.zeros(1, dtype=np.uint64)
         h = np.unique(h)
-        sig = splitmix(h[:, None] ^ self.seeds[None, :]).min(axis=0)
+        with np.errstate(over="ignore"):
+            sig = ((h[:, None] ^ self.seeds[None, :]) * self.mults[None, :]).min(axis=0)
         sig = sig.reshape(self.bands, self.rows)
         b = sig[:, 0].copy()
         for r in range(1, self.rows):
