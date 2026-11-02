@@ -34,7 +34,7 @@ class Normalize(unittest.TestCase):
 
 class Contamination(unittest.TestCase):
     def test_drop_sentence(self):
-        banned = np.unique(T.ngram_hashes(T.codepoints("評価に使う大事な文がここにあります。"), 13))
+        banned = np.unique(T.ngram_hashes(T.codepoints("評価に使う大事な文がここにあります。"), 13, mix=False))
         text = "前の文です。評価に使う大事な文がここにあります。後ろの文です。"
         out, n = T.drop_contaminated(text, banned, 13)
         self.assertEqual((out, n), ("前の文です。後ろの文です。", 1))

@@ -35,6 +35,7 @@ from . import sources, text as T
 
 STAGES = ["clean", "boiler", "refine", "dedup", "pool", "mix", "card"]
 WEB_BATCH = 20_000
+REFINE_CHUNK = 100_000_000  # refine は s1 を約 100MB ずつに分けて並列に回す(大きい 1 ファイルが全体を待たせない)
 DUP_LINE_MIN = 10  # 同じ行の割合は 10 字以上の行で数える(「第一条」「附　則」のような短い行の繰り返しは普通)
 S1 = pa.schema([("id", pa.string()), ("text", pa.string()), ("url", pa.string()), ("date", pa.string()),
                 ("meta", pa.string())])
@@ -244,7 +245,7 @@ def _refine_text(src, t, r, counts):
 
 
 def _refine_job(job):
-    src, s1, s2 = job
+    src, s1, s2, groups = job
     if os.path.exists(s2):
         return src["name"], json.load(open(s2 + ".json"))
     r = _g["recipe"]
@@ -253,7 +254,7 @@ def _refine_job(job):
     bands = []
     os.makedirs(os.path.dirname(s2), exist_ok=True)
     writer = pq.ParquetWriter(s2 + ".tmp", DOC, compression="zstd")
-    for batch in pq.ParquetFile(s1).iter_batches(batch_size=WEB_BATCH):
+    for batch in pq.ParquetFile(s1).iter_batches(batch_size=WEB_BATCH, row_groups=groups):
         for row in batch.to_pylist():
             t = _refine_text(src, row["text"], r, counts)
             if t is None:
@@ -301,15 +302,28 @@ def eval_texts(ctx):
 
 def banned_ngrams(ctx):
     n = ctx.recipe["decontam_ngram"]
-    hs = [T.ngram_hashes(T.codepoints(T.strip_space(T.normalize(t))), n) for t in eval_texts(ctx) if t]
+    hs = [T.ngram_hashes(T.codepoints(T.strip_space(T.normalize(t))), n, mix=False) for t in eval_texts(ctx) if t]
     return np.unique(np.concatenate(hs)) if hs else np.zeros(0, np.uint64)
 
 
 def stage_refine(ctx):
     banned = banned_ngrams(ctx)
     print(f"評価データの {ctx.recipe['decontam_ngram']} 文字の並び: {len(banned):,} 種", flush=True)
-    jobs = [(ctx.sources[os.path.basename(os.path.dirname(p))], p, s2_of(ctx, p)) for p in s1_files(ctx)]
-    jobs.sort(key=lambda j: -os.path.getsize(j[1]))
+    jobs = []
+    for p in s1_files(ctx):
+        src = ctx.sources[os.path.basename(os.path.dirname(p))]
+        n = pq.ParquetFile(p).metadata.num_row_groups
+        parts = max(1, min(n, math.ceil(os.path.getsize(p) / REFINE_CHUNK)))
+        if parts == 1:
+            jobs.append((src, p, s2_of(ctx, p), list(range(n)), os.path.getsize(p)))
+            continue
+        bounds = np.linspace(0, n, parts + 1).astype(int)
+        base = s2_of(ctx, p)[: -len(".parquet")]
+        for k in range(parts):
+            groups = list(range(bounds[k], bounds[k + 1]))
+            jobs.append((src, p, f"{base}-{k:03d}.parquet", groups, os.path.getsize(p) / parts))
+    jobs.sort(key=lambda j: -j[4])  # 大きいものから始めると終わりが揃う
+    jobs = [j[:4] for j in jobs]
     stats = collections.defaultdict(collections.Counter)
     with Pool(ctx.workers, initializer=_refine_init, initargs=(ctx.work, ctx.recipe, banned)) as pool:
         for name, c in pool.imap_unordered(_refine_job, jobs):
