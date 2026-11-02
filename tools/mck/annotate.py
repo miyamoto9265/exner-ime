@@ -4,7 +4,11 @@
 needs_check を立てる。許容解は元の文だけを入れておき、表記ゆれは人手確認で足す。
 
 使い方: python tools/mck/annotate.py <drafts.jsonl> [--out items.jsonl]
-出力(1行1文): 下書きの欄 + {"reading", "context_reading"?, "answers": [text], "needs_check", "status": "draft"}
+Mozc(mozcpy。Mozc の辞書を MeCab で引く簡易版で、Exner の土台と同じ)の上位3つも付ける。
+mozc_top1_correct は「Mozc なら一発で正しく変換できる文」の印で、難しさの目安と配分の調整に使う。
+
+出力(1行1文): 下書きの欄 + {"reading", "answers": [text], "mozc": [上位3つ], "mozc_top1_correct",
+                              "needs_check", "status": "draft"}
 """
 import argparse
 import json
@@ -56,6 +60,12 @@ def main():
     ap.add_argument("--out", default=None)
     args = ap.parse_args()
     r = Reader()
+    try:
+        import mozcpy
+        mozc = mozcpy.Converter()
+    except ImportError:
+        mozc = None
+        print("mozcpy が無いので Mozc の印は付けません")
     out = open(args.out or args.drafts.replace("drafts", "items"), "w", encoding="utf-8")
     with open(args.drafts, encoding="utf-8") as f:
         items = [json.loads(line) for line in f]
@@ -63,6 +73,9 @@ def main():
     for d in items:
         reading, check = r.read(d["text"])
         d.update(reading=reading, answers=[d["text"]], needs_check=check, status="draft", notes=[])
+        if mozc:
+            d["mozc"] = mozc.convert(reading, n_best=3)
+            d["mozc_top1_correct"] = bool(d["mozc"]) and d["mozc"][0] in d["answers"]
     # 文脈の対は、両方の読みが同じでなければ問題にならない
     pairs = {}
     for d in items:
