@@ -124,7 +124,7 @@ def main():
             with open(path, encoding="utf-8") as f:
                 seeds += [s for s in map(json.loads, f) if s.get("type", "homophone") in ok]
         if args.kind == "pair":  # 両方向に直されている組は、文脈で決まる組の候補
-            seeds = [s for s in seeds if min(s["a_to_b"], s["b_to_a"]) >= 3]
+            seeds = [s for s in seeds if "a_to_b" not in s or min(s["a_to_b"], s["b_to_a"]) >= 3]
     rng_seed = args.rng_seed if args.rng_seed is not None else random.SystemRandom().randrange(2**31)
     rng = random.Random(rng_seed)
     os.makedirs(args.out, exist_ok=True)
