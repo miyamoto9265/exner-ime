@@ -119,7 +119,8 @@ def main():
     seeds = []
     if args.kind == "pair" or args.seeded:
         with open(args.seeds, encoding="utf-8") as f:
-            seeds = [json.loads(l) for l in f]
+            ok = ("homophone",) if args.kind == "pair" else ("homophone", "same_lemma")
+            seeds = [s for s in map(json.loads, f) if s.get("type", "homophone") in ok]
         if args.kind == "pair":  # 両方向に直されている組は、文脈で決まる組の候補
             seeds = [s for s in seeds if min(s["a_to_b"], s["b_to_a"]) >= 3]
     rng_seed = args.rng_seed if args.rng_seed is not None else random.SystemRandom().randrange(2**31)
