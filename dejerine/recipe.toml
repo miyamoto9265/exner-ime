@@ -1,0 +1,143 @@
+# Dejerine v1 のレシピ。出典・比率・掃除の閾値をすべてここで決める。
+# 変えたら version を上げる(同じ version の出力は同じレシピから作られたものだけにする)。
+# パスはすべて data/ からの相対パス。
+
+name = "Dejerine"
+version = "1"
+seed = 20261102
+
+# 混ぜ方
+max_epochs = 4               # 小さい出典を繰り返してよい上限(何周まで)
+max_chars = 0                # 全体の文字数の上限。0 なら出典の量と max_epochs で決まる最大
+shard_chars = 100_000_000    # 学習用の 1 ファイル(シャード)あたりの文字数の目安
+holdout = 0.001              # dev と test にそれぞれ回す文書の割合(文書 id のハッシュで決める)
+
+# 掃除
+min_chars = 100              # これより短い文書は捨てる
+min_japanese = 0.5           # 空白以外の文字のうち、かな・漢字・和文の句読点の割合の下限
+min_hiragana = 0.05          # ひらがなの割合の下限(商品一覧・名簿・表などを落とす)
+max_dup_lines = 0.3          # 文書の中で同じ行(10 字以上)が占める割合の上限
+boiler_min_docs = 30         # Web 系の出典で、これだけの文書に出てくる行は定型文として消す
+decontam_ngram = 13          # 評価データと、空白を除いて 13 文字続けて同じ文は消す
+
+[llmjp]
+repo = "https://gitlab.llm-jp.nii.ac.jp/datasets/llm-jp-corpus-v4"
+api = "https://gitlab.llm-jp.nii.ac.jp/api/v4/projects/datasets%2Fllm-jp-corpus-v4"
+local = "src/llm-jp-corpus-v4"
+
+# 評価データ。ここにある文と重なる文を学習データから消す
+[[decontam]]
+path = "ext/AJIMEE-Bench/JWTD_v2/v1/evaluation_items.json"
+kind = "ajimee"
+[[decontam]]
+path = "homophones/test.jsonl"
+kind = "segments"
+[[decontam]]
+path = "homophones/dev.jsonl"
+kind = "segments"
+[[decontam]]
+path = "fineweb2-test/all.jsonl"
+kind = "segments"
+
+# 出典。ratio は文字数での割合(合計 1)。priority は重複したときにどちらを残すか(小さいほど優先)。
+# sample_files は LLM-jp から何ファイルを無作為に取るか(省くと全部)。量の多い出典は一部だけ取るので、
+# 繰り返さない(max_epochs = 1)。足りなければ build が知らせるので、sample_files を増やして fetch し直す。
+# boilerplate = true の出典は、ほかの文書にも出てくる行(定型文)を消す。
+# max_dup_lines を出典に書くと、全体の値より優先する。
+
+[[source]]
+name = "fineweb2"
+ratio = 0.25
+priority = 9
+license = "ODC-BY-1.0"
+license_note = "Common Crawl の利用規約にも従う"
+kind = "llmjp"
+paths = [{ path = "ja/ja_fineweb-2", sample_files = 30 }]
+max_epochs = 1
+boilerplate = true
+
+[[source]]
+name = "ja_cc"
+ratio = 0.20
+priority = 8
+license = "ODC-BY-1.0"
+license_note = "Common Crawl の利用規約にも従う"
+kind = "llmjp"
+paths = [{ path = "ja/ja_cc/level0", sample_files = 20 }]
+max_epochs = 1
+boilerplate = true
+
+[[source]]
+name = "nwc2010"
+ratio = 0.17
+priority = 7
+license = "CC-BY-4.0"
+kind = "llmjp"
+paths = [{ path = "ja/ja_nwc2010", sample_files = 18 }]
+max_epochs = 1
+boilerplate = true
+
+[[source]]
+name = "wikipedia"
+ratio = 0.10
+priority = 1
+license = "CC-BY-SA-4.0"
+license_note = "これを含めて学習した重みは CC BY-SA として扱う"
+kind = "wiki"
+local_files = ["wiki/jawiki.parquet"]
+provenance = ["wiki/jawiki-latest-pages-articles.xml.bz2"]
+
+[[source]]
+name = "kokkai"
+ratio = 0.08
+priority = 3
+license = "CC-BY-4.0"
+kind = "llmjp"
+paths = [{ path = "ja/ja_kokkai_giji" }]
+cleaner = "kokkai"
+
+[[source]]
+name = "warp"
+ratio = 0.08
+priority = 5
+license = "CC-BY-4.0"
+kind = "llmjp"
+paths = [{ path = "ja/ja_warp_html" }, { path = "ja/ja_warp_pdf/e0", sample_files = 5 }]
+max_epochs = 1
+boilerplate = true
+
+[[source]]
+name = "aozora"
+ratio = 0.04
+priority = 2
+license = "CC-BY-4.0"
+license_note = "作品自体は著作権切れ。入力・校正は青空文庫の工作員"
+kind = "aozora"
+local_files = ["src/aozorabunko-clean-sin/train-00000-of-00001.parquet"]
+
+[[source]]
+name = "kaken"
+ratio = 0.035
+priority = 4
+license = "CC-BY-4.0"
+kind = "llmjp"
+paths = [{ path = "ja/ja_kaken" }]
+
+[[source]]
+name = "egov"
+ratio = 0.005
+priority = 4
+license = "CC-BY-4.0"
+kind = "llmjp"
+paths = [{ path = "ja/ja_e-gov" }]
+max_dup_lines = 1.0          # 法令は附則などの同じ行が正当に繰り返す
+
+[[source]]
+name = "patent"
+ratio = 0.04
+priority = 6
+license = "CC-BY-4.0"
+kind = "llmjp"
+paths = [{ path = "ja/ja_patent", sample_files = 5 }]
+max_dup_lines = 1.0          # 特許は請求項の言い回しが正当に繰り返す
+max_epochs = 1
