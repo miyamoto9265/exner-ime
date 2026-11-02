@@ -108,6 +108,8 @@ def main():
     ap.add_argument("--temperature", type=float, default=1.0)
     ap.add_argument("--max-tokens", type=int, default=16000, help="推論型のモデルは考える分も含むので大きめに")
     ap.add_argument("--json-mode", action="store_true", help="response_format で JSON を強制する(対応する API だけ)")
+    ap.add_argument("--corrected-ratio", type=float, default=0.7,
+                    help="種付き単文で、JWTD で直した後の語(多い方の向き)を正解にする割合。残りは逆側")
     ap.add_argument("--rng-seed", type=int, default=None, help="場面と種の選び方の乱数の種(記録する)")
     ap.add_argument("--out", default=os.path.join(ROOT, "data", "mck", "drafts"))
     args = ap.parse_args()
@@ -142,9 +144,15 @@ def main():
             if args.kind == "single":  # 1組に1語ずつ、違う種を使う
                 lines, chosen = [], []
                 for i, sd in enumerate(call_seeds, 1):
-                    w = rng.choice([sd["a"], sd["b"]])
+                    if "a_to_b" in sd:  # JWTD: a_to_b は a を b に直した回数。直した後の語を主に正解にする
+                        fixed = sd["b"] if sd["a_to_b"] >= sd["b_to_a"] else sd["a"]
+                        side = "corrected" if rng.random() < args.corrected_ratio else "reverse"
+                        w = fixed if side == "corrected" else (sd["a"] if fixed == sd["b"] else sd["b"])
+                    else:  # 向きのない種(Mozc 辞書)は無作為
+                        side, w = "random", rng.choice([sd["a"], sd["b"]])
                     other = sd["b"] if w == sd["a"] else sd["a"]
-                    chosen.append({"word": w, "pair": [sd["a"], sd["b"]], "source": sd.get("source")})
+                    chosen.append({"word": w, "pair": [sd["a"], sd["b"]], "source": sd.get("source"),
+                                   "answer_side": side})
                     lines.append(f"  {i}組目: 「{w}」(同じ読みの「{other}」と取り違えやすい)")
                 values["seed_instruction"] = ("使う語: 各組の対象文に、次の語を自然な形で1回ずつ入れる。"
                                               "活用させてよい。不自然になる語は無理に使わず、seed_word を空にする\n"
@@ -194,7 +202,8 @@ def main():
                 drafts.append(dict(base, id=str(uuid.uuid4()), kind="single", seeded=bool(sd and used),
                                    context=it.get("context", ""), text=it.get("text", ""),
                                    seed_word=used, seed_pair=sd["pair"] if sd else None,
-                                   seed_source=sd["source"] if sd else None))
+                                   seed_source=sd["source"] if sd else None,
+                                   answer_side=sd.get("answer_side") if sd else None))
         with open(os.path.join(args.out, "drafts.jsonl"), "a", encoding="utf-8") as f:
             for d in drafts:
                 f.write(json.dumps(d, ensure_ascii=False) + "\n")
