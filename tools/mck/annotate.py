@@ -1,0 +1,82 @@
+"""MCK-Bench の下書きに、読みの下書きを付ける(人手確認の前の下調べ)。
+
+読みは UniDic(unidic-lite)の書字形の読み。読みの無い文字(英字・数字・記号)はそのまま残し、
+needs_check を立てる。許容解は元の文だけを入れておき、表記ゆれは人手確認で足す。
+
+使い方: python tools/mck/annotate.py <drafts.jsonl> [--out items.jsonl]
+出力(1行1文): 下書きの欄 + {"reading", "context_reading"?, "answers": [text], "needs_check", "status": "draft"}
+"""
+import argparse
+import json
+import os
+import re
+
+import MeCab
+import unidic_lite
+
+KANA_FIELD = 17  # tools/make_homophone_data.py と同じ
+KANA = re.compile(r"^[ぁ-ゖァ-ヺー]+$")
+OVERRIDE = {"私": "わたし"}  # UniDic は「わたくし」と読むが、ふだんの入力は「わたし」
+
+
+def to_hiragana(s):
+    return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in s)
+
+
+class Reader:
+    def __init__(self):
+        self.tagger = MeCab.Tagger("-d " + unidic_lite.DICDIR.replace("\\", "\\\\") + " -r " + os.devnull)
+
+    def read(self, text):
+        """(読み, 確認が要るか)"""
+        out, check = [], False
+        node = self.tagger.parseToNode(text)
+        while node:
+            s = node.surface
+            if s:
+                f = node.feature.split(",")
+                kana = f[KANA_FIELD] if len(f) > KANA_FIELD else "*"
+                if s in OVERRIDE:
+                    out.append(OVERRIDE[s])
+                elif KANA.match(s):
+                    out.append(to_hiragana(s))  # かなは書いたまま(「は」「へ」も入力どおり)
+                elif kana not in ("", "*") and KANA.match(kana):
+                    out.append(to_hiragana(kana))
+                else:
+                    out.append(s)
+                    if not re.match(r"^[、。！？!?「」『』（）()・…ー〜\s]+$", s):
+                        check = True
+            node = node.next
+        return "".join(out), check
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("drafts")
+    ap.add_argument("--out", default=None)
+    args = ap.parse_args()
+    r = Reader()
+    out = open(args.out or args.drafts.replace("drafts", "items"), "w", encoding="utf-8")
+    with open(args.drafts, encoding="utf-8") as f:
+        items = [json.loads(line) for line in f]
+    items = [d for d in items if d.get("text")]
+    for d in items:
+        reading, check = r.read(d["text"])
+        d.update(reading=reading, answers=[d["text"]], needs_check=check, status="draft", notes=[])
+    # 文脈の対は、両方の読みが同じでなければ問題にならない
+    pairs = {}
+    for d in items:
+        if d.get("pair_id"):
+            pairs.setdefault(d["pair_id"], []).append(d)
+    for ds in pairs.values():
+        if len(ds) != 2 or ds[0]["reading"] != ds[1]["reading"]:
+            for d in ds:
+                d["needs_check"] = True
+                d["notes"].append("対の読みが一致しない")
+    for d in items:
+        out.write(json.dumps(d, ensure_ascii=False) + "\n")
+    print(len(items), "文")
+
+
+if __name__ == "__main__":
+    main()
