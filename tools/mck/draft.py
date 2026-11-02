@@ -99,7 +99,8 @@ def main():
     ap.add_argument("--genre", required=True)
     ap.add_argument("--kind", choices=["single", "pair"], default="single")
     ap.add_argument("--seeded", action="store_true", help="single で種の語を1つ使わせる")
-    ap.add_argument("--seeds", default=os.path.join(ROOT, "data", "mck", "seeds.jsonl"))
+    ap.add_argument("--seeds", default=os.path.join(ROOT, "data", "mck", "seeds.jsonl"),
+                    help="種のファイル。カンマ区切りで複数指定できる(JWTD と Mozc 辞書など)")
     ap.add_argument("--calls", type=int, default=1)
     ap.add_argument("--n", type=int, default=5, help="single で1回に書かせる組の数")
     ap.add_argument("--min-len", type=int, default=15)
@@ -118,9 +119,10 @@ def main():
     template = open(tpath, encoding="utf-8").read()
     seeds = []
     if args.kind == "pair" or args.seeded:
-        with open(args.seeds, encoding="utf-8") as f:
-            ok = ("homophone",) if args.kind == "pair" else ("homophone", "same_lemma")
-            seeds = [s for s in map(json.loads, f) if s.get("type", "homophone") in ok]
+        ok = ("homophone",) if args.kind == "pair" else ("homophone", "same_lemma")
+        for path in args.seeds.split(","):
+            with open(path, encoding="utf-8") as f:
+                seeds += [s for s in map(json.loads, f) if s.get("type", "homophone") in ok]
         if args.kind == "pair":  # 両方向に直されている組は、文脈で決まる組の候補
             seeds = [s for s in seeds if min(s["a_to_b"], s["b_to_a"]) >= 3]
     rng_seed = args.rng_seed if args.rng_seed is not None else random.SystemRandom().randrange(2**31)
@@ -132,19 +134,27 @@ def main():
     for _ in range(args.calls):
         scene = rng.choice(g["scenes"])
         seed = rng.choice(seeds) if seeds else None
+        call_seeds = rng.sample(seeds, args.n) if (seeds and args.kind == "single") else None
         values = {"genre_name": g["name"], "genre_desc": g["desc"], "scene": scene, "n": args.n,
                   "min_len": args.min_len, "max_len": args.max_len, "seed_instruction": "", "seed_field": ""}
         if seed:
             values.update(seed_a=seed["a"], seed_b=seed["b"])
-            if args.kind == "single":
-                w = rng.choice([seed["a"], seed["b"]])
-                values["seed_instruction"] = (f"使う語: 各組の対象文に「{w}」を自然な形で1回入れる"
-                                              f"(同じ読みの「{seed['b'] if w == seed['a'] else seed['a']}」と取り違えやすい語)\n")
-                values["seed_field"] = ', "seed_word": "' + w + '"'
+            if args.kind == "single":  # 1組に1語ずつ、違う種を使う
+                lines, chosen = [], []
+                for i, sd in enumerate(call_seeds, 1):
+                    w = rng.choice([sd["a"], sd["b"]])
+                    other = sd["b"] if w == sd["a"] else sd["a"]
+                    chosen.append({"word": w, "pair": [sd["a"], sd["b"]], "source": sd.get("source")})
+                    lines.append(f"  {i}組目: 「{w}」(同じ読みの「{other}」と取り違えやすい)")
+                values["seed_instruction"] = ("使う語: 各組の対象文に、次の語を自然な形で1回ずつ入れる。"
+                                              "活用させてよい。不自然になる語は無理に使わず、seed_word を空にする\n"
+                                              + "\n".join(lines) + "\n")
+                values["seed_field"] = ', "seed_word": "(使った語)"'
         prompt = fill(template, values)
         call_id = str(uuid.uuid4())
         rec = {"call_id": call_id, "provider": args.provider, "model_requested": args.model,
-               "genre": args.genre, "kind": args.kind, "scene": scene, "seed": seed, "rng_seed": rng_seed,
+               "genre": args.genre, "kind": args.kind, "scene": scene,
+               "seed": (chosen if (seed and args.kind == "single") else seed), "rng_seed": rng_seed,
                "params": params, "template": tname, "template_sha256": sha(template),
                "prompt_sha256": sha(prompt), "prompt": prompt, "git_commit": commit, "time_start": now()}
         try:
@@ -178,11 +188,13 @@ def main():
                                    context=j.get("context_" + side, ""), text=j.get("text_" + side, ""),
                                    seed_word=w, seed_pair=[seed["a"], seed["b"]]))
         else:
-            for it in j.get("items", []):
-                drafts.append(dict(base, id=str(uuid.uuid4()), kind="single", seeded=bool(seed),
+            for k, it in enumerate(j.get("items", [])):
+                sd = chosen[k] if (seed and k < len(chosen)) else None
+                used = it.get("seed_word") or None
+                drafts.append(dict(base, id=str(uuid.uuid4()), kind="single", seeded=bool(sd and used),
                                    context=it.get("context", ""), text=it.get("text", ""),
-                                   seed_word=it.get("seed_word"),
-                                   seed_pair=[seed["a"], seed["b"]] if seed else None))
+                                   seed_word=used, seed_pair=sd["pair"] if sd else None,
+                                   seed_source=sd["source"] if sd else None))
         with open(os.path.join(args.out, "drafts.jsonl"), "a", encoding="utf-8") as f:
             for d in drafts:
                 f.write(json.dumps(d, ensure_ascii=False) + "\n")
