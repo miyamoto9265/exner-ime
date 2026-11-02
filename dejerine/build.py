@@ -6,10 +6,11 @@
   refine  定型文の行を消し、質の検査をし、評価データと重なる文を消し、MinHash を計算して work/s2 に書く
   dedup   全出典をまたいで、ほぼ同じ文書のまとまりを見つけ、priority の高い出典の 1 つだけを残す
   pool    残った文書を出典ごとに pool/ に書く。文書 id のハッシュで dev・test を分ける
+  decontam あとからレシピに足した評価データと重なる文を pool・dev・test から消す(足していなければ何もしない)
   mix     レシピの比率で混ぜ、全体をシャッフルして train/ のシャードに分ける
   card    manifest.json と README.md(データセットの説明)を書く
 
-使い方: python -m dejerine.build [all|clean|boiler|refine|dedup|pool|mix|card ...] [--data data] [--workers 8]
+使い方: python -m dejerine.build [all|clean|boiler|refine|dedup|pool|decontam|mix|card ...] [--data data] [--workers 8]
 出力: data/dejerine/v<version>/
 """
 import argparse
@@ -33,7 +34,7 @@ import pyarrow.parquet as pq
 
 from . import sources, text as T
 
-STAGES = ["clean", "boiler", "refine", "dedup", "pool", "mix", "card"]
+STAGES = ["clean", "boiler", "refine", "dedup", "pool", "decontam", "mix", "card"]
 WEB_BATCH = 20_000
 REFINE_CHUNK = 100_000_000  # refine は s1 を約 100MB ずつに分けて並列に回す(大きい 1 ファイルが全体を待たせない)
 DUP_LINE_MIN = 10  # 同じ行の割合は 10 字以上の行で数える(「第一条」「附　則」のような短い行の繰り返しは普通)
@@ -280,30 +281,58 @@ def _refine_job(job):
     return src["name"], dict(counts)
 
 
-def eval_texts(ctx):
-    for d in ctx.recipe.get("decontam", []):
+def eval_texts(ctx, entries):
+    """評価データの文章。kind:
+    ajimee   AJIMEE-Bench の evaluation_items.json(original_text・context_text・expected_output)
+    segments make_homophone_data.py の形の jsonl(context と segments[].surface)
+    jsonl    1 行 1 件の jsonl。fields(既定 ["text"])に書いた欄の文字列を使う(欄の値が文字列の配列でもよい)
+    lines    1 行 1 文のテキスト
+    """
+    for d in entries:
         path = os.path.join(ctx.data, d["path"])
         if not os.path.exists(path):
             sys.exit(f"評価データが無い: {path}")
-        if d["kind"] == "ajimee":
+        kind = d["kind"]
+        if kind == "ajimee":
             for x in json.load(open(path, encoding="utf-8")):
                 yield x["original_text"]
                 yield x.get("context_text") or ""
                 yield from x["expected_output"]
-        elif d["kind"] == "segments":
-            with open(path, encoding="utf-8") as f:
-                for line in f:
-                    x = json.loads(line)
+            continue
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if kind == "lines":
+                    yield line.rstrip("\n")
+                    continue
+                if not line.strip():
+                    continue
+                x = json.loads(line)
+                if kind == "segments":
                     yield x.get("context", "")
                     yield "".join(s["surface"] for s in x["segments"])
-        else:
-            sys.exit("知らない評価データの形式: " + d["kind"])
+                elif kind == "jsonl":
+                    for k in d.get("fields", ["text"]):
+                        v = x.get(k)
+                        if isinstance(v, str):
+                            yield v
+                        elif isinstance(v, list):
+                            yield from (y for y in v if isinstance(y, str))
+                else:
+                    sys.exit("知らない評価データの形式: " + kind)
 
 
-def banned_ngrams(ctx):
+def banned_ngrams(ctx, entries=None):
+    entries = ctx.recipe.get("decontam", []) if entries is None else entries
     n = ctx.recipe["decontam_ngram"]
-    hs = [T.ngram_hashes(T.codepoints(T.strip_space(T.normalize(t))), n, mix=False) for t in eval_texts(ctx) if t]
+    hs = [T.ngram_hashes(T.codepoints(T.strip_space(T.normalize(t))), n, mix=False)
+          for t in eval_texts(ctx, entries) if t]
     return np.unique(np.concatenate(hs)) if hs else np.zeros(0, np.uint64)
+
+
+def eval_record(ctx, entries):
+    from .fetch import sha256
+    return [{"path": d["path"], "kind": d["kind"], "sha256": sha256(os.path.join(ctx.data, d["path"]))}
+            for d in entries]
 
 
 def stage_refine(ctx):
@@ -330,6 +359,7 @@ def stage_refine(ctx):
             stats[name].update(c)
             print(f"refine {name}: {stats[name]['docs']:,} 文書", flush=True)
     ctx.save_stats("refine", {"banned_ngrams": int(len(banned)),
+                              "decontam_applied": eval_record(ctx, ctx.recipe.get("decontam", [])),
                               "sources": {k: dict(v) for k, v in stats.items()}})
 
 
@@ -428,6 +458,88 @@ def stage_pool(ctx):
     ctx.save_stats("pool", {k: dict(v) for k, v in stats.items()})
     for name, c in stats.items():
         print(f"pool {name}: train {c['train_docs']:,} 文書 {c['train_chars'] / 1e6:,.0f}M 字", flush=True)
+
+
+# --- decontam(あとから足した評価データ) -----------------------------------
+
+def applied_evals(ctx):
+    """もう除外に使った評価データ。refine で使ったものと、この段階で使ったもの。"""
+    p = ctx.stats_path("decontam")
+    if os.path.exists(p):
+        return ctx.load_stats("decontam")["applied"]
+    refine = ctx.load_stats("refine")
+    if "decontam_applied" in refine:
+        return refine["decontam_applied"]
+    # 記録を残す前の版の refine は、ajimee と segments の形だけを扱えた。その時のレシピの評価データはそれで全部
+    return eval_record(ctx, [d for d in ctx.recipe.get("decontam", []) if d["kind"] in ("ajimee", "segments")])
+
+
+def _decontam_job(job):
+    path, = job
+    r = _g["recipe"]
+    tbl = pq.read_table(path)
+    texts = tbl.column("text").to_pylist()
+    keep, new_text, counts = [], [], collections.Counter()
+    for t in texts:
+        t2, n = T.drop_contaminated(t, _g["banned"], r["decontam_ngram"])
+        if n:
+            counts["docs"] += 1
+            counts["sentences"] += n
+            counts["chars"] += len(t) - len(t2)
+        if len(t2) < r["min_chars"]:
+            counts["dropped_docs"] += 1
+            keep.append(False)
+            continue
+        keep.append(True)
+        new_text.append(t2)
+    if counts["docs"]:
+        tbl = tbl.filter(pa.array(keep))
+        tbl = tbl.set_column(tbl.schema.get_field_index("text"), "text", pa.array(new_text, pa.string()))
+        tbl = tbl.set_column(tbl.schema.get_field_index("chars"), "chars",
+                             pa.array([len(x) for x in new_text], pa.int32()))
+        pq.write_table(tbl, path + ".tmp", compression="zstd", row_group_size=10_000)
+        os.replace(path + ".tmp", path)
+    return path, dict(counts)
+
+
+def stage_decontam(ctx):
+    """レシピの [[decontam]] に足した評価データのうち、まだ使っていないものと重なる文を pool・dev・test から消す。
+
+    新しい評価データ(例えば新しいベンチマーク)ができたら、レシピに足して
+    python -m dejerine.build decontam mix card と流せば、refine からやり直さずに済む。
+    """
+    applied = applied_evals(ctx)
+    done = {(a["path"], a["sha256"]) for a in applied}
+    current = eval_record(ctx, ctx.recipe.get("decontam", []))
+    new = [d for d, rec in zip(ctx.recipe.get("decontam", []), current) if (rec["path"], rec["sha256"]) not in done]
+    stats = ctx.load_stats("decontam") if os.path.exists(ctx.stats_path("decontam")) else {"applied": applied, "runs": []}
+    if not new:
+        print("decontam: 新しい評価データは無い", flush=True)
+        ctx.save_stats("decontam", stats)
+        return
+    banned = banned_ngrams(ctx, new)
+    print(f"decontam: 新しい評価データ {len(new)} 件、{len(banned):,} 種の並び", flush=True)
+    files = sorted(glob.glob(ctx.path("pool", "*", "*.parquet"))) + [ctx.path("dev.parquet"), ctx.path("test.parquet")]
+    by = collections.defaultdict(collections.Counter)
+    with Pool(ctx.workers, initializer=_refine_init, initargs=(ctx.work, ctx.recipe, banned)) as pool:
+        for path, c in pool.imap_unordered(_decontam_job, [(f,) for f in files]):
+            key = os.path.basename(os.path.dirname(path)) if os.sep + "pool" + os.sep in path else os.path.basename(path)
+            by[key].update(c)
+    # pool の量が変わったので、mix が読む train の量を数え直す
+    pool_stats = ctx.load_stats("pool")
+    for name in pool_stats:
+        paths = sorted(glob.glob(ctx.path("pool", name, "*.parquet")))
+        pool_stats[name]["train_docs"] = sum(pq.ParquetFile(p).metadata.num_rows for p in paths)
+        pool_stats[name]["train_chars"] = int(sum(
+            pc.sum(pq.read_table(p, columns=["chars"]).column("chars")).as_py() or 0 for p in paths))
+    ctx.save_stats("pool", pool_stats)
+    stats["applied"] = applied + [rec for rec in current if (rec["path"], rec["sha256"]) not in done]
+    stats["runs"].append({"at": time.strftime("%Y-%m-%d %H:%M:%S", time.gmtime()),
+                          "evals": [rec for rec in current if (rec["path"], rec["sha256"]) not in done],
+                          "banned_ngrams": int(len(banned)), "removed": {k: dict(v) for k, v in by.items()}})
+    ctx.save_stats("decontam", stats)
+    for k, v in sorted(by.items()):
+        print(f"decontam {k}: {v['sentences']:,} 文を消した({v['docs']:,} 文書)", flush=True)
 
 
 # --- mix --------------------------------------------------------------------
@@ -582,7 +694,7 @@ def stage_card(ctx):
             items.append({"path": rel, **(known or {"bytes": os.path.getsize(os.path.join(ctx.data, rel)),
                                                     "sha256": file_sha(ctx, rel)})})
         inputs[s["name"]] = items
-    evals = [{"path": d["path"], "sha256": file_sha(ctx, d["path"])} for d in r.get("decontam", [])]
+    evals = applied_evals(ctx)
     import numpy
     import scipy
     manifest = {
@@ -595,7 +707,8 @@ def stage_card(ctx):
         "llmjp": {"repo": fetch["repo"], "commit": fetch["commit"]},
         "inputs": inputs,
         "decontam": evals,
-        "stages": {"clean": clean["sources"], "refine": refine, "dedup": dedup, "pool": pool},
+        "stages": {"clean": clean["sources"], "refine": refine, "dedup": dedup, "pool": pool,
+                   "decontam": ctx.load_stats("decontam") if os.path.exists(ctx.stats_path("decontam")) else None},
         "mix": mix,
     }
     with open(ctx.path("manifest.json"), "w", encoding="utf-8") as f:
@@ -654,6 +767,13 @@ def card_text(m):
         "6. 重複除去: 文字 5-gram の MinHash(16 バンド × 8 行)で全出典をまたいでほぼ同じ文書をまとめ、"
         "priority の高い出典の、長い 1 文書を残す",
         "7. 混ぜる: 出典ごとに周ごとに無作為に並べ、文字数で時刻に伸ばして全出典を時刻順に並べ、シャードに切る",
+        "",
+        "## 除外に使った評価データ",
+        "",
+    ] + [f"- `{d['path']}`({d['kind']}、SHA-256 `{d['sha256'][:16]}…`)" for d in m["decontam"]] + [
+        "",
+        "新しい評価データができたら、`recipe.toml` の `[[decontam]]` に足して "
+        "`python -m dejerine.build decontam mix card` を流す(足した分だけを pool・dev・test から消して混ぜ直す)。",
         "",
         "## ライセンス",
         "",

@@ -25,7 +25,8 @@ repo = "https://gitlab.llm-jp.nii.ac.jp/datasets/llm-jp-corpus-v4"
 api = "https://gitlab.llm-jp.nii.ac.jp/api/v4/projects/datasets%2Fllm-jp-corpus-v4"
 local = "src/llm-jp-corpus-v4"
 
-# 評価データ。ここにある文と重なる文を学習データから消す
+# 評価データ。ここにある文と重なる文を学習データから消す。kind は ajimee・segments・jsonl(fields で欄を指定)・lines。
+# 作った後に足したときは python -m dejerine.build decontam mix card で、足した分だけを消して混ぜ直せる。
 [[decontam]]
 path = "ext/AJIMEE-Bench/JWTD_v2/v1/evaluation_items.json"
 kind = "ajimee"
