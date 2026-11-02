@@ -305,6 +305,24 @@ def decode(model, coll, exs, dev, k=1):
     return out
 
 
+def best_path(n, edges, scores):
+    """点数の合計が最大の道筋を [(読みの開始, 終了, 表記)] で。"""
+    best = [-1e18] * (n + 1)
+    back = [None] * (n + 1)
+    best[0] = 0.0
+    for k in sorted(range(len(edges)), key=lambda k: edges[k][1]):
+        s, e = edges[k][0], edges[k][1]
+        v = best[s] + scores[k]
+        if v > best[e]:
+            best[e], back[e] = v, k
+    out, p = [], n
+    while p > 0 and back[p] is not None:
+        k = back[p]
+        out.append(tuple(edges[k][:3]))
+        p = edges[k][0]
+    return out[::-1]
+
+
 def evaluate(model, coll, exs, dev):
     model.eval()
     right = draft_right = 0
@@ -321,7 +339,8 @@ def evaluate(model, coll, exs, dev):
 class Converter:
     """学習したモデルで変換する(tools/eval_sentence.py の werni:<フォルダー> から使う)。"""
 
-    def __init__(self, model_dir, device=None):
+    def __init__(self, model_dir, device=None, passes=1):
+        self.passes = passes
         with open(os.path.join(model_dir, "base.txt")) as f:
             base = f.read().strip()
         self.dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
@@ -338,6 +357,13 @@ class Converter:
     def nbest(self, context, reading, k):
         ex = self.builder.example(context, reading, None)
         with torch.inference_mode():
+            # 2 回目以降は、前の回の答えを下書きにして読み直す
+            for _ in range(self.passes - 1):
+                sc = self.model.edge_scores(to_device(self.coll([ex]), self.dev)).float().cpu().numpy()
+                path = best_path(len(reading), ex["edges"], sc)
+                if not path or path[-1][1] != len(reading):
+                    break
+                ex = dict(ex, draft=path)
             out = decode(self.model, self.coll, [ex], self.dev, k)[0]
         return out or [(0.0, reading)]
 
