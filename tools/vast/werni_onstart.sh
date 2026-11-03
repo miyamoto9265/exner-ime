@@ -14,6 +14,7 @@ exec > >(tee -a $W/onstart.log) 2>&1
 echo "[onstart] $(date -u) start; $(nproc) cores; $(free -g | awk '/Mem/{print $2}') GB RAM"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 pip install -q -U "huggingface_hub[hf_xet]"
+pip uninstall -y -q torchvision torchaudio  # built for the image torch; transformers fails to import them with the newer torch
 pip install -q --extra-index-url https://download.pytorch.org/whl/cu126 torch==2.12.0 transformers==5.9.0 tokenizers==0.22.2 mecab-python3 unidic-lite mozcpy==0.3.0 numpy==2.3.4
 python -c "import torch, transformers; print('[onstart] torch', torch.__version__, 'transformers', transformers.__version__)"
 hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "code/werni/*" || exit 1
@@ -45,7 +46,7 @@ ulimit -n 1048576 2>/dev/null || ulimit -n $(ulimit -Hn)
 touch $W/code/nul
 PIDS=""
 for RUN in $RUNS; do
-  mkdir -p $W/out/$RUN
+  rm -rf $W/out/$RUN $W/stage/$RUN; mkdir -p $W/out/$RUN  # no resume: a restart trains from scratch
   ( cd $W/code && PYTHONIOENCODING=utf-8 python tools/train_werni.py --data $W/data/$RUN --out $W/out/$RUN \
       --steps 30000 --batch 16 --seed 0 --lr 5e-5 --head-lr 1e-3 --draft-bias 10 --noisy-draft 0.3 --workers 6 \
       > $W/out/$RUN/train.log 2>&1; echo "exit $? $(date -u)" > $W/out/$RUN/EXIT ) &
