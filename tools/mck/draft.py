@@ -176,6 +176,8 @@ def main():
     ap.add_argument("--corrected-ratio", type=float, default=0.7,
                     help="種付き単文で、JWTD で直した後の語(多い方の向き)を正解にする割合。残りは逆側")
     ap.add_argument("--rng-seed", type=int, default=None, help="場面と種の選び方の乱数の種(記録する)")
+    ap.add_argument("--homophone-seeds", default=None,
+                    help="set の「同じ読みの別の語」を探す範囲に足す種ファイル(カンマ区切り。候補の組には使わない)")
     ap.add_argument("--used-pairs", default=None,
                     help="既に使った組を候補から外す。items.jsonl をコンマ区切りで(seed_pair を見る)")
     ap.add_argument("--out", default=os.path.join(ROOT, "data", "mck", "drafts"))
@@ -194,7 +196,8 @@ def main():
         from annotate import Reader
         reader = Reader()
         words = set()
-        for path in args.seeds.split(",") + [os.path.join(ROOT, "tools", "mck", "seeds_kana.jsonl")]:
+        for path in (args.seeds.split(",") + (args.homophone_seeds or "").split(",")
+                     + [os.path.join(ROOT, "tools", "mck", "seeds_kana.jsonl")]):
             if os.path.exists(path):
                 with open(path, encoding="utf-8") as f:
                     for sd in map(json.loads, f):
@@ -327,7 +330,7 @@ def main():
                                    confusable="／".join(x for x in sides if x != w),
                                    why=it.get("why"), candidates=[c["pair"] for c in chosen],
                                    seed_rule=sd.get("rule"), seed_note=sd.get("note"),
-                                   tags=["かな書き"] if sd.get("rule") == "kana_writing" else []))
+                                   tags={"kana_writing": ["かな書き"], "katakana": ["カタカナ"]}.get(sd.get("rule"), [])))
         else:
             for k, it in enumerate(j.get("items", [])):
                 if args.choose:  # モデルが選んだ候補の番号から種を引く

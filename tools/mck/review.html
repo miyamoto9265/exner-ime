@@ -113,7 +113,7 @@ const col=k=>k+(BATCH?"_"+BATCH:"");
 // 却下・修正の理由。作り方を直すための分類なので、1つ以上選ぶ(却下では必須)
 const REASONS=[["unnatural","不自然な文"],["forced_seed","種の語が浮いている"],["ambiguous","正解が1つに決まらない"],["too_easy","簡単すぎる"],["reading","読みの誤り"],["context","文脈がおかしい"],["notation","表記の問題"],["fact","事実・内容の誤り"],["copied","既存文の引き写しっぽい"],["other","その他（メモに書く）"]];
 const GENRES={chat:"会話・チャット",sns:"SNS・ブログ・レビュー",mail:"メール・ビジネス",news:"ニュース・時事",encyclopedia:"百科・解説",tech:"技術・科学",official:"公用文・法令・議会",fiction:"文芸"};
-const TAGS=["同音異義語","固有名詞","新語・流行語","数字・単位・日付","文脈依存","表記ゆれ","かな書き"];
+const TAGS=["同音異義語","固有名詞","新語・流行語","数字・単位・日付","文脈依存","表記ゆれ","かな書き","カタカナ"];
 const ST={draft:"未確認",accepted:"採用",edited:"修正して採用",rejected:"却下",dropped:"この問は外す"};
 const RN=Object.fromEntries(REASONS);
 const $=s=>document.querySelector(s);
