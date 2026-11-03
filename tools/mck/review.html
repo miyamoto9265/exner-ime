@@ -107,7 +107,7 @@ code{font-family:var(--f-mono);font-size:12px}
 
 <script>
 // 回ごとに items_<id> / reviews_<id> を使う(試作1だけ接尾辞なし)。新しい回は先頭に足す
-const BATCHES=[["p1","フェーズ1（大問118組・276文）"],["t9","試作9（大問: 同じ語は1問だけ、3問目は別の同音語）"],["t8","試作8（大問20組: 同音15＋かな書き5）"],["t7","試作7（大問: 組ごとに2〜4問）"],["t6","試作6（5社・候補から選ぶ・文節で切る）"],["t4","試作4（直した後の語を主に正解）"],["t3","試作3（V4 Flash・書き手の文脈）"],["t2","試作2"],["","試作1"]];
+const BATCHES=[["p2","フェーズ2（大問241組・602文、書き直し21組・カタカナ入り）"],["p1","フェーズ1（大問118組・276文）"],["t9","試作9（大問: 同じ語は1問だけ、3問目は別の同音語）"],["t8","試作8（大問20組: 同音15＋かな書き5）"],["t7","試作7（大問: 組ごとに2〜4問）"],["t6","試作6（5社・候補から選ぶ・文節で切る）"],["t4","試作4（直した後の語を主に正解）"],["t3","試作3（V4 Flash・書き手の文脈）"],["t2","試作2"],["","試作1"]];
 let BATCH=BATCHES[0][0];
 const col=k=>k+(BATCH?"_"+BATCH:"");
 // 却下・修正の理由。作り方を直すための分類なので、1つ以上選ぶ(却下では必須)
@@ -184,7 +184,7 @@ function cardHTML(u){
   return `<article class="card ${isPair||isSet?"pair":""}" data-status="${st}" data-key="${esc(it.set_id||it.pair_id||it.id)}">
     <div class="meta">
       ${st!=="draft"?`<span class="pill st-${st}">${ST[st]}</span>`:""}
-      ${isSet?`<span class="seed">大問 「${esc((it.set_words||it.seed_pair).join("／"))}」 ${u.length}問</span>`:it.seed_pair&&!isPair?`<span class="seed">${esc(it.seed_word||"")}${it.confusable||it.seed_pair?`（×${esc(it.confusable||it.seed_pair.find(w=>w!==it.seed_word)||"")}）`:""}</span>`:""}
+      ${isSet?`<span class="seed">大問 「${esc((it.set_words||it.seed_pair).join("／"))}」 ${u.length}問</span>${it.review_note?`<span class="seed">書き直し（前回のメモ: ${esc(it.review_note)}）</span>`:""}`:it.seed_pair&&!isPair?`<span class="seed">${esc(it.seed_word||"")}${it.confusable||it.seed_pair?`（×${esc(it.confusable||it.seed_pair.find(w=>w!==it.seed_word)||"")}）`:""}</span>`:""}
       ${notes.length?`<span class="pill check" title="${esc(notes.join("\n"))}">要確認</span>`:""}
     </div>
     ${u.map(sideHTML).join("")}
