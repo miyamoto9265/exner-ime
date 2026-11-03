@@ -43,7 +43,7 @@ select{background:var(--paper);border:1px solid var(--line);border-radius:6px;pa
 .side + .side{border-top:1px dashed var(--line);padding-top:12px}
 label.f{display:flex;flex-direction:column;gap:3px;min-width:0}
 label.f span{font-size:12px;color:var(--muted);letter-spacing:.04em}
-textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 8px;resize:vertical;min-height:2.2em}
+textarea{width:100%;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 8px;resize:vertical;min-height:2.2em;overflow:hidden}
 textarea.text{font-family:var(--f-text);font-size:17px}
 textarea.ctx{font-family:var(--f-text);font-size:14px;color:var(--muted)}
 textarea.reading{font-family:var(--f-ui);font-size:14px}
@@ -69,6 +69,15 @@ textarea:focus,select:focus,button:focus-visible,input:focus-visible{outline:2px
 .stats th:first-child,.stats td:first-child{text-align:left}
 .stats .scroll{overflow-x:auto}
 .warnline{color:var(--bad);font-size:12px}
+.k{font-size:11px;color:var(--muted);letter-spacing:.04em}
+textarea.ctx{border-style:dashed}
+mark{background:var(--bad-soft);color:var(--bad);border-radius:2px;padding:0 1px}
+.mz{font-family:var(--f-text);font-size:14px;color:var(--muted)}
+.mz.ok{color:var(--ok)}
+.more{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:12px;color:var(--muted)}
+.more summary{cursor:pointer}
+.reasons[hidden]{display:none}
+input.note{flex:1;min-width:8em;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:13px}
 code{font-family:var(--f-mono);font-size:12px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -76,7 +85,6 @@ code{font-family:var(--f-mono);font-size:12px}
 <div class="wrap">
   <header>
     <h1>MCK-Bench 確認台</h1>
-    <p>LLM の下書きを1文ずつ確認します。文・文脈・読み・許容解を直して「採用」、使えない文は理由を選んで「却下」。直して採用するときも、理由を選んでおくと作り方の改善に使えます。保存すると確認日時と変更が記録されます。</p>
   </header>
   <details class="stats" id="stats"><summary>集計（この回の全ジャンル）</summary><div id="statsBody">読み込み中…</div></details>
   <div class="bar">
@@ -136,49 +144,61 @@ function render(){
   list.innerHTML=us.map(cardHTML).join("");
   for(const [id,v] of Object.entries(keep)){const el=document.getElementById(id);if(el){if(el.type==="checkbox")el.checked=v;else el.value=v}}
   if(focusId&&document.getElementById(focusId))document.getElementById(focusId).focus();
+  list.querySelectorAll("textarea").forEach(grow);
+}
+function grow(t){t.style.height="auto";t.style.height=t.scrollHeight+2+"px"}
+document.addEventListener("input",e=>{if(e.target.tagName==="TEXTAREA")grow(e.target)});
+document.addEventListener("toggle",e=>{if(e.target.tagName==="DETAILS")e.target.querySelectorAll("textarea").forEach(grow)},true);
+function diffMark(a,b){ // b のうち a と違う所に印(最長共通部分列)
+  const n=a.length,m=b.length,L=Array.from({length:n+1},()=>new Array(m+1).fill(0));
+  for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)L[i][j]=a[i]===b[j]?L[i+1][j+1]+1:Math.max(L[i+1][j],L[i][j+1]);
+  let i=0,j=0,out="",buf="";const fl=()=>{if(buf){out+=`<mark>${esc(buf)}</mark>`;buf=""}};
+  while(j<m){if(i<n&&a[i]===b[j]){fl();out+=esc(b[j]);i++;j++}else if(i<n&&L[i+1][j]>=L[i][j+1])i++;else{buf+=b[j];j++}}
+  fl();return out;
 }
 function sideHTML(it){
   const r=reviews[it.id]||{};const v=k=>r[k]??it[k];
-  const ans=(r.answers??it.answers??[]).join("\n");
+  const text=v("text");const extra=(r.answers??it.answers??[]).filter(a=>a!==text);
+  const mz=it.mozc_real??(it.mozc||[])[0];
   const tags=r.tags??[];
   return `<div class="side" data-id="${it.id}">
-    ${it.side?`<div class="meta"><b>${it.side.toUpperCase()}</b><span class="seed">正解の語「${esc(it.seed_word)}」</span></div>`:""}
-    <label class="f"><span>文脈（直前の文）</span><textarea class="ctx" id="c-${it.id}" rows="2">${esc(v("context"))}</textarea></label>
-    <label class="f"><span>対象文</span><textarea class="text" id="t-${it.id}" rows="2">${esc(v("text"))}</textarea></label>
-    <label class="f"><span>読み（ひらがな、入力どおり）</span><textarea class="reading" id="r-${it.id}" rows="2">${esc(v("reading"))}</textarea></label>
-    ${it.mozc_real?`<div class="meta">Mozc（本物）: ${esc(it.mozc_real)}</div>`:""}${it.mozc?`<div class="meta">mozcpy 上位3: ${it.mozc.map(esc).join(" ／ ")}</div>`:""}
-    <label class="f"><span>許容解（1行に1つ。1行目が対象文と同じになるように）</span><textarea class="reading" id="a-${it.id}" rows="2">${esc(ans)}</textarea></label>
-    <div class="tags" role="group" aria-label="難しさのタグ">${TAGS.map((t,i)=>`<label><input type="checkbox" id="g-${it.id}-${i}" value="${t}" ${tags.includes(t)?"checked":""}><span>${t}</span></label>`).join("")}</div>
+    ${it.side?`<div class="meta"><b>${it.side.toUpperCase()}</b><span class="seed">「${esc(it.seed_word)}」</span></div>`:""}
+    <textarea class="ctx" id="c-${it.id}" rows="1" aria-label="文脈" placeholder="文脈">${esc(v("context"))}</textarea>
+    <textarea class="text" id="t-${it.id}" rows="1" aria-label="対象文">${esc(text)}</textarea>
+    <textarea class="reading" id="r-${it.id}" rows="1" aria-label="読み">${esc(v("reading"))}</textarea>
+    ${mz?`<div class="mz ${mz===it.text?"ok":""}"><span class="k">Mozc </span>${mz===it.text?"同じ":diffMark(it.text,mz)}</div>`:""}
+    <details class="more" ${extra.length||tags.length?"open":""}><summary>別解・タグ</summary>
+      <textarea class="reading" id="a-${it.id}" rows="1" aria-label="別解（1行に1つ）" placeholder="別解（1行に1つ）">${esc(extra.join("\n"))}</textarea>
+      <div class="tags" role="group" aria-label="難しさのタグ">${TAGS.map((t,i)=>`<label><input type="checkbox" id="g-${it.id}-${i}" value="${t}" ${tags.includes(t)?"checked":""}><span>${t}</span></label>`).join("")}</div>
+    </details>
   </div>`;
 }
 function cardHTML(u){
   const it=u[0],isPair=u.length===2,st=stOf(it),r=reviews[it.id]||{};
-  const check=u.some(i=>i.needs_check);
   const notes=[...new Set(u.flatMap(i=>i.notes||[]))];
+  const rs=r.reasons||[];
   return `<article class="card ${isPair?"pair":""}" data-status="${st}" data-key="${esc(it.pair_id||it.id)}">
     <div class="meta">
-      <span class="pill st-${st}">${ST[st]}</span>
-      <span>${isPair?"文脈の対":it.seeded?"誤変換の種あり":"無作為"}</span>
-      ${it.seed_pair?`<span class="seed">「${esc(it.seed_pair[0])}／${esc(it.seed_pair[1])}」</span>`:""}
-      <span>${esc(it.model||"")}</span>${it.answer_side?`<span>${it.answer_side==="corrected"?"直した後の語が正解":it.answer_side==="reverse"?"逆側が正解":""}</span>`:""}
-      ${u.every(i=>i.mozc_top1_correct)?`<span class="pill">Mozc 一発で正解</span>`:""}
-      ${check?`<span class="pill check">要確認${notes.length?"："+esc(notes.join("、")):""}</span>`:""}
+      ${st!=="draft"?`<span class="pill st-${st}">${ST[st]}</span>`:""}
+      ${it.seed_pair&&!isPair?`<span class="seed">${esc(it.seed_word||"")}${it.confusable||it.seed_pair?`（×${esc(it.confusable||it.seed_pair.find(w=>w!==it.seed_word)||"")}）`:""}</span>`:""}
+      ${notes.length?`<span class="pill check" title="${esc(notes.join("\n"))}">要確認</span>`:""}
     </div>
     ${u.map(sideHTML).join("")}
-    <div class="reasons" role="group" aria-label="却下・修正の理由"><span class="lbl">理由</span>${REASONS.map(([k,v])=>`<label><input type="checkbox" id="q-${it.id}-${k}" value="${k}" ${(r.reasons||[]).includes(k)?"checked":""}><span>${v}</span></label>`).join("")}</div>
-    <label class="f"><span>メモ</span><textarea class="reading" id="n-${it.id}" rows="1">${esc(r.note||"")}</textarea></label>
+    <div class="reasons" role="group" aria-label="理由" ${rs.length?"":"hidden"} id="rs-${it.id}">${REASONS.map(([k,v])=>`<label><input type="checkbox" id="q-${it.id}-${k}" value="${k}" ${rs.includes(k)?"checked":""}><span>${v}</span></label>`).join("")}</div>
     <div class="actions">
       <button class="btn ok" data-act="accept">採用</button>
       <button class="btn no" data-act="reject">却下</button>
-      ${st!=="draft"?`<button class="btn" data-act="reset">未確認に戻す</button>`:""}
-      <span class="saved">${r.at?`${new Date(r.at).toLocaleString("ja-JP")} に保存`:""}${(r.reasons||[]).length?"（"+r.reasons.map(k=>RN[k]||k).join("、")+"）":""}</span>
+      ${st!=="draft"?`<button class="btn" data-act="reset">戻す</button>`:""}
+      <input class="note" id="n-${it.id}" aria-label="メモ" placeholder="メモ" value="${esc(r.note||"")}">
+      <span class="saved">${r.at?new Date(r.at).toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}):""}</span>
     </div>
   </article>`;
 }
 function readSide(it){
   const g=id=>document.getElementById(id)?.value??"";
-  const answers=g("a-"+it.id).split("\n").map(s=>s.trim()).filter(Boolean);
-  return {context:g("c-"+it.id).trim(),text:g("t-"+it.id).trim(),reading:g("r-"+it.id).trim(),answers,
+  const text=g("t-"+it.id).trim();
+  const answers=[text,...g("a-"+it.id).split("\n").map(s=>s.trim()).filter(a=>a&&a!==text)];
+  return {context:g("c-"+it.id).trim(),text,reading:g("r-"+it.id).trim(),answers,
     tags:TAGS.filter((t,i)=>document.getElementById(`g-${it.id}-${i}`)?.checked)};
 }
 let busy=false;const dirty=new Set();
@@ -191,8 +211,8 @@ document.addEventListener("click",async e=>{
   const act=b.dataset.act;const at=new Date().toISOString();
   const note=document.getElementById("n-"+u[0].id)?.value.trim()||"";
   const reasons=REASONS.map(x=>x[0]).filter(k=>document.getElementById(`q-${u[0].id}-${k}`)?.checked);
-  if(act==="reject"&&!reasons.length){card.querySelector(".saved").innerHTML=`<span class="warnline">却下するときは理由を1つ以上選んでください</span>`;return}
-  if(reasons.includes("other")&&!note){card.querySelector(".saved").innerHTML=`<span class="warnline">「その他」はメモに中身を書いてください</span>`;return}
+  if(act==="reject"&&!reasons.length){const box=document.getElementById("rs-"+u[0].id);box.hidden=false;card.querySelector(".saved").innerHTML=`<span class="warnline">理由を選んでもう一度</span>`;return}
+  if(reasons.includes("other")&&!note){card.querySelector(".saved").innerHTML=`<span class="warnline">メモに中身を</span>`;return}
   busy=true;b.disabled=true;
   try{
     for(const it of u){
@@ -200,7 +220,6 @@ document.addEventListener("click",async e=>{
       if(act==="reset"){rec={status:"draft",at,note,reasons:[],batch:BATCH}}
       else{
         const s=readSide(it);
-        if(act==="accept"&&!s.answers.includes(s.text))s.answers.unshift(s.text);
         const changed=s.text!==it.text||s.context!==(it.context||"")||s.reading!==it.reading||JSON.stringify(s.answers)!==JSON.stringify(it.answers);
         rec={...s,status:act==="reject"?"rejected":(changed?"edited":"accepted"),at,note,reasons,batch:BATCH,model:it.model||null,
           draft:{text:it.text,context:it.context||"",reading:it.reading,answers:it.answers}};

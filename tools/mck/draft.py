@@ -62,8 +62,10 @@ def call_anthropic(model, prompt, params):
     """Messages API を stream で呼ぶ。api.anthropic.com は NO_PROXY に入っていて鍵を差し込む中継を
     素通りするので、環境変数を無視して中継を明示する。"""
     key = os.environ.get("ANTHROPIC_API_KEY", "dummy")
-    body = {"model": model, "max_tokens": params["max_tokens"], "temperature": params["temperature"],
+    body = {"model": model, "max_tokens": params["max_tokens"],
             "messages": [{"role": "user", "content": prompt}], "stream": True}
+    if params.get("temperature") is not None:  # 新しいモデルは temperature を受け付けないことがある
+        body["temperature"] = params["temperature"]
     sess = requests.Session()
     proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
     if proxy and key == "dummy":  # 鍵を環境変数で渡したときは直接つなぐ
@@ -96,7 +98,9 @@ def call_openai_compat(provider, model, prompt, params):
     p = PROVIDERS[provider]
     key = os.environ.get(p["key_env"], "dummy")  # 鍵を差し込むプロキシ越しなら仮の値でよい
     body = {"model": model, "messages": [{"role": "user", "content": prompt}],
-            "temperature": params["temperature"]}
+            }
+    if params.get("temperature") is not None:
+        body["temperature"] = params["temperature"]
     # OpenAI の推論型モデルは max_tokens を受け付けず max_completion_tokens を使う
     body["max_completion_tokens" if provider == "openai" else "max_tokens"] = params["max_tokens"]
     if params.get("json_mode"):
@@ -154,6 +158,8 @@ def main():
     ap.add_argument("--genre", required=True)
     ap.add_argument("--kind", choices=["single", "pair"], default="single")
     ap.add_argument("--seeded", action="store_true", help="single で種の語を1つ使わせる")
+    ap.add_argument("--choose", type=int, default=0,
+                    help="single で種の組をこの数だけ候補として見せ、場面に合う語をモデルに選ばせる(押し付けない)")
     ap.add_argument("--seeds", default=os.path.join(ROOT, "data", "mck", "seeds.jsonl"),
                     help="種のファイル。カンマ区切りで複数指定できる(JWTD と Mozc 辞書など)")
     ap.add_argument("--calls", type=int, default=1)
@@ -171,12 +177,12 @@ def main():
 
     genres = json.load(open(os.path.join(HERE, "genres.json"), encoding="utf-8"))
     g = genres[args.genre]
-    tname = "context_pair" if args.kind == "pair" else "sentences"
+    tname = "context_pair" if args.kind == "pair" else ("sentences_choose" if args.choose else "sentences")
     tpath = os.path.join(HERE, "prompts", tname + ".txt")
     template = open(tpath, encoding="utf-8").read()
     seeds = []
-    if args.kind == "pair" or args.seeded:
-        ok = ("homophone",) if args.kind == "pair" else ("homophone", "same_lemma")
+    if args.kind == "pair" or args.seeded or args.choose:
+        ok = ("homophone",) if (args.kind == "pair" or args.choose) else ("homophone", "same_lemma")
         for path in args.seeds.split(","):
             with open(path, encoding="utf-8") as f:
                 seeds += [s for s in map(json.loads, f) if s.get("type", "homophone") in ok]
@@ -191,7 +197,7 @@ def main():
     for _ in range(args.calls):
         scene = rng.choice(g["scenes"])
         seed = rng.choice(seeds) if seeds else None
-        call_seeds = rng.sample(seeds, args.n) if (seeds and args.kind == "single") else None
+        call_seeds = rng.sample(seeds, args.choose or args.n) if (seeds and args.kind == "single") else None
         values = {"genre_name": g["name"], "genre_desc": g["desc"], "scene": scene, "n": args.n,
                   "min_len": args.min_len, "max_len": args.max_len, "seed_instruction": "", "seed_field": ""}
         if seed:
@@ -208,7 +214,10 @@ def main():
                     other = sd["b"] if w == sd["a"] else sd["a"]
                     chosen.append({"word": w, "pair": [sd["a"], sd["b"]], "source": sd.get("source"),
                                    "answer_side": side})
-                    lines.append(f"  {i}組目: 「{w}」(同じ読みの「{other}」と取り違えやすい)")
+                    chosen[-1]["other"] = other
+                    lines.append(f"  {i}. 使う語「{w}」／取り違え先「{other}」" if args.choose
+                                 else f"  {i}組目: 「{w}」(同じ読みの「{other}」と取り違えやすい)")
+                values["candidates"] = "\n".join(lines)
                 values["seed_instruction"] = ("使う語: 各組の対象文に、次の語を自然な形で1回ずつ入れる。"
                                               "活用させてよい。不自然になる語は無理に使わず、seed_word を空にする\n"
                                               + "\n".join(lines) + "\n")
@@ -252,13 +261,21 @@ def main():
                                    seed_word=w, seed_pair=[seed["a"], seed["b"]]))
         else:
             for k, it in enumerate(j.get("items", [])):
-                sd = chosen[k] if (seed and k < len(chosen)) else None
+                if args.choose:  # モデルが選んだ候補の番号から種を引く
+                    try:
+                        sd = chosen[int(it.get("candidate")) - 1]
+                    except (TypeError, ValueError, IndexError):
+                        sd = None
+                else:
+                    sd = chosen[k] if (seed and k < len(chosen)) else None
                 used = it.get("seed_word") or None
                 drafts.append(dict(base, id=str(uuid.uuid4()), kind="single", seeded=bool(sd and used),
                                    context=it.get("context", ""), text=it.get("text", ""),
                                    seed_word=used, seed_pair=sd["pair"] if sd else None,
                                    seed_source=sd["source"] if sd else None,
-                                   answer_side=sd.get("answer_side") if sd else None))
+                                   answer_side=sd.get("answer_side") if sd else None,
+                                   confusable=sd.get("other") if sd else None, why=it.get("why"),
+                                   candidates=[c["word"] for c in chosen] if args.choose else None))
         with open(os.path.join(args.out, "drafts.jsonl"), "a", encoding="utf-8") as f:
             for d in drafts:
                 f.write(json.dumps(d, ensure_ascii=False) + "\n")
