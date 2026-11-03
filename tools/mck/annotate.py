@@ -55,6 +55,59 @@ class Reader:
         return "".join(out), check
 
 
+MOZC_DIC_DIR = os.environ.get("MOZC_DIC_DIR", "/tmp/claude-0/mozcdic")  # Mozc の辞書(読み\tlid\trid\tcost\t表記)
+_mozc_idx = None
+
+
+def mozc_index():
+    """表記 → 読みの集合(Mozc 辞書)。無ければ空"""
+    global _mozc_idx
+    if _mozc_idx is None:
+        _mozc_idx = {}
+        import glob
+        for path in sorted(glob.glob(os.path.join(MOZC_DIC_DIR, "dictionary*.txt"))):
+            with open(path, encoding="utf-8") as f:
+                for line in f:
+                    cols = line.rstrip("\n").split("\t")
+                    if len(cols) >= 5 and KANA.match(cols[0]):
+                        _mozc_idx.setdefault(cols[4], set()).add(to_hiragana(cols[0]))
+    return _mozc_idx
+
+
+def readings_all(tagger, word):
+    """語の読みとしてあり得るもの全部。MeCab の形態素ごとに Mozc 辞書の読みを引き、活用形は語幹を付け替える。
+    描き → {えがき, かき}、この歳 → {このさい, このとし}"""
+    idx = mozc_index()
+    node = tagger.parseToNode(word)
+    out = {""}
+    while node:
+        if node.surface:
+            f = node.feature.split(",")
+            kana = to_hiragana(f[KANA_FIELD]) if len(f) > KANA_FIELD and f[KANA_FIELD] not in ("", "*") else ""
+            cands = set()
+            if KANA.match(node.surface):
+                cands.add(to_hiragana(node.surface))
+            else:
+                if kana:
+                    cands.add(kana)
+                cands |= idx.get(node.surface, set())
+                lemma = f[7] if len(f) > 7 else ""
+                lbase = to_hiragana(f[18]) if len(f) > 18 and f[18] not in ("", "*") else ""
+                if lemma and lemma != node.surface and kana and lbase:
+                    cp = 0
+                    while cp < min(len(kana), len(lbase)) and kana[cp] == lbase[cp]:
+                        cp += 1
+                    for L in idx.get(lemma, set()):
+                        cut = len(lbase) - cp
+                        if cut <= len(L):
+                            cands.add(L[:len(L) - cut] + kana[cp:])
+            if not cands:
+                return set()
+            out = {a + b for a in out for b in cands}
+        node = node.next
+    return out
+
+
 PUNCT = "、。！？"
 INDEP = {"名詞", "代名詞", "動詞", "形容詞", "形状詞", "副詞", "連体詞", "接続詞", "感動詞", "接頭辞"}
 CUT_MODES = (("one", 35), ("two", 35), ("few", 30))  # 1文節 / 2文節 / 3〜4文節、の重み。句読点はまたがない
@@ -92,9 +145,20 @@ def bunsetsu(tagger, text):
     return out
 
 
+def find_form(text, word):
+    """語そのもの、無ければ活用した形(語尾を1〜2字削った語幹)を text から探す"""
+    for w in (word, word[:-1], word[:-2]):
+        if len(w) >= 1 and w in text and (w == word or len(w) >= max(1, len(word) - 2) and len(w) >= 1):
+            if w != word and (len(w) < 2 and len(word) > 2):
+                continue
+            return w
+    return None
+
+
 def cut_target(tagger, text, word, rng):
     """種の語を含む入力単位を選ぶ。(前の部分, 対象文, 記録) を返す。
     長さは問題ごとに変え、どう切ったかは記録に残す(後から切り直せる)。"""
+    word = find_form(text, word) or word
     bs = bunsetsu(tagger, text)
     pos, k = 0, None
     for i, b in enumerate(bs):
@@ -118,6 +182,9 @@ def cut_target(tagger, text, word, rng):
     n = {"one": 1, "two": 2, "few": rng.choice((3, 4))}[mode]
     # 種の文節を含む n 文節。前後の広げ方は乱数で決めるが、句読点はまたがない
     st = max(0, k - rng.randint(0, n - 1))
+    if k > 0 and bs[k].startswith(word) and KANA.match(word) and st == k:
+        st = k - 1  # かなの補助動詞(すぎて、おきます)だけの文節にしない: 前の文節と一緒に
+        n = max(n, k - st + 1)
     en = min(len(bs), st + n)
     while st < k and bs[st].rstrip()[-1:] in PUNCT:
         st += 1
@@ -126,6 +193,50 @@ def cut_target(tagger, text, word, rng):
             en = j + 1
             break
     return "".join(bs[:st]), "".join(bs[st:en]), {"mode": mode, "bunsetsu": bs, "start": st, "end": en}
+
+
+def unify_reading(r, d, reading):
+    """同じ読みの組なのに MeCab の読みが語ごとに違うとき(描き=えがき/書き=かき)、組でそろえる。
+    多数派の読み、同数なら取り違え先の読みを採る。(読み, 直した記録) を返す"""
+    words = d.get("set_words") or d.get("seed_pair")
+    w = d.get("seed_word")
+    if not words or not w or w not in words:
+        return reading, None
+    rs = {x: r.read(x)[0] for x in words}
+    if len(set(rs.values())) == 1:
+        return reading, None
+    # 全部の語に共通してあり得る読み(描き{えがき,かき}∩書き{かき}=かき)。無ければ多数派
+    shared = None
+    for x in words:
+        a = readings_all(r.tagger, x)
+        shared = a if shared is None else shared & a
+    from collections import Counter
+    cnt = Counter(rs.values())
+    if shared and len(shared) == 1:
+        target = next(iter(shared))
+    elif shared and any(v in shared for v in rs.values()):
+        target = max((v for v in rs.values() if v in shared), key=lambda v: cnt[v])
+    else:
+        best = max(cnt.values())
+        cands = [v for v, c in cnt.items() if c == best]
+        if len(cands) != 1:
+            return reading, None
+        target = cands[0]
+    mine = rs[w]
+    form = find_form(d["text"], w) or w
+    mine_form = r.read(form)[0]
+    if mine == target or mine_form not in reading:
+        return reading, None
+    # 活用形は語幹の読みだけ差し替える(描き→えがき の えが の部分)
+    common = 0
+    while common < min(len(mine), len(target)) and mine[-1 - common] == target[-1 - common]:
+        common += 1
+    old = mine[:len(mine) - common] if common else mine
+    new = target[:len(target) - common] if common else target
+    if not old or old not in mine_form:
+        return reading, None
+    new_form = mine_form.replace(old, new, 1)
+    return reading.replace(mine_form, new_form, 1), {"from": mine_form, "to": new_form, "words": rs}
 
 
 def main():
@@ -157,7 +268,10 @@ def main():
             d["text"] = cut[1]
             d["cut"] = dict(cut[2], seed=args.cut_seed)
         reading, check = r.read(d["text"])
+        reading, fixed = unify_reading(r, d, reading)
         d.update(reading=reading, answers=[d["text"]], needs_check=check, status="draft", notes=[])
+        if fixed:
+            d["reading_unified"] = fixed
         if mozc:
             d["mozc"] = mozc.convert(reading, n_best=3)
             d["mozc_top1_correct"] = bool(d["mozc"]) and d["mozc"][0] in d["answers"]
