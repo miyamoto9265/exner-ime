@@ -1,6 +1,7 @@
 #!/bin/bash
 # vast.ai onstart script: train Broca from scratch on Dejerine with the same
 # settings as Broca (10M examples) (models/alpha-mini), to compare the data.
+# First converts the first 10 raw Dejerine shards with make_alpha_data.py.
 # EMA is on but does not change training; last.pt holds the plain weights.
 # Needs HF_TOKEN (write access to the private dataset repo only) in the vast
 # account environment variables. Writes runs/$RUN_NAME/DONE at the end.
@@ -14,9 +15,21 @@ exec > >(tee -a $W/onstart.log) 2>&1
 echo "[onstart] $(date -u) start"
 apt-get update -qq && apt-get install -y -qq gcc >/dev/null
 pip install -q -U "huggingface_hub[hf_xet]"
-hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "code/*" --include "$DATA/*" || exit 1
-mkdir -p $W/out $W/stage $W/code/tools && cp $W/hf/code/train_alpha.py $W/code/tools/
+pip install -q mecab-python3 unidic-lite mozcpy==0.3.0 pyarrow
+hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "code/*" --include "dejerine-v2/*" --include "eval/*" || exit 1
+mkdir -p $W/out $W/stage $W/code $W/conv/data/ext
+mkdir -p $W/code/tools && cp $W/hf/code/train_alpha.py $W/code/tools/
+# Convert the raw Dejerine shards into examples with readings (make_alpha_data.py from the repo, as a tarball)
+tar -xzf $W/hf/code/exner-tools.tar.gz -C $W/conv || exit 1
+ln -sfn $W/hf/eval/ext/AJIMEE-Bench $W/conv/data/ext/AJIMEE-Bench
+ln -sfn $W/hf/eval/homophones $W/conv/data/homophones
+ln -sfn $W/hf/eval/fineweb2-test $W/conv/data/fineweb2-test
+echo "[onstart] $(date -u) convert start"
+( cd $W/conv && python tools/make_alpha_data.py --source auto "$W/hf/dejerine-v2/train/*.parquet" \
+    --workers $(nproc) --out $W/hf/$DATA ) || exit 1
+echo "[onstart] $(date -u) convert done"
 ls -l $W/hf/$DATA
+hf upload "$REPO" $W/hf/$DATA "$DATA" --repo-type dataset --commit-message "Converted Dejerine v2 (10 shards)" -q || echo "[onstart] data upload failed"
 sync_up() {
   while [ -n "$(find $W/out -name '*.pt' -newermt '90 seconds ago' | head -1)" ]; do sleep 30; done
   cp $W/out/*.json $W/out/*.pt $W/out/train.log $W/stage/ 2>/dev/null
