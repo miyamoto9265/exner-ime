@@ -5,6 +5,7 @@
 # EMA is on but does not change training; last.pt holds the plain weights.
 # Needs HF_TOKEN (write access to the private dataset repo only) in the vast
 # account environment variables. Writes runs/$RUN_NAME/DONE at the end.
+# Safe to rerun on a restarted instance: skips the conversion and resumes.
 set -u
 REPO=${HF_REPO:-miyamoto9265/exner-broca-train}
 RUN=${RUN_NAME:-dejerine-10m}
@@ -24,12 +25,16 @@ tar -xzf $W/hf/code/exner-tools.tar.gz -C $W/conv || exit 1
 ln -sfn $W/hf/eval/ext/AJIMEE-Bench $W/conv/data/ext/AJIMEE-Bench
 ln -sfn $W/hf/eval/homophones $W/conv/data/homophones
 ln -sfn $W/hf/eval/fineweb2-test $W/conv/data/fineweb2-test
+RESUME=""
+[ -f $W/out/train_state.pt ] && RESUME="--resume" && echo "[onstart] resuming from $W/out"
+if [ -f $W/hf/$DATA/stats.json ]; then echo "[onstart] converted data already here, skipping conversion"; else
 echo "[onstart] $(date -u) convert start"
 ( cd $W/conv && python tools/make_alpha_data.py --source auto "$W/hf/dejerine-v2/train/*.parquet" \
     --workers $(nproc) --out $W/hf/$DATA ) || exit 1
 echo "[onstart] $(date -u) convert done"
 ls -l $W/hf/$DATA
 hf upload "$REPO" $W/hf/$DATA "$DATA" --repo-type dataset --commit-message "Converted Dejerine v2 (10 shards)" -q || echo "[onstart] data upload failed"
+fi
 sync_up() {
   while [ -n "$(find $W/out -name '*.pt' -newermt '90 seconds ago' | head -1)" ]; do sleep 30; done
   cp $W/out/*.json $W/out/*.pt $W/out/train.log $W/stage/ 2>/dev/null
@@ -41,7 +46,7 @@ SYNC_PID=$!
 cd code
 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTHONIOENCODING=utf-8 python tools/train_alpha.py \
   --data $W/hf/$DATA --out $W/out --examples 10000000 --max-ctx 64 --batch 256 --lr 1e-3 --warmup 1000 --accum 2 \
-  --workers $(( $(nproc) - 2 )) --src-keep kokkai=1 --ema 0.999 --compile \
+  --workers $(( $(nproc) - 2 )) --src-keep kokkai=1 --ema 0.999 --compile $RESUME \
   2>&1 | tee -a $W/out/train.log
 rc=${PIPESTATUS[0]}
 echo "[onstart] $(date -u) train exit $rc"
