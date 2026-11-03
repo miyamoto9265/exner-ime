@@ -159,6 +159,8 @@ def main():
     ap.add_argument("--kind", choices=["single", "pair", "set"], default="single",
                     help="set: 同じ読みの組ごとに2〜4問の大問(全問正解で1点)")
     ap.add_argument("--set-size", default="2,4", help="set の問数の下限,上限")
+    ap.add_argument("--extra-words", type=int, default=2,
+                    help="set で、組の2語に加えて候補に添える同じ読みの語の数(3問以上はこれらを正解に使う)")
     ap.add_argument("--seeded", action="store_true", help="single で種の語を1つ使わせる")
     ap.add_argument("--choose", type=int, default=0,
                     help="single で種の組をこの数だけ候補として見せ、場面に合う語をモデルに選ばせる(押し付けない)")
@@ -185,6 +187,18 @@ def main():
     seeds = []
     if args.kind == "set" and not args.choose:
         args.choose = 12  # 大問は候補から組を選ばせる
+    homophones = {}  # 読み → 語の集合(大問で3問目以降の正解に使う、同じ読みの別の語)
+    if args.kind == "set" and args.extra_words:
+        from annotate import Reader
+        reader = Reader()
+        words = set()
+        for path in args.seeds.split(",") + [os.path.join(ROOT, "tools", "mck", "seeds_kana.jsonl")]:
+            if os.path.exists(path):
+                with open(path, encoding="utf-8") as f:
+                    for sd in map(json.loads, f):
+                        words.update((sd["a"], sd["b"]))
+        for w in words:
+            homophones.setdefault(reader.read(w)[0], set()).add(w)
     if args.kind in ("pair", "set") or args.seeded or args.choose:
         ok = ("homophone",) if (args.kind in ("pair", "set") or args.choose) else ("homophone", "same_lemma")
         for path in args.seeds.split(","):
@@ -209,10 +223,17 @@ def main():
         if seed:
             values.update(seed_a=seed["a"], seed_b=seed["b"])
             if args.kind == "set":
-                chosen = [{"pair": [sd["a"], sd["b"]], "source": sd.get("source"),
-                           "rule": sd.get("rule"), "note": sd.get("note")} for sd in call_seeds]
+                chosen = []
+                for sd in call_seeds:
+                    r = reader.read(sd["a"])[0] if homophones else None
+                    others = sorted(homophones.get(r, set()) - {sd["a"], sd["b"]}) if r else []
+                    extra = rng.sample(others, min(args.extra_words, len(others)))
+                    chosen.append({"pair": [sd["a"], sd["b"]], "extra": extra, "reading": r, "source": sd.get("source"),
+                                   "rule": sd.get("rule"), "note": sd.get("note")})
                 values["candidates"] = "\n".join(
-                    f"  {i}. 「{c['pair'][0]}」／「{c['pair'][1]}」" + (f"(使い分け: {c['note']})" if c.get("note") else "")
+                    f"  {i}. 「{c['pair'][0]}」／「{c['pair'][1]}」"
+                    + (f"(使い分け: {c['note']})" if c.get("note") else "")
+                    + (f"　同じ読みの別の語: {'、'.join('「' + w + '」' for w in c['extra'])}" if c["extra"] else "")
                     for i, c in enumerate(chosen, 1))
             if args.kind == "single":  # 1組に1語ずつ、違う種を使う
                 lines, chosen = [], []
@@ -280,17 +301,19 @@ def main():
                 print("候補の番号が読めない応答:", call_id, file=sys.stderr)
                 continue
             sid = str(uuid.uuid4())
-            its = [it for it in j.get("items", []) if it.get("seed_word") in sd["pair"] and it.get("text")]
-            sides = {it["seed_word"] for it in its}
-            if not (n_min <= len(its) <= n_max) or len(sides) < 2:
-                print(f"大問の形が合わない(問数 {len(its)}, 側 {len(sides)}):", call_id, file=sys.stderr)
+            allowed = sd["pair"] + sd.get("extra", [])
+            its = [it for it in j.get("items", []) if it.get("seed_word") in allowed and it.get("text")]
+            sides = [it["seed_word"] for it in its]
+            if (not (n_min <= len(its) <= n_max) or not set(sd["pair"]) <= set(sides)
+                    or len(sides) != len(set(sides))):  # 同じ語を2問以上の正解にしない
+                print(f"大問の形が合わない(問数 {len(its)}, 語 {sides}):", call_id, file=sys.stderr)
                 continue
             for it in its:
                 w = it["seed_word"]
                 drafts.append(dict(base, id=str(uuid.uuid4()), kind="set", set_id=sid, seeded=True,
                                    context=it.get("context", ""), text=it["text"], seed_word=w,
-                                   seed_pair=sd["pair"], seed_source=sd["source"],
-                                   confusable=sd["pair"][1] if w == sd["pair"][0] else sd["pair"][0],
+                                   seed_pair=sd["pair"], set_words=sides, seed_source=sd["source"],
+                                   confusable="／".join(x for x in sides if x != w),
                                    why=it.get("why"), candidates=[c["pair"] for c in chosen],
                                    seed_rule=sd.get("rule"), seed_note=sd.get("note"),
                                    tags=["かな書き"] if sd.get("rule") == "kana_writing" else []))
