@@ -35,9 +35,12 @@ select{background:var(--paper);border:1px solid var(--line);border-radius:6px;pa
 .card.pair{border-left:4px solid var(--accent)}
 .card[data-status="accepted"],.card[data-status="edited"]{background:linear-gradient(var(--ok-soft),var(--ok-soft)) top/100% 3px no-repeat,var(--paper)}
 .card[data-status="rejected"]{opacity:.65}
+.side[data-dropped="1"]{opacity:.45}
+.side .drop{margin-left:auto;display:inline-flex;gap:4px;align-items:center;cursor:pointer;font-size:12px}
+.side .drop input:checked + span{color:var(--bad);font-weight:700}
 .meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center;color:var(--muted);font-size:12px}
 .pill{border-radius:999px;padding:1px 8px;font-size:12px;border:1px solid var(--line)}
-.pill.st-draft{color:var(--muted)} .pill.st-accepted,.pill.st-edited{color:var(--ok);border-color:var(--ok)} .pill.st-rejected{color:var(--bad);border-color:var(--bad)}
+.pill.st-draft{color:var(--muted)} .pill.st-accepted,.pill.st-edited{color:var(--ok);border-color:var(--ok)} .pill.st-rejected,.pill.st-dropped{color:var(--bad);border-color:var(--bad)}
 .pill.check{color:var(--warn);border-color:var(--warn);background:var(--warn-soft)}
 .side{display:grid;grid-template-columns:1fr;gap:12px}
 .side + .side{border-top:1px dashed var(--line);padding-top:12px}
@@ -111,7 +114,7 @@ const col=k=>k+(BATCH?"_"+BATCH:"");
 const REASONS=[["unnatural","不自然な文"],["forced_seed","種の語が浮いている"],["ambiguous","正解が1つに決まらない"],["too_easy","簡単すぎる"],["reading","読みの誤り"],["context","文脈がおかしい"],["notation","表記の問題"],["fact","事実・内容の誤り"],["copied","既存文の引き写しっぽい"],["other","その他（メモに書く）"]];
 const GENRES={chat:"会話・チャット",sns:"SNS・ブログ・レビュー",mail:"メール・ビジネス",news:"ニュース・時事",encyclopedia:"百科・解説",tech:"技術・科学",official:"公用文・法令・議会",fiction:"文芸"};
 const TAGS=["同音異義語","固有名詞","新語・流行語","数字・単位・日付","文脈依存","表記ゆれ","かな書き"];
-const ST={draft:"未確認",accepted:"採用",edited:"修正して採用",rejected:"却下"};
+const ST={draft:"未確認",accepted:"採用",edited:"修正して採用",rejected:"却下",dropped:"この問は外す"};
 const RN=Object.fromEntries(REASONS);
 const $=s=>document.querySelector(s);
 const gsel=$("#genre"),bsel=$("#batch");
@@ -161,8 +164,8 @@ function sideHTML(it){
   const text=v("text");const extra=(r.answers??it.answers??[]).filter(a=>a!==text);
   const mz=it.mozc_real??(it.mozc||[])[0];
   const tags=r.tags??it.tags??[];
-  return `<div class="side" data-id="${it.id}">
-    ${it.side?`<div class="meta"><b>${it.side.toUpperCase()}</b><span class="seed">「${esc(it.seed_word)}」</span></div>`:it.set_id?`<div class="meta"><span class="seed">正解「${esc(it.seed_word)}」</span></div>`:""}
+  return `<div class="side" data-id="${it.id}" data-dropped="${r.status==="dropped"?1:0}">
+    ${it.side?`<div class="meta"><b>${it.side.toUpperCase()}</b><span class="seed">「${esc(it.seed_word)}」</span></div>`:it.set_id?`<div class="meta"><span class="seed">正解「${esc(it.seed_word)}」</span><label class="drop"><input type="checkbox" id="x-${it.id}" ${r.status==="dropped"?"checked":""}><span>この問は外す</span></label></div>`:""}
     <textarea class="ctx" id="c-${it.id}" rows="1" aria-label="文脈" placeholder="文脈">${esc(v("context"))}</textarea>
     <textarea class="text" id="t-${it.id}" rows="1" aria-label="対象文">${esc(text)}</textarea>
     <textarea class="reading" id="r-${it.id}" rows="1" aria-label="読み">${esc(v("reading"))}</textarea>
@@ -174,7 +177,8 @@ function sideHTML(it){
   </div>`;
 }
 function cardHTML(u){
-  const it=u[0],isPair=!!it.pair_id,isSet=!!it.set_id,st=stOf(it),r=reviews[it.id]||{};
+  const it=u[0],isPair=!!it.pair_id,isSet=!!it.set_id,r=reviews[it.id]||{};
+  const live=u.filter(i=>stOf(i)!=="dropped");const st=live.length?stOf(live[0]):"rejected";
   const notes=[...new Set(u.flatMap(i=>i.notes||[]))];
   const rs=r.reasons||[];
   return `<article class="card ${isPair||isSet?"pair":""}" data-status="${st}" data-key="${esc(it.set_id||it.pair_id||it.id)}">
@@ -208,7 +212,9 @@ document.addEventListener("click",async e=>{
   const b=e.target.closest("button[data-act]");if(!b||busy)return;
   const card=b.closest(".card");const key=card.dataset.key;
   const u=units().find(x=>(x[0].set_id||x[0].pair_id||x[0].id)===key);if(!u){card.querySelector(".saved").textContent="この組が見つかりません。ページを読み直してください";return}
-  const act=b.dataset.act;const at=new Date().toISOString();
+  let act=b.dataset.act;const at=new Date().toISOString();
+  const dropIds=new Set(u.filter(i=>i.set_id&&document.getElementById("x-"+i.id)?.checked).map(i=>i.id));
+  if(act==="accept"&&u.length>1&&u.length-dropIds.size<2){act="reject"}
   const note=document.getElementById("n-"+u[0].id)?.value.trim()||"";
   const reasons=REASONS.map(x=>x[0]).filter(k=>document.getElementById(`q-${u[0].id}-${k}`)?.checked);
   if(act==="reject"&&!reasons.length){card.querySelector(".saved").innerHTML=`<span class="warnline">理由を選んでもう一度</span>`;return}
@@ -221,7 +227,8 @@ document.addEventListener("click",async e=>{
       else{
         const s=readSide(it);
         const changed=s.text!==it.text||s.context!==(it.context||"")||s.reading!==it.reading||JSON.stringify(s.answers)!==JSON.stringify(it.answers);
-        rec={...s,status:act==="reject"?"rejected":(changed?"edited":"accepted"),at,note,reasons,batch:BATCH,model:it.model||null,
+        const status=act==="reject"?"rejected":dropIds.has(it.id)?"dropped":(changed?"edited":"accepted");
+        rec={...s,status,at,note,reasons,batch:BATCH,model:it.model||null,
           draft:{text:it.text,context:it.context||"",reading:it.reading,answers:it.answers}};
       }
       rec.item_id=it.id;rec.genre=it.genre;rec.reviewer=me;
@@ -236,14 +243,14 @@ document.addEventListener("click",async e=>{
 function pick(){const g=gsel.value;items=allItems.filter(i=>i.genre===g);reviews={};for(const i of items)if(allReviews[i.id])reviews[i.id]=allReviews[i.id]}
 function stats(){
   // 確認台の数字: 下書きとの差ではなく保存された status で数える(正式な集計は tools/mck/review_stats.py)
-  const rows=new Map();const add=(k,st)=>{if(!rows.has(k))rows.set(k,{n:0,accepted:0,edited:0,rejected:0});const r=rows.get(k);r.n++;if(st!=="draft")r[st]++};
+  const rows=new Map();const add=(k,st)=>{if(!rows.has(k))rows.set(k,{n:0,accepted:0,edited:0,rejected:0,dropped:0});const r=rows.get(k);r.n++;if(st!=="draft")r[st]++};
   const rc=new Map();
   for(const it of allItems){const st=allReviews[it.id]?.status||"draft";add("全体",st);add("モデル: "+(it.model||"?"),st);add("ジャンル: "+(GENRES[it.genre]||it.genre),st);
     for(const k of allReviews[it.id]?.reasons||[])rc.set(k,(rc.get(k)||0)+1)}
   const pct=(a,b)=>b?Math.round(100*a/b)+"%":"–";
-  const tr=[...rows.entries()].map(([k,r])=>{const d=r.accepted+r.edited+r.rejected;return `<tr><td>${esc(k)}</td><td>${r.n}</td><td>${d}</td><td>${r.accepted}</td><td>${r.edited}</td><td>${r.rejected}</td><td>${pct(r.accepted+r.edited,d)}</td></tr>`}).join("");
+  const tr=[...rows.entries()].map(([k,r])=>{const d=r.accepted+r.edited+r.rejected+r.dropped;return `<tr><td>${esc(k)}</td><td>${r.n}</td><td>${d}</td><td>${r.accepted}</td><td>${r.edited}</td><td>${r.rejected}</td><td>${r.dropped}</td><td>${pct(r.accepted+r.edited,d)}</td></tr>`}).join("");
   const rs=[...rc.entries()].sort((a,b)=>b[1]-a[1]).map(([k,v])=>`${esc(RN[k]||k)} ${v}`).join("　")||"まだありません";
-  $("#statsBody").innerHTML=`<div class="scroll"><table><thead><tr><th></th><th>文</th><th>確認済み</th><th>採用</th><th>直して採用</th><th>却下</th><th>採用率</th></tr></thead><tbody>${tr}</tbody></table></div><p>理由の内訳: ${rs}</p>`;
+  $("#statsBody").innerHTML=`<div class="scroll"><table><thead><tr><th></th><th>文</th><th>確認済み</th><th>採用</th><th>直して採用</th><th>却下</th><th>外す</th><th>採用率</th></tr></thead><tbody>${tr}</tbody></table></div><p>理由の内訳: ${rs}</p>`;
 }
 function subscribe(){
   unsubI&&unsubI();unsubR&&unsubR();items=[];reviews={};allItems=[];allReviews={};
