@@ -10,7 +10,7 @@
 # last uploaded checkpoint.
 set -u
 REPO=${HF_REPO:-miyamoto9265/exner-broca-train}
-RUN=${RUN_NAME:-dejerine-10m}
+RUN=${RUN_NAME:-dejerine-10m-b}
 DATA=${DATA_DIR:-dejerine-v2-alpha}
 SYNC_MIN=${SYNC_MIN:-30}
 W=${WORKDIR:-/workspace}; mkdir -p $W && cd $W
@@ -47,11 +47,40 @@ sync_up() {
   cp $W/onstart.log $W/stage/
   hf upload "$REPO" $W/stage "runs/$RUN" --repo-type dataset --commit-message "$RUN sync" -q || echo "[onstart] upload failed"
 }
+# train_alpha.py gives each data-loader worker its own train files and falls back to
+# all files when there are fewer files than workers, so a few big files make most
+# workers read the same documents. Split the train files into SHARDS files.
+SHARDS=${SHARDS:-64}
+TRAIN_DIR=$W/hf/$DATA
+if [ "$(ls $W/hf/$DATA/train-*.jsonl.gz | wc -l)" -lt "$SHARDS" ]; then
+  TRAIN_DIR=$W/split
+  if [ ! -f $TRAIN_DIR/.done ]; then
+    echo "[onstart] $(date -u) splitting train files into $SHARDS"
+    rm -rf $TRAIN_DIR && mkdir -p $TRAIN_DIR
+    python - "$W/hf/$DATA" "$TRAIN_DIR" "$SHARDS" <<'PY' || exit 1
+import glob, gzip, os, sys
+src, dst, n = sys.argv[1], sys.argv[2], int(sys.argv[3])
+outs = [gzip.open(os.path.join(dst, f"train-{i:04d}.jsonl.gz"), "wt", encoding="utf-8", compresslevel=1) for i in range(n)]
+k = 0
+for p in sorted(glob.glob(os.path.join(src, "train-*.jsonl.gz"))):
+    with gzip.open(p, "rt", encoding="utf-8") as f:
+        for line in f:
+            outs[k % n].write(line)
+            k += 1
+for o in outs:
+    o.close()
+print("documents", k)
+PY
+    ln -sf $W/hf/$DATA/dev-0000.jsonl.gz $TRAIN_DIR/dev-0000.jsonl.gz
+    touch $TRAIN_DIR/.done
+  fi
+  ls $TRAIN_DIR | head -3; ls $TRAIN_DIR | wc -l
+fi
 ( while sleep $((SYNC_MIN*60)); do sync_up; done ) &
 SYNC_PID=$!
 cd code
 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTHONIOENCODING=utf-8 python tools/train_alpha.py \
-  --data $W/hf/$DATA --out $W/out --examples 10000000 --max-ctx 64 --batch 256 --lr 1e-3 --warmup 1000 --accum 2 \
+  --data $TRAIN_DIR --out $W/out --examples 10000000 --max-ctx 64 --batch 256 --lr 1e-3 --warmup 1000 --accum 2 \
   --workers $(( $(nproc) - 2 )) --src-keep kokkai=1 --ema 0.999 --compile $RESUME \
   2>&1 | tee -a $W/out/train.log
 rc=${PIPESTATUS[0]}
