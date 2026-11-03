@@ -45,9 +45,17 @@ def summarize(units, genres):
         by_genre[g].extend(rs)
     genre_acc = {g: sum(r["top1"] for r in by_genre[g]) / len(by_genre[g]) for g in genres if by_genre[g]}
     allr = [r for _, rs, _ in units for r in rs]
-    pairs = [rs for _, rs, p in units if p]
+    pairs = [rs for _, rs, p in units if p == "pair"]
+    sets = [rs for _, rs, p in units if p]  # 対も大問の一種(全問正解で1点)
+    set_by_genre = collections.defaultdict(list)
+    for g, rs, p in units:
+        if p:
+            set_by_genre[g].append(all(r["top1"] for r in rs))
+    set_genre_acc = {g: sum(v) / len(v) for g, v in set_by_genre.items()}
     return {
         "overall": sum(genre_acc.values()) / len(genre_acc) if genre_acc else None,
+        "set": sum(set_genre_acc.values()) / len(set_genre_acc) if set_genre_acc else None,
+        "set_genre": set_genre_acc,
         "context": sum(all(r["top1"] for r in rs) for rs in pairs) / len(pairs) if pairs else None,
         "top3": sum(r["top3"] for r in allr) / len(allr) if allr else None,
         "cer": sum(r["cer"] for r in allr) / len(allr) if allr else None,
@@ -72,8 +80,9 @@ def main():
     # 採点の単位: 対は2文で1単位、それ以外は1文で1単位(ブートストラップもこの単位で抜く)
     groups = collections.OrderedDict()
     for i in items:
-        groups.setdefault(i.get("pair_id") or i["id"], []).append(i)
-    units = [(g[0]["genre"], [per_item(i, preds.get(i["id"], [])) for i in g], len(g) == 2) for g in groups.values()]
+        groups.setdefault(i.get("set_id") or i.get("pair_id") or i["id"], []).append(i)
+    units = [(g[0]["genre"], [per_item(i, preds.get(i["id"], [])) for i in g],
+              ("pair" if g[0].get("pair_id") else "set" if g[0].get("set_id") else None)) for g in groups.values()]
     point = summarize(units, genres)
 
     rng = random.Random(0)
@@ -85,17 +94,19 @@ def main():
             return None
         return [vals[int(0.025 * (len(vals) - 1))], vals[int(0.975 * (len(vals) - 1))]]
 
-    result = {k: {"value": point[k], "ci95": ci(lambda s, k=k: s[k])} for k in ("overall", "context", "top3", "cer")}
+    result = {k: {"value": point[k], "ci95": ci(lambda s, k=k: s[k])} for k in ("set", "overall", "context", "top3", "cer")}
+    result["set_genre"] = {g: {"value": v, "ci95": ci(lambda s, g=g: s["set_genre"].get(g))} for g, v in point["set_genre"].items()}
     result["genre"] = {g: {"value": v, "ci95": ci(lambda s, g=g: s["genre"].get(g))} for g, v in point["genre"].items()}
-    result["n_items"], result["n_pairs"] = len(items), sum(1 for u in units if u[2])
+    result["n_items"] = len(items)
+    result["n_sets"], result["n_pairs"] = sum(1 for u in units if u[2]), sum(1 for u in units if u[2] == "pair")
 
     def fmt(x):
         return "—" if x["value"] is None else f"{100 * x['value']:.1f} [{100 * x['ci95'][0]:.1f}, {100 * x['ci95'][1]:.1f}]"
-    print(f"文 {result['n_items']}・対 {result['n_pairs']}")
-    print("総合", fmt(result["overall"]), " 文脈", fmt(result["context"]), " 上位3", fmt(result["top3"]),
-          " CER", fmt(result["cer"]))
+    print(f"文 {result['n_items']}・大問 {result['n_sets']}（うち対 {result['n_pairs']}）")
+    print("大問(主)", fmt(result["set"]), " 文ごと", fmt(result["overall"]), " 文脈(対)", fmt(result["context"]),
+          " 上位3", fmt(result["top3"]), " CER", fmt(result["cer"]))
     for g, v in result["genre"].items():
-        print(" ", g, fmt(v))
+        print(" ", g, "大問", fmt(result["set_genre"].get(g, {"value": None})) if g in result["set_genre"] else "—", " 文ごと", fmt(v))
     if args.json:
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump(result, f, ensure_ascii=False, indent=1)

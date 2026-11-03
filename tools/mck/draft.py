@@ -156,7 +156,9 @@ def main():
     ap.add_argument("--provider", required=True, choices=sorted(PROVIDERS) + ["anthropic"])
     ap.add_argument("--model", required=True)
     ap.add_argument("--genre", required=True)
-    ap.add_argument("--kind", choices=["single", "pair"], default="single")
+    ap.add_argument("--kind", choices=["single", "pair", "set"], default="single",
+                    help="set: 同じ読みの組ごとに2〜4問の大問(全問正解で1点)")
+    ap.add_argument("--set-size", default="2,4", help="set の問数の下限,上限")
     ap.add_argument("--seeded", action="store_true", help="single で種の語を1つ使わせる")
     ap.add_argument("--choose", type=int, default=0,
                     help="single で種の組をこの数だけ候補として見せ、場面に合う語をモデルに選ばせる(押し付けない)")
@@ -177,12 +179,14 @@ def main():
 
     genres = json.load(open(os.path.join(HERE, "genres.json"), encoding="utf-8"))
     g = genres[args.genre]
-    tname = "context_pair" if args.kind == "pair" else ("sentences_choose" if args.choose else "sentences")
+    tname = {"pair": "context_pair", "set": "set"}.get(args.kind) or ("sentences_choose" if args.choose else "sentences")
     tpath = os.path.join(HERE, "prompts", tname + ".txt")
     template = open(tpath, encoding="utf-8").read()
     seeds = []
-    if args.kind == "pair" or args.seeded or args.choose:
-        ok = ("homophone",) if (args.kind == "pair" or args.choose) else ("homophone", "same_lemma")
+    if args.kind == "set" and not args.choose:
+        args.choose = 12  # 大問は候補から組を選ばせる
+    if args.kind in ("pair", "set") or args.seeded or args.choose:
+        ok = ("homophone",) if (args.kind in ("pair", "set") or args.choose) else ("homophone", "same_lemma")
         for path in args.seeds.split(","):
             with open(path, encoding="utf-8") as f:
                 seeds += [s for s in map(json.loads, f) if s.get("type", "homophone") in ok]
@@ -197,11 +201,17 @@ def main():
     for _ in range(args.calls):
         scene = rng.choice(g["scenes"])
         seed = rng.choice(seeds) if seeds else None
-        call_seeds = rng.sample(seeds, args.choose or args.n) if (seeds and args.kind == "single") else None
+        call_seeds = rng.sample(seeds, args.choose or args.n) if (seeds and args.kind in ("single", "set")) else None
+        n_min, n_max = (int(x) for x in args.set_size.split(","))
         values = {"genre_name": g["name"], "genre_desc": g["desc"], "scene": scene, "n": args.n,
+                  "n_min": n_min, "n_max": n_max,
                   "min_len": args.min_len, "max_len": args.max_len, "seed_instruction": "", "seed_field": ""}
         if seed:
             values.update(seed_a=seed["a"], seed_b=seed["b"])
+            if args.kind == "set":
+                chosen = [{"pair": [sd["a"], sd["b"]], "source": sd.get("source")} for sd in call_seeds]
+                values["candidates"] = "\n".join(f"  {i}. 「{c['pair'][0]}」／「{c['pair'][1]}」"
+                                                 for i, c in enumerate(chosen, 1))
             if args.kind == "single":  # 1組に1語ずつ、違う種を使う
                 lines, chosen = [], []
                 for i, sd in enumerate(call_seeds, 1):
@@ -226,7 +236,7 @@ def main():
         call_id = str(uuid.uuid4())
         rec = {"call_id": call_id, "provider": args.provider, "model_requested": args.model,
                "genre": args.genre, "kind": args.kind, "scene": scene,
-               "seed": (chosen if (seed and args.kind == "single") else seed), "rng_seed": rng_seed,
+               "seed": (chosen if (seed and args.kind in ("single", "set")) else seed), "rng_seed": rng_seed,
                "params": params, "template": tname, "template_sha256": sha(template),
                "prompt_sha256": sha(prompt), "prompt": prompt, "git_commit": commit, "time_start": now()}
         try:
@@ -259,6 +269,27 @@ def main():
                 drafts.append(dict(base, id=str(uuid.uuid4()), kind="pair", pair_id=pid, side=side,
                                    context=j.get("context_" + side, ""), text=j.get("text_" + side, ""),
                                    seed_word=w, seed_pair=[seed["a"], seed["b"]]))
+        elif args.kind == "set":
+            if j.get("skip"):
+                continue
+            try:
+                sd = chosen[int(j.get("candidate")) - 1]
+            except (TypeError, ValueError, IndexError):
+                print("候補の番号が読めない応答:", call_id, file=sys.stderr)
+                continue
+            sid = str(uuid.uuid4())
+            its = [it for it in j.get("items", []) if it.get("seed_word") in sd["pair"] and it.get("text")]
+            sides = {it["seed_word"] for it in its}
+            if not (n_min <= len(its) <= n_max) or len(sides) < 2:
+                print(f"大問の形が合わない(問数 {len(its)}, 側 {len(sides)}):", call_id, file=sys.stderr)
+                continue
+            for it in its:
+                w = it["seed_word"]
+                drafts.append(dict(base, id=str(uuid.uuid4()), kind="set", set_id=sid, seeded=True,
+                                   context=it.get("context", ""), text=it["text"], seed_word=w,
+                                   seed_pair=sd["pair"], seed_source=sd["source"],
+                                   confusable=sd["pair"][1] if w == sd["pair"][0] else sd["pair"][0],
+                                   why=it.get("why"), candidates=[c["pair"] for c in chosen]))
         else:
             for k, it in enumerate(j.get("items", [])):
                 if args.choose:  # モデルが選んだ候補の番号から種を引く

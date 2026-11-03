@@ -104,7 +104,7 @@ code{font-family:var(--f-mono);font-size:12px}
 
 <script>
 // 回ごとに items_<id> / reviews_<id> を使う(試作1だけ接尾辞なし)。新しい回は先頭に足す
-const BATCHES=[["t6","試作6（5社・候補から選ぶ・文節で切る）"],["t4","試作4（直した後の語を主に正解）"],["t3","試作3（V4 Flash・書き手の文脈）"],["t2","試作2"],["","試作1"]];
+const BATCHES=[["t7","試作7（大問: 組ごとに2〜4問）"],["t6","試作6（5社・候補から選ぶ・文節で切る）"],["t4","試作4（直した後の語を主に正解）"],["t3","試作3（V4 Flash・書き手の文脈）"],["t2","試作2"],["","試作1"]];
 let BATCH=BATCHES[0][0];
 const col=k=>k+(BATCH?"_"+BATCH:"");
 // 却下・修正の理由。作り方を直すための分類なので、1つ以上選ぶ(却下では必須)
@@ -124,8 +124,8 @@ const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&g
 
 function units(){
   const groups=new Map();
-  for(const it of items){const k=it.pair_id||it.id;if(!groups.has(k))groups.set(k,[]);groups.get(k).push(it)}
-  return [...groups.values()].map(g=>g.sort((a,b)=>(a.side||"").localeCompare(b.side||"")));
+  for(const it of items){const k=it.set_id||it.pair_id||it.id;if(!groups.has(k))groups.set(k,[]);groups.get(k).push(it)}
+  return [...groups.values()].map(g=>g.sort((a,b)=>(a.side||a.time||"").localeCompare(b.side||b.time||"")));
 }
 function stOf(it){return reviews[it.id]?.status||"draft"}
 function render(){
@@ -162,7 +162,7 @@ function sideHTML(it){
   const mz=it.mozc_real??(it.mozc||[])[0];
   const tags=r.tags??[];
   return `<div class="side" data-id="${it.id}">
-    ${it.side?`<div class="meta"><b>${it.side.toUpperCase()}</b><span class="seed">「${esc(it.seed_word)}」</span></div>`:""}
+    ${it.side?`<div class="meta"><b>${it.side.toUpperCase()}</b><span class="seed">「${esc(it.seed_word)}」</span></div>`:it.set_id?`<div class="meta"><span class="seed">正解「${esc(it.seed_word)}」</span></div>`:""}
     <textarea class="ctx" id="c-${it.id}" rows="1" aria-label="文脈" placeholder="文脈">${esc(v("context"))}</textarea>
     <textarea class="text" id="t-${it.id}" rows="1" aria-label="対象文">${esc(text)}</textarea>
     <textarea class="reading" id="r-${it.id}" rows="1" aria-label="読み">${esc(v("reading"))}</textarea>
@@ -174,13 +174,13 @@ function sideHTML(it){
   </div>`;
 }
 function cardHTML(u){
-  const it=u[0],isPair=u.length===2,st=stOf(it),r=reviews[it.id]||{};
+  const it=u[0],isPair=!!it.pair_id,isSet=!!it.set_id,st=stOf(it),r=reviews[it.id]||{};
   const notes=[...new Set(u.flatMap(i=>i.notes||[]))];
   const rs=r.reasons||[];
-  return `<article class="card ${isPair?"pair":""}" data-status="${st}" data-key="${esc(it.pair_id||it.id)}">
+  return `<article class="card ${isPair||isSet?"pair":""}" data-status="${st}" data-key="${esc(it.set_id||it.pair_id||it.id)}">
     <div class="meta">
       ${st!=="draft"?`<span class="pill st-${st}">${ST[st]}</span>`:""}
-      ${it.seed_pair&&!isPair?`<span class="seed">${esc(it.seed_word||"")}${it.confusable||it.seed_pair?`（×${esc(it.confusable||it.seed_pair.find(w=>w!==it.seed_word)||"")}）`:""}</span>`:""}
+      ${isSet?`<span class="seed">大問 「${esc(it.seed_pair[0])}／${esc(it.seed_pair[1])}」 ${u.length}問</span>`:it.seed_pair&&!isPair?`<span class="seed">${esc(it.seed_word||"")}${it.confusable||it.seed_pair?`（×${esc(it.confusable||it.seed_pair.find(w=>w!==it.seed_word)||"")}）`:""}</span>`:""}
       ${notes.length?`<span class="pill check" title="${esc(notes.join("\n"))}">要確認</span>`:""}
     </div>
     ${u.map(sideHTML).join("")}
