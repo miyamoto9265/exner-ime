@@ -54,10 +54,27 @@ class Reader:
         return "".join(out), check
 
 
+PUNCT = "、。！？"
+
+
+def chunk_around(text, word):
+    """種の語を含む、読点・句点で区切ったひと区切りと、その前の部分を返す。
+    実際の入力は読点くらいで区切って変換するので、そこまでを1問にする(前の部分は文脈に回す)。"""
+    i = text.find(word)
+    if i < 0:
+        return None
+    st = max(text.rfind(p, 0, i) for p in PUNCT) + 1
+    rest = text[i + len(word):]
+    ends = [rest.find(p) for p in PUNCT if rest.find(p) >= 0]
+    en = i + len(word) + (min(ends) + 1 if ends else len(rest))
+    return text[:st], text[st:en]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("drafts")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--no-chunk", action="store_true", help="文全体を対象文にする(区切らない)")
     args = ap.parse_args()
     r = Reader()
     try:
@@ -71,6 +88,11 @@ def main():
         items = [json.loads(line) for line in f]
     items = [d for d in items if d.get("text")]
     for d in items:
+        cut = None if args.no_chunk or not d.get("seed_word") else chunk_around(d["text"], d["seed_word"])
+        if cut and cut[1] != d["text"]:
+            d["full_text"] = d["text"]
+            d["context"] = (d.get("context") or "") + cut[0]
+            d["text"] = cut[1]
         reading, check = r.read(d["text"])
         d.update(reading=reading, answers=[d["text"]], needs_check=check, status="draft", notes=[])
         if mozc:
