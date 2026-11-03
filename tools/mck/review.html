@@ -184,7 +184,7 @@ function cardHTML(u){
   return `<article class="card ${isPair||isSet?"pair":""}" data-status="${st}" data-key="${esc(it.set_id||it.pair_id||it.id)}">
     <div class="meta">
       ${st!=="draft"?`<span class="pill st-${st}">${ST[st]}</span>`:""}
-      ${isSet?`<span class="seed">大問 「${esc(it.seed_pair[0])}／${esc(it.seed_pair[1])}」 ${u.length}問</span>`:it.seed_pair&&!isPair?`<span class="seed">${esc(it.seed_word||"")}${it.confusable||it.seed_pair?`（×${esc(it.confusable||it.seed_pair.find(w=>w!==it.seed_word)||"")}）`:""}</span>`:""}
+      ${isSet?`<span class="seed">大問 「${esc((it.set_words||it.seed_pair).join("／"))}」 ${u.length}問</span>`:it.seed_pair&&!isPair?`<span class="seed">${esc(it.seed_word||"")}${it.confusable||it.seed_pair?`（×${esc(it.confusable||it.seed_pair.find(w=>w!==it.seed_word)||"")}）`:""}</span>`:""}
       ${notes.length?`<span class="pill check" title="${esc(notes.join("\n"))}">要確認</span>`:""}
     </div>
     ${u.map(sideHTML).join("")}
