@@ -35,7 +35,7 @@ def load(path):
 def per_item(item, cands):
     top = cands[0] if cands else ""
     return {"top1": top in item["answers"], "top3": any(c in item["answers"] for c in cands[:3]),
-            "cer": min(cer(a, top) for a in item["answers"])}
+            "cer": min(cer(a, top or "") for a in item["answers"])}
 
 
 def summarize(units, genres):
