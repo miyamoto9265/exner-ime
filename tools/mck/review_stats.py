@@ -49,6 +49,8 @@ def main():
     fields = Counter()
     by = defaultdict(Counter)
     tags = Counter()
+    reasons = Counter()
+    reasons_by = defaultdict(Counter)
     for it in items:
         res, changed = outcome(it, revs.get(it["id"]))
         total[res] += 1
@@ -57,12 +59,19 @@ def main():
         for key, val in (("genre", it["genre"]), ("kind", kind), ("model", it.get("model")),
                          ("answer_side", it.get("answer_side"))):
             by[f"{key}={val}"][res] += 1
-        tags.update((revs.get(it["id"]) or {}).get("tags") or [])
+        rv = revs.get(it["id"]) or {}
+        tags.update(rv.get("tags") or [])
+        if res != "unreviewed":  # 確認台で選んだ却下・修正の理由
+            for k in rv.get("reasons") or []:
+                reasons[(res, k)] += 1
+                reasons_by[f"model={it.get('model')}"][k] += 1
 
     reviewed = sum(v for k, v in total.items() if k != "unreviewed")
     rec = {"time": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
            "batch": args.batch, "items": len(items), "reviewed": reviewed, "outcome": dict(total),
            "edited_fields": dict(fields), "tags": dict(tags),
+           "reasons": {f"{r}:{k}": v for (r, k), v in sorted(reasons.items())},
+           "reasons_by": {k: dict(v) for k, v in sorted(reasons_by.items())},
            "by": {k: dict(v) for k, v in sorted(by.items())}}
 
     def pct(n):
@@ -72,6 +81,8 @@ def main():
         print(f"  {name}: {total[k]} ({pct(total[k])})")
     if fields:
         print("  直した欄:", ", ".join(f"{k} {v}" for k, v in fields.most_common()))
+    if reasons:
+        print("  理由:", ", ".join(f"{r}/{k} {v}" for (r, k), v in reasons.most_common()))
     for k, v in sorted(by.items()):
         done = sum(n for r, n in v.items() if r != "unreviewed")
         if done:
