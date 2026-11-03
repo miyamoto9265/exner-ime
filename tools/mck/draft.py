@@ -66,7 +66,7 @@ def call_anthropic(model, prompt, params):
             "messages": [{"role": "user", "content": prompt}], "stream": True}
     sess = requests.Session()
     proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
-    if proxy:
+    if proxy and key == "dummy":  # 鍵を環境変数で渡したときは直接つなぐ
         sess.trust_env = False
         sess.proxies = {"https": proxy}
         sess.verify = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE") or True
