@@ -176,6 +176,8 @@ def main():
     ap.add_argument("--corrected-ratio", type=float, default=0.7,
                     help="種付き単文で、JWTD で直した後の語(多い方の向き)を正解にする割合。残りは逆側")
     ap.add_argument("--rng-seed", type=int, default=None, help="場面と種の選び方の乱数の種(記録する)")
+    ap.add_argument("--used-pairs", default=None,
+                    help="既に使った組を候補から外す。items.jsonl をコンマ区切りで(seed_pair を見る)")
     ap.add_argument("--out", default=os.path.join(ROOT, "data", "mck", "drafts"))
     args = ap.parse_args()
 
@@ -204,6 +206,14 @@ def main():
         for path in args.seeds.split(","):
             with open(path, encoding="utf-8") as f:
                 seeds += [s for s in map(json.loads, f) if s.get("type", "homophone") in ok]
+        if args.used_pairs:
+            used = set()
+            for path in args.used_pairs.split(","):
+                with open(path, encoding="utf-8") as f:
+                    for it in map(json.loads, f):
+                        if it.get("seed_pair"):
+                            used.add(tuple(it["seed_pair"]))
+            seeds = [s for s in seeds if (s["a"], s["b"]) not in used and (s["b"], s["a"]) not in used]
         if args.kind == "pair":  # 両方向に直されている組は、文脈で決まる組の候補
             seeds = [s for s in seeds if "a_to_b" not in s or min(s["a_to_b"], s["b_to_a"]) >= 3]
     rng_seed = args.rng_seed if args.rng_seed is not None else random.SystemRandom().randrange(2**31)
