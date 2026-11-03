@@ -54,7 +54,8 @@ def main():
             it["check"] = {"skipped": "種の語がない"}
             continue
         prompt = fill(template, {"context": it.get("context", ""), "text": it["text"],
-                                 "seed_word": it["seed_word"], "confusable": it["confusable"]})
+                                 "seed_word": it["seed_word"], "confusable": it["confusable"],
+                                 "rule": f"使い分けの規則: {it['seed_note']}\n" if it.get("seed_note") else ""})
         rec = {"call_id": str(uuid.uuid4()), "item_id": it["id"], "provider": jp, "model_requested": jm,
                "params": params, "template": "check", "template_sha256": sha(template), "prompt": prompt,
                "prompt_sha256": sha(prompt), "git_commit": commit, "time_start": now()}

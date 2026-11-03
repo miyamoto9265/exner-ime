@@ -110,7 +110,7 @@ const col=k=>k+(BATCH?"_"+BATCH:"");
 // 却下・修正の理由。作り方を直すための分類なので、1つ以上選ぶ(却下では必須)
 const REASONS=[["unnatural","不自然な文"],["forced_seed","種の語が浮いている"],["ambiguous","正解が1つに決まらない"],["too_easy","簡単すぎる"],["reading","読みの誤り"],["context","文脈がおかしい"],["notation","表記の問題"],["fact","事実・内容の誤り"],["copied","既存文の引き写しっぽい"],["other","その他（メモに書く）"]];
 const GENRES={chat:"会話・チャット",sns:"SNS・ブログ・レビュー",mail:"メール・ビジネス",news:"ニュース・時事",encyclopedia:"百科・解説",tech:"技術・科学",official:"公用文・法令・議会",fiction:"文芸"};
-const TAGS=["同音異義語","固有名詞","新語・流行語","数字・単位・日付","文脈依存","表記ゆれ"];
+const TAGS=["同音異義語","固有名詞","新語・流行語","数字・単位・日付","文脈依存","表記ゆれ","かな書き"];
 const ST={draft:"未確認",accepted:"採用",edited:"修正して採用",rejected:"却下"};
 const RN=Object.fromEntries(REASONS);
 const $=s=>document.querySelector(s);
@@ -160,7 +160,7 @@ function sideHTML(it){
   const r=reviews[it.id]||{};const v=k=>r[k]??it[k];
   const text=v("text");const extra=(r.answers??it.answers??[]).filter(a=>a!==text);
   const mz=it.mozc_real??(it.mozc||[])[0];
-  const tags=r.tags??[];
+  const tags=r.tags??it.tags??[];
   return `<div class="side" data-id="${it.id}">
     ${it.side?`<div class="meta"><b>${it.side.toUpperCase()}</b><span class="seed">「${esc(it.seed_word)}」</span></div>`:it.set_id?`<div class="meta"><span class="seed">正解「${esc(it.seed_word)}」</span></div>`:""}
     <textarea class="ctx" id="c-${it.id}" rows="1" aria-label="文脈" placeholder="文脈">${esc(v("context"))}</textarea>
@@ -207,7 +207,7 @@ document.addEventListener("change",e=>{if(e.target.type==="checkbox"&&e.target.i
 document.addEventListener("click",async e=>{
   const b=e.target.closest("button[data-act]");if(!b||busy)return;
   const card=b.closest(".card");const key=card.dataset.key;
-  const u=units().find(x=>(x[0].pair_id||x[0].id)===key);if(!u)return;
+  const u=units().find(x=>(x[0].set_id||x[0].pair_id||x[0].id)===key);if(!u){card.querySelector(".saved").textContent="この組が見つかりません。ページを読み直してください";return}
   const act=b.dataset.act;const at=new Date().toISOString();
   const note=document.getElementById("n-"+u[0].id)?.value.trim()||"";
   const reasons=REASONS.map(x=>x[0]).filter(k=>document.getElementById(`q-${u[0].id}-${k}`)?.checked);

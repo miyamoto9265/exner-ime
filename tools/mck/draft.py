@@ -209,9 +209,11 @@ def main():
         if seed:
             values.update(seed_a=seed["a"], seed_b=seed["b"])
             if args.kind == "set":
-                chosen = [{"pair": [sd["a"], sd["b"]], "source": sd.get("source")} for sd in call_seeds]
-                values["candidates"] = "\n".join(f"  {i}. 「{c['pair'][0]}」／「{c['pair'][1]}」"
-                                                 for i, c in enumerate(chosen, 1))
+                chosen = [{"pair": [sd["a"], sd["b"]], "source": sd.get("source"),
+                           "rule": sd.get("rule"), "note": sd.get("note")} for sd in call_seeds]
+                values["candidates"] = "\n".join(
+                    f"  {i}. 「{c['pair'][0]}」／「{c['pair'][1]}」" + (f"(使い分け: {c['note']})" if c.get("note") else "")
+                    for i, c in enumerate(chosen, 1))
             if args.kind == "single":  # 1組に1語ずつ、違う種を使う
                 lines, chosen = [], []
                 for i, sd in enumerate(call_seeds, 1):
@@ -289,7 +291,9 @@ def main():
                                    context=it.get("context", ""), text=it["text"], seed_word=w,
                                    seed_pair=sd["pair"], seed_source=sd["source"],
                                    confusable=sd["pair"][1] if w == sd["pair"][0] else sd["pair"][0],
-                                   why=it.get("why"), candidates=[c["pair"] for c in chosen]))
+                                   why=it.get("why"), candidates=[c["pair"] for c in chosen],
+                                   seed_rule=sd.get("rule"), seed_note=sd.get("note"),
+                                   tags=["かな書き"] if sd.get("rule") == "kana_writing" else []))
         else:
             for k, it in enumerate(j.get("items", [])):
                 if args.choose:  # モデルが選んだ候補の番号から種を引く
