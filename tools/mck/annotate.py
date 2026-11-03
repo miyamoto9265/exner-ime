@@ -13,6 +13,7 @@ mozc_top1_correct は「Mozc なら一発で正しく変換できる文」の印
 import argparse
 import json
 import os
+import random
 import re
 
 import MeCab
@@ -55,19 +56,82 @@ class Reader:
 
 
 PUNCT = "、。！？"
+INDEP = {"名詞", "代名詞", "動詞", "形容詞", "形状詞", "副詞", "連体詞", "接続詞", "感動詞", "接頭辞"}
+CUT_MODES = (("one", 3), ("few", 4), ("clause", 3))  # 1文節 / 2〜3文節 / 句読点まで、の重み
 
 
-def chunk_around(text, word):
-    """種の語を含む、読点・句点で区切ったひと区切りと、その前の部分を返す。
-    実際の入力は読点くらいで区切って変換するので、そこまでを1問にする(前の部分は文脈に回す)。"""
-    i = text.find(word)
-    if i < 0:
-        return None
-    st = max(text.rfind(p, 0, i) for p in PUNCT) + 1
-    rest = text[i + len(word):]
-    ends = [rest.find(p) for p in PUNCT if rest.find(p) >= 0]
-    en = i + len(word) + (min(ends) + 1 if ends else len(rest))
-    return text[:st], text[st:en]
+def bunsetsu(tagger, text):
+    """文を文節(自立語+付属語)に切る。粗い規則: 自立語で新しい文節を始める。ただし
+    接頭辞の直後、名詞の連続(複合語)、助詞「て」などの直後の非自立動詞、記号は前につなぐ。"""
+    out, prev = [], None
+    node = tagger.parseToNode(text)
+    while node:
+        s = node.surface
+        if s:
+            f = node.feature.split(",")
+            pos, pos2 = f[0], f[1] if len(f) > 1 else ""
+            new = pos in INDEP
+            if prev:
+                ppos, ppos2, psurf = prev
+                if ppos == "接頭辞" or pos in ("補助記号", "記号") or pos2 == "接尾辞":
+                    new = False
+                elif pos in ("名詞", "代名詞", "形状詞") and ppos in ("名詞", "形状詞") and ppos2 != "助動詞語幹":
+                    new = False  # 複合名詞
+                elif pos == "動詞" and pos2 == "非自立可能" and ppos == "助詞" and psurf in ("て", "で"):
+                    new = False  # 〜している、〜してみる
+                elif pos == "動詞" and ppos == "名詞" and ("サ変" in ppos2 or pos2 == "非自立可能"):
+                    new = False  # 転倒する、記載願います、義務付ける
+                elif pos == "形容詞" and pos2 == "非自立可能" and ppos == "名詞":
+                    new = False  # 気持ちよい
+            if new or not out:
+                out.append(s)
+            else:
+                out[-1] += s
+            prev = (pos, pos2, s)
+        node = node.next
+    return out
+
+
+def cut_target(tagger, text, word, rng):
+    """種の語を含む入力単位を選ぶ。(前の部分, 対象文, 記録) を返す。
+    長さは問題ごとに変え、どう切ったかは記録に残す(後から切り直せる)。"""
+    bs = bunsetsu(tagger, text)
+    pos, k = 0, None
+    for i, b in enumerate(bs):
+        if word in b or (word in text[pos:pos + len(b)]):
+            k = i
+            break
+        pos += len(b)
+    if k is None:  # 語が文節をまたぐ
+        i = text.find(word)
+        if i < 0:
+            return None
+        acc = 0
+        for j, b in enumerate(bs):
+            if acc <= i < acc + len(b):
+                k = j
+                break
+            acc += len(b)
+        if k is None:
+            return None
+    mode = rng.choices([m for m, _ in CUT_MODES], [w for _, w in CUT_MODES])[0]
+    st = k
+    if mode == "one":
+        en = k + 1
+    elif mode == "few":
+        n = rng.choice((2, 3))
+        st = max(0, k - rng.randint(0, n - 1))
+        en = min(len(bs), st + n)
+    else:  # 句読点まで
+        st, en = k, k + 1
+        while st > 0 and not bs[st - 1].rstrip()[-1:] in PUNCT:
+            st -= 1
+        while en < len(bs) and not bs[en - 1].rstrip()[-1:] in PUNCT:
+            en += 1
+    # 対象の直前が読点なら、それより前には広げない(句読点までの単位の外に出ない)
+    while st < k and any(p in bs[st] for p in PUNCT) and bs[st].rstrip()[-1:] in PUNCT:
+        st += 1
+    return "".join(bs[:st]), "".join(bs[st:en]), {"mode": mode, "bunsetsu": bs, "start": st, "end": en}
 
 
 def main():
@@ -75,6 +139,7 @@ def main():
     ap.add_argument("drafts")
     ap.add_argument("--out", default=None)
     ap.add_argument("--no-chunk", action="store_true", help="文全体を対象文にする(区切らない)")
+    ap.add_argument("--cut-seed", type=int, default=0, help="切る長さを選ぶ乱数の種(項目 id と合わせて決める)")
     args = ap.parse_args()
     r = Reader()
     try:
@@ -88,11 +153,15 @@ def main():
         items = [json.loads(line) for line in f]
     items = [d for d in items if d.get("text")]
     for d in items:
-        cut = None if args.no_chunk or not d.get("seed_word") else chunk_around(d["text"], d["seed_word"])
-        if cut and cut[1] != d["text"]:
+        cut = None
+        if not args.no_chunk and d.get("seed_word"):
+            rng = random.Random(f"{args.cut_seed}:{d.get('id')}")
+            cut = cut_target(r.tagger, d["text"], d["seed_word"], rng)
+        if cut:
             d["full_text"] = d["text"]
             d["context"] = (d.get("context") or "") + cut[0]
             d["text"] = cut[1]
+            d["cut"] = dict(cut[2], seed=args.cut_seed)
         reading, check = r.read(d["text"])
         d.update(reading=reading, answers=[d["text"]], needs_check=check, status="draft", notes=[])
         if mozc:
