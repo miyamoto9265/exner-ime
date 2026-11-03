@@ -304,7 +304,8 @@ def main():
             allowed = sd["pair"] + sd.get("extra", [])
             its = [it for it in j.get("items", []) if it.get("seed_word") in allowed and it.get("text")]
             sides = [it["seed_word"] for it in its]
-            if (not (n_min <= len(its) <= n_max) or not set(sd["pair"]) <= set(sides)
+            lo = min(n_min, len(allowed))  # 同じ読みの別の語が無い組は2問でよい
+            if (not (lo <= len(its) <= n_max) or not set(sd["pair"]) <= set(sides)
                     or len(sides) != len(set(sides))):  # 同じ語を2問以上の正解にしない
                 print(f"大問の形が合わない(問数 {len(its)}, 語 {sides}):", call_id, file=sys.stderr)
                 continue
