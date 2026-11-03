@@ -12,6 +12,7 @@ make_gen_data.py との違い:
 使い方: python tools/make_alpha_data.py --source fineweb2 'data/ext/fineweb2-train/*.parquet' --source aozora <parquet>
           --source kokkai <parquet>
           [--docs 0] [--workers 18] [--out data/alpha]
+        出典名を auto にすると、Parquet の source 列(Dejerine)を行ごとの出典にする。
 出力: <out>/<分け方>-<番号>.jsonl.gz。1行1文書:
   {"src", "doc", "sents": [[表記, 読み], ...]}
   表記・読みは語ごとに "|" で区切る(「地域|の|暮らし」「ちいき|の|くらし」)。数字を含む文は区切らない(1語)。
@@ -159,11 +160,17 @@ def docs(sources):
             names = pf.schema_arrow.names
             text_col = next(c for c in ("text", "speech") if c in names)
             id_col = next((c for c in ("url", "speechURL", "id") if c in names), None)
-            for batch in pf.iter_batches(batch_size=1024, columns=[c for c in (text_col, id_col) if c]):
+            src_col = "source" if src == "auto" and "source" in names else None  # Dejerine: 行ごとの出典
+            if src_col and "id" in names:  # Dejerine は url が空のことが多いので、文書 id で分ける
+                id_col = "id"
+            cols = [c for c in (text_col, id_col, src_col) if c]
+            for batch in pf.iter_batches(batch_size=1024, columns=cols):
                 d = batch.to_pydict()
-                for text, doc in zip(d[text_col], d[id_col] if id_col else [None] * len(d[text_col])):
+                n = len(d[text_col])
+                for text, doc, s in zip(d[text_col], d[id_col] if id_col else [None] * n,
+                                        d[src_col] if src_col else [src] * n):
                     if text:
-                        yield src, doc or hashlib.md5(text.encode()).hexdigest(), text
+                        yield s, doc or hashlib.md5(text.encode()).hexdigest(), text
 
 
 def main():
