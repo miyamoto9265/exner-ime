@@ -26,11 +26,11 @@ def load_reviews(d):
 
 
 def outcome(item, rev):
-    """(結果, 直した欄の一覧)。結果は rejected / edited / accepted / unreviewed。"""
+    """(結果, 直した欄の一覧)。結果は rejected / dropped(大問の中の1問だけ外した) / edited / accepted / unreviewed。"""
     if rev is None or rev.get("status") in (None, "draft"):
         return "unreviewed", []
-    if rev["status"] == "rejected":
-        return "rejected", []
+    if rev["status"] in ("rejected", "dropped"):
+        return rev["status"], []
     changed = [f for f in FIELDS if f in rev and rev[f] != item.get(f)]
     return ("edited" if changed else "accepted"), changed
 
@@ -55,7 +55,7 @@ def main():
         res, changed = outcome(it, revs.get(it["id"]))
         total[res] += 1
         fields.update(changed)
-        kind = it["kind"] if it["kind"] == "pair" else ("seeded" if it.get("seed_word") else "random")
+        kind = it["kind"] if it["kind"] in ("pair", "set") else ("seeded" if it.get("seed_word") else "random")
         for key, val in (("genre", it["genre"]), ("kind", kind), ("model", it.get("model")),
                          ("answer_side", it.get("answer_side"))):
             by[f"{key}={val}"][res] += 1
@@ -77,7 +77,7 @@ def main():
     def pct(n):
         return f"{n / reviewed * 100:.0f}%" if reviewed else "-"
     print(f"{args.batch}: {len(items)} 文中 {reviewed} 文を確認済み")
-    for k, name in (("accepted", "そのまま採用"), ("edited", "直して採用"), ("rejected", "除いた")):
+    for k, name in (("accepted", "そのまま採用"), ("edited", "直して採用"), ("rejected", "除いた"), ("dropped", "大問の中で外した")):
         print(f"  {name}: {total[k]} ({pct(total[k])})")
     if fields:
         print("  直した欄:", ", ".join(f"{k} {v}" for k, v in fields.most_common()))
@@ -86,7 +86,7 @@ def main():
     for k, v in sorted(by.items()):
         done = sum(n for r, n in v.items() if r != "unreviewed")
         if done:
-            print(f"  {k}: 採用 {v['accepted']} / 直し {v['edited']} / 除外 {v['rejected']}")
+            print(f"  {k}: 採用 {v['accepted']} / 直し {v['edited']} / 除外 {v['rejected']} / 外し {v['dropped']}")
     if args.log:
         with open(args.log, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
