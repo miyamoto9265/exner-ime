@@ -245,14 +245,19 @@ class Stream(torch.utils.data.IterableDataset):
     def __iter__(self):
         info = torch.utils.data.get_worker_info()
         wid, nw = (info.id, info.num_workers) if info else (0, 1)
-        paths = list(self.paths[wid::nw] or self.paths)
+        # シャードがワーカー数以上ならシャードを分け合う。足りないときは全員が
+        # 全シャードを読み、行（文書）を wid::nw で分け合う（同じ文の重複を防ぐ）。
+        stride = len(self.paths) < nw
+        paths = list(self.paths) if stride else list(self.paths[wid::nw])
         rng = random.Random(self.seed * 1000 + wid)
         builder, coll, buf = Builder(self.noisy_draft), Collator(self.tok), []
         while True:
             rng.shuffle(paths)
             for p in paths:
                 with gzip.open(p, "rt", encoding="utf-8") as f:
-                    for line in f:
+                    for li, line in enumerate(f):
+                        if stride and li % nw != wid:
+                            continue
                         sents = json.loads(line)["sents"]
                         for i, (_, r) in enumerate(sents):
                             if not r:
