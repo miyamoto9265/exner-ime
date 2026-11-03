@@ -30,8 +30,8 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 PROVIDERS = {
     "deepseek": {"url": "https://api.deepseek.com/chat/completions", "key_env": "DEEPSEEK_API_KEY"},
     "openai": {"url": "https://api.openai.com/v1/chat/completions", "key_env": "OPENAI_API_KEY"},
-    "xai": {"url": "https://api.x.ai/v1/chat/completions", "key_env": "XAI_API_KEY"},
-    "google": {"url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "key_env": "GEMINI_API_KEY"},
+    "xai": {"url": "https://api.x.ai/v1/chat/completions", "key_env": "XAI_API_KEY", "stream": True},
+    "google": {"url": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "key_env": "GEMINI_API_KEY", "stream": True},
 }
 
 
@@ -59,14 +59,36 @@ def fill(template, values):
 
 
 def call_anthropic(model, prompt, params):
+    """Messages API を stream で呼ぶ。api.anthropic.com は NO_PROXY に入っていて鍵を差し込む中継を
+    素通りするので、環境変数を無視して中継を明示する。"""
     key = os.environ.get("ANTHROPIC_API_KEY", "dummy")
     body = {"model": model, "max_tokens": params["max_tokens"], "temperature": params["temperature"],
-            "messages": [{"role": "user", "content": prompt}]}
-    r = requests.post("https://api.anthropic.com/v1/messages", json=body, timeout=600,
-                      headers={"x-api-key": key, "anthropic-version": "2023-06-01"})
+            "messages": [{"role": "user", "content": prompt}], "stream": True}
+    sess = requests.Session()
+    proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy")
+    if proxy:
+        sess.trust_env = False
+        sess.proxies = {"https": proxy}
+        sess.verify = os.environ.get("REQUESTS_CA_BUNDLE") or os.environ.get("SSL_CERT_FILE") or True
+    r = sess.post("https://api.anthropic.com/v1/messages", json=body, timeout=600, stream=True,
+                  headers={"x-api-key": key, "anthropic-version": "2023-06-01"})
     r.raise_for_status()
-    j = r.json()
-    text = "".join(b.get("text", "") for b in j.get("content", []))
+    msg, parts, events = {}, [], 0
+    for line in r.iter_lines(decode_unicode=False):
+        line = line.decode("utf-8") if line else ""
+        if not line.startswith("data:"):
+            continue
+        e = json.loads(line[5:].strip())
+        events += 1
+        if e["type"] == "message_start":
+            msg = e["message"]
+        elif e["type"] == "content_block_delta" and e["delta"].get("type") == "text_delta":
+            parts.append(e["delta"]["text"])
+        elif e["type"] == "message_delta":
+            msg.setdefault("usage", {}).update(e.get("usage") or {})
+            msg["stop_reason"] = e["delta"].get("stop_reason")
+    text = "".join(parts)
+    j = dict(msg, content=[{"type": "text", "text": text}], stream_events=events)
     return j, text, {"model": j.get("model"), "request_id": r.headers.get("request-id") or j.get("id")}
 
 
@@ -74,15 +96,48 @@ def call_openai_compat(provider, model, prompt, params):
     p = PROVIDERS[provider]
     key = os.environ.get(p["key_env"], "dummy")  # 鍵を差し込むプロキシ越しなら仮の値でよい
     body = {"model": model, "messages": [{"role": "user", "content": prompt}],
-            "temperature": params["temperature"], "max_tokens": params["max_tokens"]}
+            "temperature": params["temperature"]}
+    # OpenAI の推論型モデルは max_tokens を受け付けず max_completion_tokens を使う
+    body["max_completion_tokens" if provider == "openai" else "max_tokens"] = params["max_tokens"]
     if params.get("json_mode"):
         body["response_format"] = {"type": "json_object"}
+    if p.get("stream"):  # 応答が遅いモデルは、中継が30秒で切るので流しながら受け取る
+        return stream_openai_compat(p["url"], key, body)
     r = requests.post(p["url"], json=body, timeout=600, headers={"Authorization": f"Bearer {key}"})
     r.raise_for_status()
     j = r.json()
     text = j["choices"][0]["message"]["content"]
     return j, text, {"model": j.get("model"), "request_id": r.headers.get("x-request-id") or j.get("id"),
                      "system_fingerprint": j.get("system_fingerprint")}
+
+
+def stream_openai_compat(url, key, body):
+    """stream=true で受け、チャンクをつないで非ストリームと同じ形の記録にする(チャンクも全部残す)。"""
+    body = dict(body, stream=True, stream_options={"include_usage": True})
+    r = requests.post(url, json=body, timeout=600, stream=True, headers={"Authorization": f"Bearer {key}"})
+    r.raise_for_status()
+    chunks, parts, reasoning = [], [], []
+    for line in r.iter_lines(decode_unicode=False):
+        line = line.decode("utf-8") if line else ""
+        if not line.startswith("data:"):
+            continue
+        data = line[5:].strip()
+        if data == "[DONE]":
+            break
+        c = json.loads(data)
+        chunks.append(c)
+        for ch in c.get("choices") or []:
+            d = ch.get("delta") or {}
+            parts.append(d.get("content") or "")
+            reasoning.append(d.get("reasoning_content") or "")
+    last = chunks[-1] if chunks else {}
+    first = chunks[0] if chunks else {}
+    text = "".join(parts)
+    j = {"id": first.get("id"), "model": first.get("model"), "system_fingerprint": first.get("system_fingerprint"),
+         "usage": last.get("usage"), "content": text, "reasoning_content": "".join(reasoning) or None,
+         "stream_chunks": len(chunks)}
+    return j, text, {"model": j["model"], "request_id": r.headers.get("x-request-id") or j["id"],
+                     "system_fingerprint": j["system_fingerprint"]}
 
 
 def parse_json(text):
