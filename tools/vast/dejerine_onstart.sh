@@ -13,13 +13,16 @@ REPO=${HF_REPO:-miyamoto9265/exner-broca-train}
 RUN=${RUN_NAME:-dejerine-10m-b}
 DATA=${DATA_DIR:-dejerine-v2-alpha}
 SYNC_MIN=${SYNC_MIN:-30}
+# train_alpha.py builds the character list from 200,000 documents of 4 train files; after
+# splitting, 4 files hold far fewer, so reuse the list built from the unsplit files.
+VOCAB_FROM=${VOCAB_FROM:-runs/dejerine-10m/vocab.json}
 W=${WORKDIR:-/workspace}; mkdir -p $W && cd $W
 exec > >(tee -a $W/onstart.log) 2>&1
 echo "[onstart] $(date -u) start"
 apt-get update -qq && apt-get install -y -qq gcc >/dev/null
 pip install -q -U "huggingface_hub[hf_xet]"
 pip install -q mecab-python3 unidic-lite mozcpy==0.3.0 pyarrow
-hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "code/*" --include "dejerine-v2/*" --include "eval/*" --include "$DATA/*" --include "runs/$RUN/*" || exit 1
+hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "code/*" --include "dejerine-v2/*" --include "eval/*" --include "$DATA/*" --include "runs/$RUN/*" --include "$VOCAB_FROM" || exit 1
 mkdir -p $W/out $W/stage $W/code $W/conv/data/ext
 mkdir -p $W/code/tools && cp $W/hf/code/train_alpha.py $W/code/tools/
 # Convert the raw Dejerine shards into examples with readings (make_alpha_data.py from the repo, as a tarball)
@@ -27,6 +30,12 @@ tar -xzf $W/hf/code/exner-tools.tar.gz -C $W/conv || exit 1
 ln -sfn $W/hf/eval/ext/AJIMEE-Bench $W/conv/data/ext/AJIMEE-Bench
 ln -sfn $W/hf/eval/homophones $W/conv/data/homophones
 ln -sfn $W/hf/eval/fineweb2-test $W/conv/data/fineweb2-test
+if [ -f $W/hf/$VOCAB_FROM ]; then
+  if [ -f $W/out/vocab.json ] && ! cmp -s $W/out/vocab.json $W/hf/$VOCAB_FROM; then
+    echo "[onstart] out/ was trained with another character list, starting over"; rm -rf $W/out $W/stage && mkdir -p $W/out $W/stage
+  fi
+  cp $W/hf/$VOCAB_FROM $W/out/vocab.json
+fi
 RESUME=""
 if [ ! -f $W/out/train_state.pt ] && [ -f $W/hf/runs/$RUN/train_state.pt ] && [ ! -f $W/hf/runs/$RUN/DONE ]; then
   echo "[onstart] taking the last checkpoint from HF runs/$RUN"; cp $W/hf/runs/$RUN/*.pt $W/hf/runs/$RUN/*.json $W/out/
