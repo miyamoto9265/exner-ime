@@ -79,6 +79,8 @@ fi
 ( while sleep $((SYNC_MIN*60)); do sync_up; done ) &
 SYNC_PID=$!
 cd code
+ulimit -n 1048576 2>/dev/null || ulimit -n $(ulimit -Hn)  # the data-loader workers share tensors through file descriptors
+echo "[onstart] open files limit $(ulimit -n)"
 PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True PYTHONIOENCODING=utf-8 python tools/train_alpha.py \
   --data $TRAIN_DIR --out $W/out --examples 10000000 --max-ctx 64 --batch 256 --lr 1e-3 --warmup 1000 --accum 2 \
   --workers $(( $(nproc) - 2 )) --src-keep kokkai=1 --ema 0.999 --compile $RESUME \
