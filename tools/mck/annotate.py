@@ -57,7 +57,7 @@ class Reader:
 
 PUNCT = "、。！？"
 INDEP = {"名詞", "代名詞", "動詞", "形容詞", "形状詞", "副詞", "連体詞", "接続詞", "感動詞", "接頭辞"}
-CUT_MODES = (("one", 3), ("few", 4), ("clause", 3))  # 1文節 / 2〜3文節 / 句読点まで、の重み
+CUT_MODES = (("one", 35), ("two", 35), ("few", 30))  # 1文節 / 2文節 / 3〜4文節、の重み。句読点はまたがない
 
 
 def bunsetsu(tagger, text):
@@ -115,22 +115,16 @@ def cut_target(tagger, text, word, rng):
         if k is None:
             return None
     mode = rng.choices([m for m, _ in CUT_MODES], [w for _, w in CUT_MODES])[0]
-    st = k
-    if mode == "one":
-        en = k + 1
-    elif mode == "few":
-        n = rng.choice((2, 3))
-        st = max(0, k - rng.randint(0, n - 1))
-        en = min(len(bs), st + n)
-    else:  # 句読点まで
-        st, en = k, k + 1
-        while st > 0 and not bs[st - 1].rstrip()[-1:] in PUNCT:
-            st -= 1
-        while en < len(bs) and not bs[en - 1].rstrip()[-1:] in PUNCT:
-            en += 1
-    # 対象の直前が読点なら、それより前には広げない(句読点までの単位の外に出ない)
-    while st < k and any(p in bs[st] for p in PUNCT) and bs[st].rstrip()[-1:] in PUNCT:
+    n = {"one": 1, "two": 2, "few": rng.choice((3, 4))}[mode]
+    # 種の文節を含む n 文節。前後の広げ方は乱数で決めるが、句読点はまたがない
+    st = max(0, k - rng.randint(0, n - 1))
+    en = min(len(bs), st + n)
+    while st < k and bs[st].rstrip()[-1:] in PUNCT:
         st += 1
+    for j in range(k, en - 1):
+        if bs[j].rstrip()[-1:] in PUNCT:
+            en = j + 1
+            break
     return "".join(bs[:st]), "".join(bs[st:en]), {"mode": mode, "bunsetsu": bs, "start": st, "end": en}
 
 
