@@ -78,6 +78,11 @@ def main():
         reading_ok = norm_reading(j.get("reading")) == norm_reading(it.get("reading"))
         it["check"] = {"judge": f"{jp}:{meta.get('model') or jm}", "call_id": rec["call_id"], **j,
                        "reading_match": reading_ok, "auto_reject": flags}
+        variants = [v for v in (j.get("variants") or []) if isinstance(v, str) and v and v != it["text"]
+                    and it["seed_word"] in v]
+        if variants:  # 表記だけ違う形は別解に入れる(人の確認で直せる)
+            it["answers"] = [it["text"]] + [v for v in variants if v not in it.get("answers", [])]
+            it["variants_from_judge"] = variants
         if not reading_ok:
             it["needs_check"] = True
             it.setdefault("notes", []).append("判定役と読みが違う: " + str(j.get("reading")))

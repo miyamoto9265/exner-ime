@@ -104,7 +104,7 @@ code{font-family:var(--f-mono);font-size:12px}
 
 <script>
 // 回ごとに items_<id> / reviews_<id> を使う(試作1だけ接尾辞なし)。新しい回は先頭に足す
-const BATCHES=[["t4","試作4（直した後の語を主に正解）"],["t3","試作3（V4 Flash・書き手の文脈）"],["t2","試作2"],["","試作1"]];
+const BATCHES=[["t6","試作6（5社・候補から選ぶ・文節で切る）"],["t4","試作4（直した後の語を主に正解）"],["t3","試作3（V4 Flash・書き手の文脈）"],["t2","試作2"],["","試作1"]];
 let BATCH=BATCHES[0][0];
 const col=k=>k+(BATCH?"_"+BATCH:"");
 // 却下・修正の理由。作り方を直すための分類なので、1つ以上選ぶ(却下では必須)
@@ -184,7 +184,7 @@ function cardHTML(u){
       ${notes.length?`<span class="pill check" title="${esc(notes.join("\n"))}">要確認</span>`:""}
     </div>
     ${u.map(sideHTML).join("")}
-    <div class="reasons" role="group" aria-label="理由" ${rs.length?"":"hidden"} id="rs-${it.id}">${REASONS.map(([k,v])=>`<label><input type="checkbox" id="q-${it.id}-${k}" value="${k}" ${rs.includes(k)?"checked":""}><span>${v}</span></label>`).join("")}</div>
+    <div class="reasons" role="group" aria-label="理由" id="rs-${it.id}">${REASONS.map(([k,v])=>`<label><input type="checkbox" id="q-${it.id}-${k}" value="${k}" ${rs.includes(k)?"checked":""}><span>${v}</span></label>`).join("")}</div>
     <div class="actions">
       <button class="btn ok" data-act="accept">採用</button>
       <button class="btn no" data-act="reject">却下</button>
@@ -211,7 +211,7 @@ document.addEventListener("click",async e=>{
   const act=b.dataset.act;const at=new Date().toISOString();
   const note=document.getElementById("n-"+u[0].id)?.value.trim()||"";
   const reasons=REASONS.map(x=>x[0]).filter(k=>document.getElementById(`q-${u[0].id}-${k}`)?.checked);
-  if(act==="reject"&&!reasons.length){const box=document.getElementById("rs-"+u[0].id);box.hidden=false;card.querySelector(".saved").innerHTML=`<span class="warnline">理由を選んでもう一度</span>`;return}
+  if(act==="reject"&&!reasons.length){card.querySelector(".saved").innerHTML=`<span class="warnline">理由を選んでもう一度</span>`;return}
   if(reasons.includes("other")&&!note){card.querySelector(".saved").innerHTML=`<span class="warnline">メモに中身を</span>`;return}
   busy=true;b.disabled=true;
   try{
