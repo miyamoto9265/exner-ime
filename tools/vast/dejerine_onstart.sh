@@ -5,7 +5,9 @@
 # EMA is on but does not change training; last.pt holds the plain weights.
 # Needs HF_TOKEN (write access to the private dataset repo only) in the vast
 # account environment variables. Writes runs/$RUN_NAME/DONE at the end.
-# Safe to rerun on a restarted instance: skips the conversion and resumes.
+# Safe to rerun on a restarted or new instance: skips the conversion when the
+# converted data is on disk or in the repo, and resumes from the local or the
+# last uploaded checkpoint.
 set -u
 REPO=${HF_REPO:-miyamoto9265/exner-broca-train}
 RUN=${RUN_NAME:-dejerine-10m}
@@ -17,7 +19,7 @@ echo "[onstart] $(date -u) start"
 apt-get update -qq && apt-get install -y -qq gcc >/dev/null
 pip install -q -U "huggingface_hub[hf_xet]"
 pip install -q mecab-python3 unidic-lite mozcpy==0.3.0 pyarrow
-hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "code/*" --include "dejerine-v2/*" --include "eval/*" || exit 1
+hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "code/*" --include "dejerine-v2/*" --include "eval/*" --include "$DATA/*" --include "runs/$RUN/*" || exit 1
 mkdir -p $W/out $W/stage $W/code $W/conv/data/ext
 mkdir -p $W/code/tools && cp $W/hf/code/train_alpha.py $W/code/tools/
 # Convert the raw Dejerine shards into examples with readings (make_alpha_data.py from the repo, as a tarball)
@@ -26,6 +28,10 @@ ln -sfn $W/hf/eval/ext/AJIMEE-Bench $W/conv/data/ext/AJIMEE-Bench
 ln -sfn $W/hf/eval/homophones $W/conv/data/homophones
 ln -sfn $W/hf/eval/fineweb2-test $W/conv/data/fineweb2-test
 RESUME=""
+if [ ! -f $W/out/train_state.pt ] && [ -f $W/hf/runs/$RUN/train_state.pt ] && [ ! -f $W/hf/runs/$RUN/DONE ]; then
+  echo "[onstart] taking the last checkpoint from HF runs/$RUN"; cp $W/hf/runs/$RUN/*.pt $W/hf/runs/$RUN/*.json $W/out/
+  cp $W/hf/runs/$RUN/train.log $W/out/ 2>/dev/null
+fi
 [ -f $W/out/train_state.pt ] && RESUME="--resume" && echo "[onstart] resuming from $W/out"
 if [ -f $W/hf/$DATA/stats.json ]; then echo "[onstart] converted data already here, skipping conversion"; else
 echo "[onstart] $(date -u) convert start"
