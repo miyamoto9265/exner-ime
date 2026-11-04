@@ -214,7 +214,8 @@ class Model(torch.nn.Module):
         return self.word_proj((emb * m).sum(1) / m.sum(1).clamp(min=1))
 
     def edge_scores(self, batch, with_raw=False):
-        """辺の点数。with_raw なら (点数, encoder 由来の部分) を返す(点数の 2 乗の罰則に使う)。"""
+        """辺の点数。with_raw なら (点数, encoder 由来の部分, Mozc のコスト項を抜いた点数) を返す
+        (点数の 2 乗の罰則と、コスト無しの損失に使う)。"""
         x = self.tok_embeddings()(batch["input_ids"]) + self.align(batch["align"])
         h = self.enc(inputs_embeds=x, attention_mask=batch["attention_mask"]).last_hidden_state
         hs = h[batch["edge_b"], batch["edge_s_tok"]]
@@ -225,11 +226,11 @@ class Model(torch.nn.Module):
         free = batch.get("edge_free")
         if free is not None:
             score = score * free
-        out = (score - self.cost_scale.exp() * batch["edge_cost"] / 1000
-               + self.fallback_bias * batch["edge_fallback"] + self.draft_bias * batch["edge_draft"])
+        nocost = score + self.fallback_bias * batch["edge_fallback"] + self.draft_bias * batch["edge_draft"]
+        out = nocost - self.cost_scale.exp() * batch["edge_cost"] / 1000
         if free is not None:
-            out = out * free
-        return (out, score) if with_raw else out
+            out, nocost = out * free, nocost * free
+        return (out, score, nocost) if with_raw else out
 
 
 # ---------------------------------------------------------------- データ
@@ -374,9 +375,10 @@ def evaluate(model, coll, exs, dev):
 class Converter:
     """学習したモデルで変換する(tools/eval_sentence.py の werni:<フォルダー> から使う)。"""
 
-    def __init__(self, model_dir, device=None, passes=1):
-        """model_dir はフォルダー(model.pt を使う)か、その中の重みのファイル(例: models/x/ema.pt)。"""
-        self.passes = passes
+    def __init__(self, model_dir, device=None, passes=1, cost_mult=1.0):
+        """model_dir はフォルダー(model.pt を使う)か、その中の重みのファイル(例: models/x/ema.pt)。
+        cost_mult は Mozc のコスト項の倍率(分析用。0 で頭だけの採点)。"""
+        self.passes, self.cost_mult = passes, cost_mult
         weights = os.path.join(model_dir, "model.pt")
         if model_dir.endswith(".pt"):
             weights, model_dir = model_dir, os.path.dirname(model_dir)
@@ -393,6 +395,9 @@ class Converter:
         self.model = Model(base)
         self.model.load_state_dict(torch.load(weights, map_location="cpu"))
         self.model.to(self.dev).eval()
+        if cost_mult != 1.0:
+            with torch.no_grad():
+                self.model.cost_scale.fill_(math.log(cost_mult) + float(self.model.cost_scale) if cost_mult > 0 else -30.0)
         self.builder = Builder()
 
     def convert(self, context, reading):
@@ -431,6 +436,8 @@ def main():
     ap.add_argument("--ctx-chars", type=int, default=CTX_CHARS, help="学習の例に付ける前の文脈の文字数の上限")
     ap.add_argument("--score-reg", type=float, default=0.0,
                     help="encoder 由来の辺の点数の 2 乗の平均に掛ける罰則(点数の膨らみを抑える。例 1e-4)")
+    ap.add_argument("--nocost-loss", type=float, default=0.0,
+                    help="Mozc のコスト項を抜いた点数での CRF 損失をこの重みで足す(頭に自力で正解を選ばせる)")
     ap.add_argument("--ema", type=float, default=0.0, help="重みの移動平均(EMA)の減衰。0 で使わない。使うと ema.pt に保存")
     ap.add_argument("--save-every", type=int, default=0, help="この歩数ごとに再開用の train_state.pt を保存。0 で保存しない")
     ap.add_argument("--keep-at", default="", help="この歩数(カンマ区切り)の重みを step<N>-last.pt / step<N>-ema.pt として残す")
@@ -496,14 +503,17 @@ def main():
         f.write(args.base)
     with open(os.path.join(args.out, CONFIG), "w") as f:
         json.dump({"ctx_tokens": args.ctx_tokens, "ctx_chars": args.ctx_chars, "score_reg": args.score_reg,
+                   "nocost_loss": args.nocost_loss,
                    "fixed_forced_edges": True}, f)
     for step, batch in enumerate(loader, start + 1):
         w, *where = batch.pop("_pos")
         pos[w] = tuple(where)
         batch = to_device(batch, dev)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev == "cuda"):
-            scores, raw = model.edge_scores(batch, with_raw=True)
+            scores, raw, nocost = model.edge_scores(batch, with_raw=True)
         loss = crf_loss(batch, scores.float())
+        if args.nocost_loss:
+            loss = loss + args.nocost_loss * crf_loss(batch, nocost.float())
         if args.score_reg:
             loss = loss + args.score_reg * raw.float().pow(2).mean()
         loss.backward()
