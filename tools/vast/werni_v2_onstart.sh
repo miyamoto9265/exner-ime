@@ -1,16 +1,18 @@
 #!/bin/bash
 # vast.ai onstart script: Werni v2 run on Dejerine v2 (v2-dj-150k): forced edges fixed at 0, score penalty,
-# context 192 tokens / 256 chars, batch 64, lr 1e-4.
+# context 192 tokens / 256 chars, batch 64, started from the v1-dj-300k weights.
 # If batch 64 runs out of GPU memory in the first minutes, restarts with batch 32 and twice the steps.
 # Needs HF_TOKEN (write access to the private dataset repo) in the vast account env.
 # Resumes from the local out dir, else from HF runs/$RUN/train_state.pt (a restart on another machine).
 # Uploads the out dir to runs/$RUN/ every SYNC_MIN minutes and at the end, then runs/$RUN/DONE.
 set -u
 REPO=${HF_REPO:-miyamoto9265/exner-broca-train}
-RUN=${RUN:-v2-dj-150k}
-STEPS=${STEPS:-150000}
+RUN=${RUN:-v2-dj-75k}
+STEPS=${STEPS:-75000}
 BATCH=${BATCH:-64}
-LR=${LR:-1e-4}
+LR=${LR:-5e-5}
+SEED=${SEED:-1}
+INIT=${INIT:-runs/v1-dj-300k/last.pt}  # start from the v1 weights (same parameters); empty = from the base model
 SYNC_MIN=${SYNC_MIN:-60}
 W=${WORKDIR:-/workspace}; mkdir -p $W && cd $W
 exec > >(tee -a $W/onstart.log) 2>&1
@@ -23,6 +25,11 @@ python -c "import torch, transformers; print('[onstart] torch', torch.__version_
 hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "code/werni/werni-v2-code.tar.gz" \
   --include "dejerine-v2-alpha/train-0000.jsonl.gz" --include "dejerine-v2-alpha/train-0001.jsonl.gz" \
   --include "dejerine-v2-alpha/dev-0000.jsonl.gz" || exit 1
+INIT_ARG=""
+if [ -n "$INIT" ]; then
+  hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "$INIT" || exit 1
+  INIT_ARG="--init $W/hf/$INIT"; echo "[onstart] init from $INIT"
+fi
 rm -rf $W/code; mkdir -p $W/code && tar -xzf $W/hf/code/werni/werni-v2-code.tar.gz -C $W/code || exit 1
 touch $W/code/nul
 # train-0002 has only 803 docs and is left out, as in werni-v1-dj
@@ -46,7 +53,7 @@ ulimit -n 1048576 2>/dev/null || ulimit -n $(ulimit -Hn)
 echo "[onstart] $(date -u) training with $NW workers"
 train() {
   ( cd $W/code && PYTHONIOENCODING=utf-8 python tools/train_werni.py --data $W/data --out $O \
-      --steps $STEPS --batch $BATCH --seed 0 --lr $LR --head-lr 1e-3 --draft-bias 10 --noisy-draft 0.3 --workers $NW \
+      --steps $STEPS --batch $BATCH --seed $SEED --lr $LR $INIT_ARG --head-lr 1e-3 --draft-bias 10 --noisy-draft 0.3 --workers $NW \
       --ema 0.9998 --eval-every 5000 --save-every 5000 --keep-at 50000,100000 --resume \
       --ctx-tokens 192 --ctx-chars 256 --score-reg 1e-4 \
       >> $O/train.log 2>&1; echo "exit $? $(date -u)" > $O/EXIT )
