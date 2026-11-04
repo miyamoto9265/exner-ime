@@ -42,7 +42,9 @@ from train_alpha import make_example  # noqa: E402
 from train_lattice import crf_loss, kbest, to_device, viterbi  # noqa: E402
 
 BASE = "sbintuitions/modernbert-ja-310m"
-MAX_CTX = 48          # 前の文脈のトークン数
+MAX_CTX = 48          # 前の文脈のトークン数(既定。--ctx-tokens で変える)
+CTX_CHARS = 64        # 学習の例に付ける前の文脈の文字数(既定。--ctx-chars で変える)
+CONFIG = "werni_config.json"  # 文脈の長さなど、変換にも要る設定を学習の出力に残す
 MAX_READING = 64      # 読みの文字数(これより長い例は学習に使わない)
 MAX_SEG = 64          # 対応の埋め込みの数(下書きの語の数の上限)
 MAX_WORD_TOKENS = 8
@@ -86,8 +88,9 @@ class Drafter:
 # ---------------------------------------------------------------- 入力の組み立て
 
 class Collator:
-    def __init__(self, tok):
+    def __init__(self, tok, max_ctx=MAX_CTX):
         self.tok = tok
+        self.max_ctx = max_ctx
         self.cache = {}
 
     def ids(self, s):
@@ -103,7 +106,7 @@ class Collator:
         tok = self.tok
         seqs, segs_of, offsets = [], [], []
         for ex in exs:
-            ctx = self.ids(ex["ctx"])[-MAX_CTX:] if ex["ctx"] else []
+            ctx = self.ids(ex["ctx"])[-self.max_ctx:] if ex["ctx"] else []
             seq = [tok.cls_token_id] + ctx + [tok.sep_token_id]
             seg = [0] * len(seq)
             covered = [0] * len(ex["reading"])
@@ -129,14 +132,21 @@ class Collator:
             align[i, :len(g)] = torch.tensor(g)
             mask[i, :len(s)] = 1
         words, wid = [], {}
-        eb, es, ee, ew, ec, ef, ed, src, dst = [], [], [], [], [], [], [], [], []
+        eb, es, ee, ew, ec, ef, ed, src, dst, free = [], [], [], [], [], [], [], [], [], []
         node_base, nodes, edge_base = [], 0, 0
         g_base, g_states, g_edge, g_from, g_to, g_pos = [], 0, [], [], [], []
         for b, ex in enumerate(exs):
             n = len(ex["reading"])
             node_base.append(nodes)
             in_draft = set(ex["draft"])
+            # 読みの各文字を覆う辺の数。覆う辺が自分だけの辺(句読点など)はどの道筋も必ず通るので、点数が損失に効かず
+            # 際限なく膨らむ(v1-dj-300k の損失の跳ねの原因)。その辺の点数は 0 に固定する
+            cover = [0] * n
+            for s, e, _, _ in ex["edges"]:
+                for p in range(s, e):
+                    cover[p] += 1
             for s, e, w, c in ex["edges"]:
+                free.append(0.0 if all(cover[p] == 1 for p in range(s, e)) else 1.0)
                 if w not in wid:
                     wid[w] = len(words)
                     words.append(w)
@@ -171,7 +181,7 @@ class Collator:
             "word_ids": word_ids, "word_mask": word_mask,
             "edge_b": L(eb), "edge_s_tok": L(es), "edge_e_tok": L(ee), "edge_w": L(ew),
             "edge_cost": L(ec, torch.float32), "edge_fallback": L(ef, torch.float32),
-            "edge_draft": L(ed, torch.float32),
+            "edge_draft": L(ed, torch.float32), "edge_free": L(free, torch.float32),
             "edge_src": L(src), "edge_dst": L(dst),
             "node_base": L(node_base), "n": L([len(ex["reading"]) for ex in exs]), "nodes": nodes,
             "g_pos": L(g_pos), "g_edge": L(g_edge), "g_from": L(g_from), "g_to": L(g_to),
@@ -203,16 +213,23 @@ class Model(torch.nn.Module):
         m = word_mask.unsqueeze(-1).to(emb.dtype)
         return self.word_proj((emb * m).sum(1) / m.sum(1).clamp(min=1))
 
-    def edge_scores(self, batch):
+    def edge_scores(self, batch, with_raw=False):
+        """辺の点数。with_raw なら (点数, encoder 由来の部分) を返す(点数の 2 乗の罰則に使う)。"""
         x = self.tok_embeddings()(batch["input_ids"]) + self.align(batch["align"])
         h = self.enc(inputs_embeds=x, attention_mask=batch["attention_mask"]).last_hidden_state
         hs = h[batch["edge_b"], batch["edge_s_tok"]]
         he = h[batch["edge_b"], batch["edge_e_tok"]]
         span = self.span(torch.cat([hs, he], -1))
         words = self.word_vectors(batch["word_ids"], batch["word_mask"])[batch["edge_w"]]
-        score = (span * words).sum(-1) / math.sqrt(self.d)
-        return (score.float() - self.cost_scale.exp() * batch["edge_cost"] / 1000
-                + self.fallback_bias * batch["edge_fallback"] + self.draft_bias * batch["edge_draft"])
+        score = (span * words).sum(-1).float() / math.sqrt(self.d)
+        free = batch.get("edge_free")
+        if free is not None:
+            score = score * free
+        out = (score - self.cost_scale.exp() * batch["edge_cost"] / 1000
+               + self.fallback_bias * batch["edge_fallback"] + self.draft_bias * batch["edge_draft"])
+        if free is not None:
+            out = out * free
+        return (out, score) if with_raw else out
 
 
 # ---------------------------------------------------------------- データ
@@ -238,9 +255,9 @@ class Builder:
 
 
 class Stream(torch.utils.data.IterableDataset):
-    def __init__(self, paths, batch, seed, tok, noisy_draft, max_ctx=64, resume=None):
+    def __init__(self, paths, batch, seed, tok, noisy_draft, max_ctx=CTX_CHARS, ctx_tokens=MAX_CTX, resume=None):
         self.paths, self.batch, self.seed, self.tok = paths, batch, seed, tok
-        self.noisy_draft, self.max_ctx = noisy_draft, max_ctx
+        self.noisy_draft, self.max_ctx, self.ctx_tokens = noisy_draft, max_ctx, ctx_tokens
         # 再開用: ワーカー番号 → 最後に渡したバッチの (周回, ファイルの順番, 行)。そこまでは読み飛ばす
         self.resume = resume or {}
 
@@ -252,7 +269,7 @@ class Stream(torch.utils.data.IterableDataset):
         stride = len(self.paths) < nw
         paths = list(self.paths) if stride else list(self.paths[wid::nw])
         rng = random.Random(self.seed * 1000 + wid)
-        builder, coll, buf = Builder(self.noisy_draft), Collator(self.tok), []
+        builder, coll, buf = Builder(self.noisy_draft), Collator(self.tok, self.ctx_tokens), []
         # ファイルの順番は周回ごとに別の乱数で決める(例の作り方で乱数を使っても、再開時に同じ順番になるように)
         order_rng = random.Random(self.seed * 1000 + wid + 500)
         skip = tuple(self.resume.get(wid, (-1, -1, -1)))
@@ -288,7 +305,7 @@ class Stream(torch.utils.data.IterableDataset):
             epoch += 1
 
 
-def dev_examples(path, limit, seed=0, max_ctx=64):
+def dev_examples(path, limit, seed=0, max_ctx=CTX_CHARS):
     rng, builder, out = random.Random(seed), Builder(), []
     with gzip.open(path, "rt", encoding="utf-8") as f:
         for line in f:
@@ -367,7 +384,12 @@ class Converter:
             base = f.read().strip()
         self.dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.tok = AutoTokenizer.from_pretrained(model_dir)
-        self.coll = Collator(self.tok)
+        cfg = {}
+        if os.path.exists(os.path.join(model_dir, CONFIG)):
+            with open(os.path.join(model_dir, CONFIG)) as f:
+                cfg = json.load(f)
+        self.ctx_chars = cfg.get("ctx_chars", CTX_CHARS)
+        self.coll = Collator(self.tok, cfg.get("ctx_tokens", MAX_CTX))
         self.model = Model(base)
         self.model.load_state_dict(torch.load(weights, map_location="cpu"))
         self.model.to(self.dev).eval()
@@ -377,7 +399,7 @@ class Converter:
         return self.nbest(context, reading, 1)[0][1]
 
     def nbest(self, context, reading, k):
-        ex = self.builder.example(context, reading, None)
+        ex = self.builder.example(context[-self.ctx_chars:] if self.ctx_chars else "", reading, None)
         with torch.inference_mode():
             # 2 回目以降は、前の回の答えを下書きにして読み直す
             for _ in range(self.passes - 1):
@@ -405,6 +427,10 @@ def main():
     ap.add_argument("--dev-size", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--ctx-tokens", type=int, default=MAX_CTX, help="encoder に入れる前の文脈のトークン数の上限")
+    ap.add_argument("--ctx-chars", type=int, default=CTX_CHARS, help="学習の例に付ける前の文脈の文字数の上限")
+    ap.add_argument("--score-reg", type=float, default=0.0,
+                    help="encoder 由来の辺の点数の 2 乗の平均に掛ける罰則(点数の膨らみを抑える。例 1e-4)")
     ap.add_argument("--ema", type=float, default=0.0, help="重みの移動平均(EMA)の減衰。0 で使わない。使うと ema.pt に保存")
     ap.add_argument("--save-every", type=int, default=0, help="この歩数ごとに再開用の train_state.pt を保存。0 で保存しない")
     ap.add_argument("--keep-at", default="", help="この歩数(カンマ区切り)の重みを step<N>-last.pt / step<N>-ema.pt として残す")
@@ -414,13 +440,14 @@ def main():
     torch.manual_seed(args.seed)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     tok = AutoTokenizer.from_pretrained(args.base)
-    coll = Collator(tok)
+    coll = Collator(tok, args.ctx_tokens)
     model = Model(args.base, args.draft_bias)
     if args.init:
         model.load_state_dict(torch.load(args.init, map_location="cpu"))
     model = model.to(dev).train()
     train = sorted(glob.glob(os.path.join(args.data, "train-*.jsonl.gz")))
-    dev_exs = dev_examples(sorted(glob.glob(os.path.join(args.data, "dev-*.jsonl.gz")))[0], args.dev_size)
+    dev_exs = dev_examples(sorted(glob.glob(os.path.join(args.data, "dev-*.jsonl.gz")))[0], args.dev_size,
+                           max_ctx=args.ctx_chars)
     enc_params = list(model.enc.parameters())
     enc_ids = {id(p) for p in enc_params}
     head_params = [p for p in model.parameters() if id(p) not in enc_ids]
@@ -458,7 +485,8 @@ def main():
         torch.save(sd, tmp)
         os.replace(tmp, os.path.join(args.out, name))
 
-    loader = torch.utils.data.DataLoader(Stream(train, args.batch, args.seed, tok, args.noisy_draft, resume=resume),
+    loader = torch.utils.data.DataLoader(Stream(train, args.batch, args.seed, tok, args.noisy_draft,
+                                                max_ctx=args.ctx_chars, ctx_tokens=args.ctx_tokens, resume=resume),
                                          batch_size=None, num_workers=args.workers,
                                          persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers else None)
@@ -466,13 +494,18 @@ def main():
     tok.save_pretrained(args.out)
     with open(os.path.join(args.out, "base.txt"), "w") as f:
         f.write(args.base)
+    with open(os.path.join(args.out, CONFIG), "w") as f:
+        json.dump({"ctx_tokens": args.ctx_tokens, "ctx_chars": args.ctx_chars, "score_reg": args.score_reg,
+                   "fixed_forced_edges": True}, f)
     for step, batch in enumerate(loader, start + 1):
         w, *where = batch.pop("_pos")
         pos[w] = tuple(where)
         batch = to_device(batch, dev)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev == "cuda"):
-            scores = model.edge_scores(batch)
+            scores, raw = model.edge_scores(batch, with_raw=True)
         loss = crf_loss(batch, scores.float())
+        if args.score_reg:
+            loss = loss + args.score_reg * raw.float().pow(2).mean()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
