@@ -9,8 +9,11 @@ set -u
 REPO=${HF_REPO:-miyamoto9265/exner-broca-train}
 RUN=${RUN:-v2-dj-75k}
 STEPS=${STEPS:-75000}
-BATCH=${BATCH:-64}
+BATCH=${BATCH:-32}  # 64 does not fit in 24 GB with the 192-token context (32 uses 18.9 GB)
 LR=${LR:-5e-5}
+CTX_TOKENS=${CTX_TOKENS:-192}
+CTX_CHARS=${CTX_CHARS:-256}
+RESET=${RESET:-0}  # 1 = discard a local/HF checkpoint of this run and start over
 SEED=${SEED:-1}
 INIT=${INIT:-runs/v1-dj-300k/last.pt}  # start from the v1 weights (same parameters); empty = from the base model
 SYNC_MIN=${SYNC_MIN:-60}
@@ -35,8 +38,8 @@ touch $W/code/nul
 # train-0002 has only 803 docs and is left out, as in werni-v1-dj
 mkdir -p $W/data && ln -sf $W/hf/dejerine-v2-alpha/train-0000.jsonl.gz $W/hf/dejerine-v2-alpha/train-0001.jsonl.gz \
   $W/hf/dejerine-v2-alpha/dev-0000.jsonl.gz $W/data/
-O=$W/out/$RUN; mkdir -p $O
-if [ ! -f $O/train_state.pt ]; then
+O=$W/out/$RUN; [ "$RESET" = 1 ] && rm -rf $O; mkdir -p $O
+if [ ! -f $O/train_state.pt ] && [ "$RESET" != 1 ]; then
   hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "runs/$RUN/*" -q 2>/dev/null
   if [ -f $W/hf/runs/$RUN/train_state.pt ] && [ ! -f $W/hf/runs/$RUN/DONE ]; then
     echo "[onstart] taking the last checkpoint from HF runs/$RUN"; cp $W/hf/runs/$RUN/* $O/; rm -rf $W/hf/runs
@@ -55,11 +58,11 @@ train() {
   ( cd $W/code && PYTHONIOENCODING=utf-8 python tools/train_werni.py --data $W/data --out $O \
       --steps $STEPS --batch $BATCH --seed $SEED --lr $LR $INIT_ARG --head-lr 1e-3 --draft-bias 10 --noisy-draft 0.3 --workers $NW \
       --ema 0.9998 --eval-every 5000 --save-every 5000 --keep-at 50000,100000 --resume \
-      --ctx-tokens 192 --ctx-chars 256 --score-reg 1e-4 \
+      --ctx-tokens $CTX_TOKENS --ctx-chars $CTX_CHARS --score-reg 1e-4 \
       >> $O/train.log 2>&1; echo "exit $? $(date -u)" > $O/EXIT )
-  if ! grep -q "^exit 0 " $O/EXIT && grep -qi "out of memory" $O/train.log && [ "$BATCH" = 64 ] && [ ! -f $O/train_state.pt ]; then
-    echo "[onstart] batch 64 ran out of memory; restarting with batch 32 and $((STEPS*2)) steps"
-    BATCH=32; STEPS=$((STEPS*2)); rm -f $O/EXIT; mv $O/train.log $O/train-oom.log
+  if ! grep -q "^exit 0 " $O/EXIT && grep -qi "out of memory" $O/train.log && [ "$BATCH" -ge 32 ] && [ ! -f $O/train_state.pt ]; then
+    echo "[onstart] batch $BATCH ran out of memory; restarting with batch $((BATCH/2)) and $((STEPS*2)) steps"
+    BATCH=$((BATCH/2)); STEPS=$((STEPS*2)); rm -f $O/EXIT; mv $O/train.log $O/train-oom.log
     train
   fi
 }
