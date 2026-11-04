@@ -1,6 +1,6 @@
 #!/bin/bash
 # vast.ai onstart script: Werni v2 run on Dejerine v2 (v2-dj-150k): forced edges fixed at 0, score penalty,
-# context 192 tokens / 256 chars, batch 64, started from the v1-dj-300k weights.
+# context 96 tokens / 128 chars, batch 32, 75k steps, started from the v1-dj-300k weights.
 # If batch 64 runs out of GPU memory in the first minutes, restarts with batch 32 and twice the steps.
 # Needs HF_TOKEN (write access to the private dataset repo) in the vast account env.
 # Resumes from the local out dir, else from HF runs/$RUN/train_state.pt (a restart on another machine).
@@ -11,8 +11,8 @@ RUN=${RUN:-v2-dj-75k}
 STEPS=${STEPS:-75000}
 BATCH=${BATCH:-32}  # 64 does not fit in 24 GB with the 192-token context (32 uses 18.9 GB)
 LR=${LR:-5e-5}
-CTX_TOKENS=${CTX_TOKENS:-192}
-CTX_CHARS=${CTX_CHARS:-256}
+CTX_TOKENS=${CTX_TOKENS:-96}
+CTX_CHARS=${CTX_CHARS:-128}
 RESET=${RESET:-0}  # 1 = discard a local/HF checkpoint of this run and start over
 SEED=${SEED:-1}
 INIT=${INIT:-runs/v1-dj-300k/last.pt}  # start from the v1 weights (same parameters); empty = from the base model
