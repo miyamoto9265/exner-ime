@@ -221,7 +221,7 @@ class Systems:
                 from train_werni import Converter as WerniConverter
                 path, _, passes = system[6:].partition("@")  # werni:<フォルダー>@2 で 2 回読み直す
                 self.werni_model, self.werni_dir = WerniConverter(path, passes=int(passes or 1)), system[6:]
-            return self.werni_model.convert(context[-64:], reading), []
+            return self.werni_model.convert(context, reading), []  # 文脈の長さはモデルの設定で切る
         if system in EXTERNAL:
             return self.external(system, context, reading), []
         if system.startswith("zenz-"):
