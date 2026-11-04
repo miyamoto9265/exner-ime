@@ -238,9 +238,11 @@ class Builder:
 
 
 class Stream(torch.utils.data.IterableDataset):
-    def __init__(self, paths, batch, seed, tok, noisy_draft, max_ctx=64):
+    def __init__(self, paths, batch, seed, tok, noisy_draft, max_ctx=64, resume=None):
         self.paths, self.batch, self.seed, self.tok = paths, batch, seed, tok
         self.noisy_draft, self.max_ctx = noisy_draft, max_ctx
+        # 再開用: ワーカー番号 → 最後に渡したバッチの (周回, ファイルの順番, 行)。そこまでは読み飛ばす
+        self.resume = resume or {}
 
     def __iter__(self):
         info = torch.utils.data.get_worker_info()
@@ -251,12 +253,20 @@ class Stream(torch.utils.data.IterableDataset):
         paths = list(self.paths) if stride else list(self.paths[wid::nw])
         rng = random.Random(self.seed * 1000 + wid)
         builder, coll, buf = Builder(self.noisy_draft), Collator(self.tok), []
+        # ファイルの順番は周回ごとに別の乱数で決める(例の作り方で乱数を使っても、再開時に同じ順番になるように)
+        order_rng = random.Random(self.seed * 1000 + wid + 500)
+        skip = tuple(self.resume.get(wid, (-1, -1, -1)))
+        epoch = 0
         while True:
-            rng.shuffle(paths)
-            for p in paths:
+            order_rng.shuffle(paths)
+            for pi, p in enumerate(paths):
+                if (epoch, pi) < skip[:2]:
+                    continue
                 with gzip.open(p, "rt", encoding="utf-8") as f:
                     for li, line in enumerate(f):
                         if stride and li % nw != wid:
+                            continue
+                        if (epoch, pi, li) <= skip:
                             continue
                         sents = json.loads(line)["sents"]
                         for i, (_, r) in enumerate(sents):
@@ -272,7 +282,10 @@ class Stream(torch.utils.data.IterableDataset):
                             rng.shuffle(buf)
                             while len(buf) >= self.batch:
                                 b, buf = buf[:self.batch], buf[self.batch:]
-                                yield coll(b)
+                                out = coll(b)
+                                out["_pos"] = (wid, epoch, pi, li)
+                                yield out
+            epoch += 1
 
 
 def dev_examples(path, limit, seed=0, max_ctx=64):
@@ -345,14 +358,18 @@ class Converter:
     """学習したモデルで変換する(tools/eval_sentence.py の werni:<フォルダー> から使う)。"""
 
     def __init__(self, model_dir, device=None, passes=1):
+        """model_dir はフォルダー(model.pt を使う)か、その中の重みのファイル(例: models/x/ema.pt)。"""
         self.passes = passes
+        weights = os.path.join(model_dir, "model.pt")
+        if model_dir.endswith(".pt"):
+            weights, model_dir = model_dir, os.path.dirname(model_dir)
         with open(os.path.join(model_dir, "base.txt")) as f:
             base = f.read().strip()
         self.dev = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.tok = AutoTokenizer.from_pretrained(model_dir)
         self.coll = Collator(self.tok)
         self.model = Model(base)
-        self.model.load_state_dict(torch.load(os.path.join(model_dir, "model.pt"), map_location="cpu"))
+        self.model.load_state_dict(torch.load(weights, map_location="cpu"))
         self.model.to(self.dev).eval()
         self.builder = Builder()
 
@@ -388,6 +405,10 @@ def main():
     ap.add_argument("--dev-size", type=int, default=1000)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--workers", type=int, default=6)
+    ap.add_argument("--ema", type=float, default=0.0, help="重みの移動平均(EMA)の減衰。0 で使わない。使うと ema.pt に保存")
+    ap.add_argument("--save-every", type=int, default=0, help="この歩数ごとに再開用の train_state.pt を保存。0 で保存しない")
+    ap.add_argument("--keep-at", default="", help="この歩数(カンマ区切り)の重みを step<N>-last.pt / step<N>-ema.pt として残す")
+    ap.add_argument("--resume", action="store_true", help="--out の train_state.pt があれば、そこから続ける")
     ap.add_argument("--init", default="", help="前の学習の重み(model.pt)から始める。データの順を変えるため --seed も変える")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
@@ -406,17 +427,48 @@ def main():
     opt = torch.optim.AdamW([{"params": enc_params, "lr": args.lr}, {"params": head_params, "lr": args.head_lr}],
                             weight_decay=0.01)
     sched = get_linear_schedule_with_warmup(opt, int(args.steps * 0.05), args.steps)
-    acc, draft_acc = evaluate(model, coll, dev_exs[:200], dev)
-    print(f"学習前 dev {acc:.1%}(下書きのまま {draft_acc:.1%}、{len(dev_exs)} 文中 200 文)", flush=True)
-    loader = torch.utils.data.DataLoader(Stream(train, args.batch, args.seed, tok, args.noisy_draft), batch_size=None,
-                                         num_workers=args.workers, persistent_workers=args.workers > 0,
-                                         prefetch_factor=4 if args.workers else None)
-    t0, loss_sum, best = time.perf_counter(), 0.0, -1.0
     os.makedirs(args.out, exist_ok=True)
+    state_path = os.path.join(args.out, "train_state.pt")
+    ema = [p.detach().float().clone() for p in model.parameters()] if args.ema else None
+    start, best, resume = 0, -1.0, None
+    if args.resume and os.path.exists(state_path):
+        st = torch.load(state_path, map_location="cpu", weights_only=False)
+        model.load_state_dict(st["model"])
+        opt.load_state_dict(st["opt"])
+        sched.load_state_dict(st["sched"])
+        if ema is not None and st.get("ema") is not None:
+            for e, v in zip(ema, st["ema"]):
+                e.copy_(v)
+        start, best, resume = st["step"], st["best"], st["pos"]
+        print(f"{start} 歩目から再開(dev 最高 {best:.1%}、読んだ位置 {resume})", flush=True)
+    else:
+        acc, draft_acc = evaluate(model, coll, dev_exs[:200], dev)
+        print(f"学習前 dev {acc:.1%}(下書きのまま {draft_acc:.1%}、{len(dev_exs)} 文中 200 文)", flush=True)
+    keep_at = {int(x) for x in args.keep_at.split(",") if x}
+    params = list(model.parameters())
+
+    names = [n for n, _ in model.named_parameters()]
+
+    def ema_state():
+        sd = model.state_dict()
+        return {**sd, **{n: e.to(sd[n].dtype) for n, e in zip(names, ema)}}
+
+    def save(name, sd):
+        tmp = os.path.join(args.out, name + ".tmp")
+        torch.save(sd, tmp)
+        os.replace(tmp, os.path.join(args.out, name))
+
+    loader = torch.utils.data.DataLoader(Stream(train, args.batch, args.seed, tok, args.noisy_draft, resume=resume),
+                                         batch_size=None, num_workers=args.workers,
+                                         persistent_workers=args.workers > 0,
+                                         prefetch_factor=4 if args.workers else None)
+    t0, loss_sum, pos = time.perf_counter(), 0.0, dict(resume or {})
     tok.save_pretrained(args.out)
     with open(os.path.join(args.out, "base.txt"), "w") as f:
         f.write(args.base)
-    for step, batch in enumerate(loader, 1):
+    for step, batch in enumerate(loader, start + 1):
+        w, *where = batch.pop("_pos")
+        pos[w] = tuple(where)
         batch = to_device(batch, dev)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev == "cuda"):
             scores = model.edge_scores(batch)
@@ -426,6 +478,9 @@ def main():
         opt.step()
         sched.step()
         opt.zero_grad(set_to_none=True)
+        if ema is not None:
+            with torch.no_grad():
+                torch._foreach_lerp_(ema, [p.detach().float() for p in params], 1.0 - args.ema)
         loss_sum += loss.item()
         if step % 100 == 0:
             print(f"{step}/{args.steps} 損失 {loss_sum / 100:.4f} {time.perf_counter() - t0:.0f}s", flush=True)
@@ -433,13 +488,29 @@ def main():
         if step % args.eval_every == 0 or step == args.steps:
             acc, draft_acc = evaluate(model, coll, dev_exs, dev)
             print(f"  dev 文正解率 {acc:.1%}(下書きのまま {draft_acc:.1%})", flush=True)
-            torch.save(model.state_dict(), os.path.join(args.out, "last.pt"))
+            save("last.pt", model.state_dict())
             if acc > best:
                 best = acc
-                torch.save(model.state_dict(), os.path.join(args.out, "model.pt"))
-                print(f"  dev の最高を更新したので model.pt に保存", flush=True)
+                save("model.pt", model.state_dict())
+                print("  dev の最高を更新したので model.pt に保存", flush=True)
+            if ema is not None:
+                save("ema.pt", ema_state())
+        if step in keep_at:
+            save(f"step{step}-last.pt", model.state_dict())
+            if ema is not None:
+                save(f"step{step}-ema.pt", ema_state())
+        if args.save_every and (step % args.save_every == 0 or step == args.steps):
+            save("train_state.pt", {"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
+                                    "ema": ema, "step": step, "best": best, "pos": pos})
         if step >= args.steps:
             break
+    if ema is not None:
+        # 最後に EMA の重みでも dev を測る(重みを入れ替えて測り、元に戻す)
+        raw = {k: v.clone() for k, v in model.state_dict().items()}
+        model.load_state_dict(ema_state())
+        acc, _ = evaluate(model, coll, dev_exs, dev)
+        print(f"  EMA の dev 文正解率 {acc:.1%}", flush=True)
+        model.load_state_dict(raw)
     print("wrote", args.out)
 
 
