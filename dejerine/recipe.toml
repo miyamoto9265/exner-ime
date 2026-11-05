@@ -168,7 +168,7 @@ license = "CC-BY-4.0 / ODC-BY-1.0"
 license_note = "文書ごとに親の出典(nwc2010 は CC BY 4.0、fineweb2・ja_cc は ODC-BY と Common Crawl の利用規約)"
 kind = "casual"
 from = ["nwc2010", "ja_cc", "fineweb2"]
-min_casual = 0.3
+min_casual = 0.25
 
 # 会話コーパス(v3)。人どうしの雑談と用件の対話。小さいので繰り返す(max_epochs まで)。
 # best_effort: 全体の量を決めない(足りなければ繰り返しの上限まで使い、比率を下回る)
