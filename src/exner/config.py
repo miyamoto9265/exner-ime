@@ -19,6 +19,7 @@ DEFAULTS = {
     "ai_enabled": True,  # 手元のモデルで、文脈に合う順に並べ替える
     "start_on": True,    # 日本語入力から始める
     "welcomed": False,
+    "conv_log": True,    # 変換を記録する (convlog.py)。Exner は公開していないので、文章もそのまま残す
 }
 
 
@@ -53,7 +54,7 @@ class Settings:
 
 
 def setup_logging():
-    """エラーだけを記録する。入力した文章は書かない。"""
+    """エラーなどを exner.log に書く。入力した文章は書かない(変換の記録は convlog.py)。"""
     os.makedirs(LOCAL, exist_ok=True)
     handler = RotatingFileHandler(LOG_PATH, maxBytes=512_000, backupCount=1, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
