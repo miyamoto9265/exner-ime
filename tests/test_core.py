@@ -355,6 +355,19 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual((r[1]["prev"]["text"], r[1]["prev"]["intact"]), ("か", False))
         self.assertEqual((r[2]["prev"]["text"], r[2]["prev"]["intact"]), ("さ", True))
 
+    def test_keys_after_commit_are_counted(self):
+        self.app.type("ka")
+        self.app.key(0x0D)
+        self.app.key(0x08)  # BackSpace はアプリにそのまま届く
+        self.app.doc = self.app.doc[:-1]
+        self.app.key(0x5A, 2)  # Ctrl+Z
+        self.app.type("sa")
+        self.app.key(0x0D)
+        r = self.records()
+        after = r[1]["prev"]["after"]
+        self.assertEqual((after["bs"], after["del"], after["undo"]), (1, 0, 1))
+        self.assertIn("title", r[1])
+
     def test_disabled_writes_nothing(self):
         self.history.enabled = lambda: False
         self.app.type("ka")

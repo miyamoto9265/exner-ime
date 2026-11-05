@@ -44,6 +44,17 @@ def app_name(client):
     return None
 
 
+def window_title():
+    """いま前にあるウィンドウの題名(文書名やサイト名が分かる)。分からなければ None。"""
+    try:
+        u32 = ctypes.windll.user32
+        buf = ctypes.create_unicode_buffer(512)
+        u32.GetWindowTextW(u32.GetForegroundWindow(), buf, 512)
+        return buf.value
+    except (AttributeError, OSError):
+        return None
+
+
 class History:
     """書き込みは専用のスレッドで行い、キー処理を待たせない。"""
 

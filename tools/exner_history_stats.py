@@ -85,6 +85,10 @@ def main():
     nxt = [r["prev"]["intact"] for r in recs if r.get("prev") and r["prev"]["intact"] is not None
            and r["prev"]["ago_ms"] < 60_000]
     print(f"確定の後 1 分以内の次の入力 {len(nxt)}: 前の確定が文書の末尾に残っていない {pct([not x for x in nxt])}")
+    aft = [r["prev"]["after"] for r in recs if r.get("prev") and r["prev"].get("after") is not None]
+    if aft:
+        print(f"確定の後、次の入力までに BackSpace {pct([a['bs'] > 0 for a in aft])}、Delete {pct([a['del'] > 0 for a in aft])}、"
+              f"Ctrl+Z {pct([a['undo'] > 0 for a in aft])}")
     cms = [c["cands_ms"] for r in recs for c in r["convs"] if c.get("cands_ms") is not None and not c["ready"]]
     ams = [c["ai_ms"] for r in recs for c in r["convs"] if c.get("ai_ms") is not None]
     ready = [c["ready"] for r in recs for c in r["convs"]]
@@ -99,8 +103,10 @@ def main():
         with open(args.misses, "w", encoding="utf-8") as f:
             by_next = {}
             for a, b in zip(recs, recs[1:]):
-                if b.get("prev") and b["prev"]["intact"] is False and b["client"] == a["client"]:
-                    by_next[id(a)] = b["doc"]
+                if b.get("prev") and b["client"] == a["client"]:
+                    after = b["prev"].get("after") or {}
+                    if b["prev"]["intact"] is False or after.get("bs") or after.get("del") or after.get("undo"):
+                        by_next[id(a)] = (b["doc"], after or None)
             for r in conv:
                 why = []
                 if any(s["idx"] for s in r["segments"]):
@@ -115,7 +121,8 @@ def main():
                     f.write(json.dumps({"why": why, "time": r["time"], "app": r.get("app"), "context": r["context"],
                                         "reading": "".join(s["reading"] for s in r["segments"]), "text": r["text"],
                                         "first": "".join(s["cands"][0] for s in r["segments"]),  # 表示の 1 位
-                                        "segments": r["segments"], "doc_after": by_next.get(id(r))},
+                                        "segments": r["segments"], "doc_after": by_next.get(id(r), (None,))[0],
+                                        "keys_after": by_next.get(id(r), (None, None))[1]},
                                        ensure_ascii=False) + "\n")
                     n += 1
         print(f"変換ミスらしい入力 {n} 件を書き出した")
