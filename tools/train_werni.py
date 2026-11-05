@@ -38,14 +38,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 from exner import converter  # noqa: E402
 from lattice import FALLBACK_COST, LatticeBuilder, add_number_edges, gold_dag  # noqa: E402
-from train_alpha import make_example  # noqa: E402
+from train_alpha import END_PUNCT, make_example  # noqa: E402
 from train_lattice import crf_loss, kbest, to_device, viterbi  # noqa: E402
 
 BASE = "sbintuitions/modernbert-ja-310m"
 MAX_CTX = 48          # 前の文脈のトークン数(既定。--ctx-tokens で変える)
 CTX_CHARS = 64        # 学習の例に付ける前の文脈の文字数(既定。--ctx-chars で変える)
 CONFIG = "werni_config.json"  # 文脈の長さなど、変換にも要る設定を学習の出力に残す
-MAX_READING = 64      # 読みの文字数(これより長い例は学習に使わない)
+MAX_READING = 64      # 読みの文字数の既定の上限(--max-reading で変える。超えた例は使わないか、--split-long で分ける)
 MAX_SEG = 64          # 対応の埋め込みの数(下書きの語の数の上限)
 MAX_WORD_TOKENS = 8
 
@@ -255,10 +255,63 @@ class Builder:
         return {"ctx": ctx, "reading": reading, "gold": gold, "edges": edges, "dag": dag, "draft": draft}
 
 
+def split_examples(sents, i, rng, max_ctx, max_reading):
+    """sents[i] から (文脈, 読み, 表記) を作り、読みが max_reading 字を超えたら語の切れ目で分ける。
+    分けた後ろの断片では、その前の語を文脈に回す。断片の長さは max_reading//2〜max_reading 字で揺らす
+    (ちょうど上限の断片ばかりにしないため)。1 語で上限を超える断片は使わない。
+    文脈の付け方(12% は文の中の前の部分だけ、それ以外は前の文も足して長さを揺らす)は make_example と同じ。"""
+    surf, read = sents[i][0].split("|"), sents[i][1].split("|")
+    if len(surf) != len(read):
+        return []
+    if rng.random() < 0.15 and i + 1 < len(sents) and sents[i + 1][1]:
+        s2, r2 = sents[i + 1][0].split("|"), sents[i + 1][1].split("|")
+        if len(s2) == len(r2):
+            surf, read = surf + s2, read + r2
+    head = ""
+    r = rng.random()
+    if r < 0.3 and len(surf) > 2:
+        cut = rng.randrange(1, len(surf) - 1)
+        head, surf, read = "".join(surf[:cut]), surf[cut:], read[cut:]
+    r = rng.random()
+    if r < 0.3 and len(surf) > 2:
+        cut = rng.randrange(1, len(surf))
+        surf, read = surf[:cut], read[:cut]
+    elif r < 0.6 and surf[-1] in END_PUNCT and read[-1] == surf[-1]:
+        surf, read = surf[:-1], read[:-1]
+    if not surf or len("".join(read)) > 96 or len("".join(surf)) > 96:
+        return []
+    # 語の切れ目で断片に分ける
+    chunks, cur, n = [], [], 0
+    limit = max_reading if len("".join(read)) <= max_reading else rng.randint(max(1, max_reading // 2), max_reading)
+    for w in range(len(surf)):
+        k = len(read[w])
+        if cur and n + k > limit:
+            chunks.append(cur)
+            cur, n = [], 0
+            limit = rng.randint(max(1, max_reading // 2), max_reading)
+        cur.append(w)
+        n += k
+    if cur:
+        chunks.append(cur)
+    no_prev = rng.random() < 0.12
+    prev = "" if no_prev else "".join(s[0].replace("|", "") for s in sents[max(0, i - 8):i])
+    n_ctx = max_ctx if rng.random() < 0.6 else rng.randrange(0, max_ctx + 1)
+    out, before = [], head
+    for c in chunks:
+        surface, reading = "".join(surf[w] for w in c), "".join(read[w] for w in c)
+        if surface and len(reading) <= max_reading:
+            ctx = before if no_prev else (prev + before)[-n_ctx:] if n_ctx else ""
+            out.append((ctx, reading, surface))
+        before += surface
+    return out
+
+
 class Stream(torch.utils.data.IterableDataset):
-    def __init__(self, paths, batch, seed, tok, noisy_draft, max_ctx=CTX_CHARS, ctx_tokens=MAX_CTX, resume=None):
+    def __init__(self, paths, batch, seed, tok, noisy_draft, max_ctx=CTX_CHARS, ctx_tokens=MAX_CTX, resume=None,
+                 max_reading=MAX_READING, split_long=False):
         self.paths, self.batch, self.seed, self.tok = paths, batch, seed, tok
         self.noisy_draft, self.max_ctx, self.ctx_tokens = noisy_draft, max_ctx, ctx_tokens
+        self.max_reading, self.split_long = max_reading, split_long
         # 再開用: ワーカー番号 → 最後に渡したバッチの (周回, ファイルの順番, 行)。そこまでは読み飛ばす
         self.resume = resume or {}
 
@@ -290,12 +343,10 @@ class Stream(torch.utils.data.IterableDataset):
                         for i, (_, r) in enumerate(sents):
                             if not r:
                                 continue
-                            ex = make_example(sents, i, rng, self.max_ctx)
-                            if not ex or len(ex[1]) > MAX_READING:
-                                continue
-                            ex = builder.example(*ex, rng=rng)
-                            if ex:
-                                buf.append(ex)
+                            for ex in examples_of(sents, i, rng, self.max_ctx, self.max_reading, self.split_long):
+                                ex = builder.example(*ex, rng=rng)
+                                if ex:
+                                    buf.append(ex)
                         if len(buf) >= self.batch * 32:
                             rng.shuffle(buf)
                             while len(buf) >= self.batch:
@@ -306,15 +357,22 @@ class Stream(torch.utils.data.IterableDataset):
             epoch += 1
 
 
-def dev_examples(path, limit, seed=0, max_ctx=CTX_CHARS):
+def examples_of(sents, i, rng, max_ctx, max_reading=MAX_READING, split_long=False):
+    """sents[i] から作る学習の例のリスト。split_long なら長い読みを分け、そうでなければ長い例は捨てる。"""
+    if split_long:
+        return split_examples(sents, i, rng, max_ctx, max_reading)
+    ex = make_example(sents, i, rng, max_ctx)
+    return [ex] if ex and len(ex[1]) <= max_reading else []
+
+
+def dev_examples(path, limit, seed=0, max_ctx=CTX_CHARS, max_reading=MAX_READING, split_long=False):
     rng, builder, out = random.Random(seed), Builder(), []
     with gzip.open(path, "rt", encoding="utf-8") as f:
         for line in f:
             sents = json.loads(line)["sents"]
             for i, (_, r) in enumerate(sents):
                 if r and rng.random() < 0.2:
-                    ex = make_example(sents, i, rng, max_ctx)
-                    if ex and len(ex[1]) <= MAX_READING:
+                    for ex in examples_of(sents, i, rng, max_ctx, max_reading, split_long):
                         ex = builder.example(*ex)
                         if ex:
                             out.append(ex)
@@ -375,9 +433,10 @@ def evaluate(model, coll, exs, dev):
 class Converter:
     """学習したモデルで変換する(tools/eval_sentence.py の werni:<フォルダー> から使う)。"""
 
-    def __init__(self, model_dir, device=None, passes=1, cost_mult=1.0):
+    def __init__(self, model_dir, device=None, passes=1, cost_mult=1.0, max_reading=None):
         """model_dir はフォルダー(model.pt を使う)か、その中の重みのファイル(例: models/x/ema.pt)。
-        cost_mult は Mozc のコスト項の倍率(分析用。0 で頭だけの採点)。"""
+        cost_mult は Mozc のコスト項の倍率(分析用。0 で頭だけの採点)。
+        max_reading は読みを分ける上限の字数(既定は学習の設定。--split-long で学習したモデルだけ分ける。0 で分けない)。"""
         self.passes, self.cost_mult = passes, cost_mult
         weights = os.path.join(model_dir, "model.pt")
         if model_dir.endswith(".pt"):
@@ -391,6 +450,9 @@ class Converter:
             with open(os.path.join(model_dir, CONFIG)) as f:
                 cfg = json.load(f)
         self.ctx_chars = cfg.get("ctx_chars", CTX_CHARS)
+        if max_reading is None:
+            max_reading = cfg.get("max_reading", 0) if cfg.get("split_long") else 0
+        self.max_reading = max_reading
         self.coll = Collator(self.tok, cfg.get("ctx_tokens", MAX_CTX))
         self.model = Model(base)
         self.model.load_state_dict(torch.load(weights, map_location="cpu"))
@@ -403,7 +465,29 @@ class Converter:
     def convert(self, context, reading):
         return self.nbest(context, reading, 1)[0][1]
 
+    def chunks(self, reading):
+        """読みを Mozc の下書きの切れ目で max_reading 字以内の断片に分ける(1 語で超えるものはそのまま)。"""
+        if not self.max_reading or len(reading) <= self.max_reading:
+            return [reading]
+        out, start, last = [], 0, 0
+        for s, e, _ in self.builder.drafter.best(reading):
+            if e - start > self.max_reading and last > start:
+                out.append(reading[start:last])
+                start = last
+            last = e
+        out.append(reading[start:])
+        return out
+
     def nbest(self, context, reading, k):
+        """長い読みは断片に分け、前から順に 1 位で確定して文脈に足しながら変換する(最後の断片だけ k 位まで)。"""
+        parts = self.chunks(reading)
+        head = ""
+        for part in parts[:-1]:
+            best = self.nbest_one(context + head, part, 1)[0][1]
+            head += best
+        return [(sc, head + text) for sc, text in self.nbest_one(context + head, parts[-1], k)]
+
+    def nbest_one(self, context, reading, k):
         ex = self.builder.example(context[-self.ctx_chars:] if self.ctx_chars else "", reading, None)
         with torch.inference_mode():
             # 2 回目以降は、前の回の答えを下書きにして読み直す
@@ -434,6 +518,9 @@ def main():
     ap.add_argument("--workers", type=int, default=6)
     ap.add_argument("--ctx-tokens", type=int, default=MAX_CTX, help="encoder に入れる前の文脈のトークン数の上限")
     ap.add_argument("--ctx-chars", type=int, default=CTX_CHARS, help="学習の例に付ける前の文脈の文字数の上限")
+    ap.add_argument("--max-reading", type=int, default=MAX_READING, help="学習の例の読みの文字数の上限")
+    ap.add_argument("--split-long", action="store_true",
+                    help="上限を超える読みを語の切れ目で分けて使う(前の部分は文脈へ)。推論でも同じ上限で分ける")
     ap.add_argument("--score-reg", type=float, default=0.0,
                     help="encoder 由来の辺の点数の 2 乗の平均に掛ける罰則(点数の膨らみを抑える。例 1e-4)")
     ap.add_argument("--nocost-loss", type=float, default=0.0,
@@ -456,7 +543,7 @@ def main():
     model = model.to(dev).train()
     train = sorted(glob.glob(os.path.join(args.data, "train-*.jsonl.gz")))
     dev_exs = dev_examples(sorted(glob.glob(os.path.join(args.data, "dev-*.jsonl.gz")))[0], args.dev_size,
-                           max_ctx=args.ctx_chars)
+                           max_ctx=args.ctx_chars, max_reading=args.max_reading, split_long=args.split_long)
     enc_params = list(model.enc.parameters())
     enc_ids = {id(p) for p in enc_params}
     if args.freeze_cost:
@@ -497,7 +584,8 @@ def main():
         os.replace(tmp, os.path.join(args.out, name))
 
     loader = torch.utils.data.DataLoader(Stream(train, args.batch, args.seed, tok, args.noisy_draft,
-                                                max_ctx=args.ctx_chars, ctx_tokens=args.ctx_tokens, resume=resume),
+                                                max_ctx=args.ctx_chars, ctx_tokens=args.ctx_tokens, resume=resume,
+                                                max_reading=args.max_reading, split_long=args.split_long),
                                          batch_size=None, num_workers=args.workers,
                                          persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers else None)
@@ -508,7 +596,8 @@ def main():
     with open(os.path.join(args.out, CONFIG), "w") as f:
         json.dump({"ctx_tokens": args.ctx_tokens, "ctx_chars": args.ctx_chars, "score_reg": args.score_reg,
                    "nocost_loss": args.nocost_loss, "freeze_cost": args.freeze_cost,
-                   "fixed_forced_edges": True}, f)
+                   "fixed_forced_edges": True, "max_reading": args.max_reading,
+                   "split_long": args.split_long}, f)
     for step, batch in enumerate(loader, start + 1):
         w, *where = batch.pop("_pos")
         pos[w] = tuple(where)
