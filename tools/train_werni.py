@@ -438,6 +438,8 @@ def main():
                     help="encoder 由来の辺の点数の 2 乗の平均に掛ける罰則(点数の膨らみを抑える。例 1e-4)")
     ap.add_argument("--nocost-loss", type=float, default=0.0,
                     help="Mozc のコスト項を抜いた点数での CRF 損失をこの重みで足す(頭に自力で正解を選ばせる)")
+    ap.add_argument("--freeze-cost", action="store_true",
+                    help="Mozc のコスト項の係数(cost_scale)を学習しない(--nocost-loss と併用。係数を 0 に落として 2 つの損失を一致させる逃げ道を塞ぐ)")
     ap.add_argument("--ema", type=float, default=0.0, help="重みの移動平均(EMA)の減衰。0 で使わない。使うと ema.pt に保存")
     ap.add_argument("--save-every", type=int, default=0, help="この歩数ごとに再開用の train_state.pt を保存。0 で保存しない")
     ap.add_argument("--keep-at", default="", help="この歩数(カンマ区切り)の重みを step<N>-last.pt / step<N>-ema.pt として残す")
@@ -457,7 +459,9 @@ def main():
                            max_ctx=args.ctx_chars)
     enc_params = list(model.enc.parameters())
     enc_ids = {id(p) for p in enc_params}
-    head_params = [p for p in model.parameters() if id(p) not in enc_ids]
+    if args.freeze_cost:
+        model.cost_scale.requires_grad_(False)
+    head_params = [p for p in model.parameters() if id(p) not in enc_ids and p.requires_grad]
     opt = torch.optim.AdamW([{"params": enc_params, "lr": args.lr}, {"params": head_params, "lr": args.head_lr}],
                             weight_decay=0.01)
     sched = get_linear_schedule_with_warmup(opt, int(args.steps * 0.05), args.steps)
@@ -503,7 +507,7 @@ def main():
         f.write(args.base)
     with open(os.path.join(args.out, CONFIG), "w") as f:
         json.dump({"ctx_tokens": args.ctx_tokens, "ctx_chars": args.ctx_chars, "score_reg": args.score_reg,
-                   "nocost_loss": args.nocost_loss,
+                   "nocost_loss": args.nocost_loss, "freeze_cost": args.freeze_cost,
                    "fixed_forced_edges": True}, f)
     for step, batch in enumerate(loader, start + 1):
         w, *where = batch.pop("_pos")
