@@ -1,4 +1,5 @@
 import datetime
+import json
 import ctypes
 import os
 import sys
@@ -11,6 +12,7 @@ from ctypes import wintypes
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from exner import engine as engine_mod, local_lm, win32  # noqa: E402
+from exner.history import History  # noqa: E402
 from exner.config import Settings  # noqa: E402
 from exner.converter import Converter, extra_candidates, is_extra  # noqa: E402
 from exner.romaji import Romaji, to_katakana  # noqa: E402
@@ -271,6 +273,93 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.pushed[-1], "1:1")
         self.app.apply(self.e.handle("1:1", "STATE"))
         self.assertEqual(self.app.comp, "会う")
+
+
+class HistoryTest(unittest.TestCase):
+    """変換の記録(history.py)。1 回の入力が 1 行になる。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.converter = Converter()
+
+    def setUp(self):
+        self.saved = local_lm.rerank, local_lm.loading
+        local_lm.rerank = lambda ctx, segs: [None] * len(segs)
+        local_lm.loading = lambda: False
+        engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
+        settings = FakeSettings()
+        settings["ai_enabled"] = False
+        self.dir = tempfile.mkdtemp()
+        self.history = History(self.dir)
+        self.e = engine_mod.Engine(self.converter, settings, lambda what: None, lambda c: None, self.history)
+        self.app = FakeApp(self.e)
+
+    def tearDown(self):
+        local_lm.rerank, local_lm.loading = self.saved
+
+    def records(self):
+        self.history.flush()
+        out = []
+        for name in sorted(os.listdir(self.dir)):
+            with open(os.path.join(self.dir, name), encoding="utf-8") as f:
+                out += [json.loads(line) for line in f]
+        return out
+
+    def convert(self, romaji):
+        self.app.type(romaji + " ")
+        self.app.wait()
+        self.app.apply(self.e.handle("1:1", "STATE"))
+
+    def test_conversion_is_recorded(self):
+        self.app.doc = "昨日は"
+        self.convert("au")
+        self.app.key(0x20)  # 2 番目の候補
+        chosen = self.app.comp
+        self.app.key(0x0D)
+        (r,) = self.records()
+        self.assertEqual((r["kind"], r["text"], r["doc"], r["context"]), ("convert", chosen, "昨日は", "昨日は"))
+        (seg,) = r["segments"]
+        self.assertEqual((seg["reading"], seg["text"], seg["idx"], seg["picks"], seg["touched"]),
+                         ("あう", chosen, 1, 1, True))
+        self.assertEqual(seg["cands"][1], chosen)
+        self.assertEqual(len(r["keys"]), 5)  # a u Space Space Enter
+        (conv,) = r["convs"]
+        self.assertEqual((conv["readings"], conv["segs"]), (["あう"], ["あう"]))
+        self.assertIsNotNone(conv["cands_ms"])
+
+    def test_kana_cancel_and_chain(self):
+        self.app.type("ka")
+        self.app.key(0x0D)  # かなのまま確定
+        self.app.type("sa")
+        self.app.key(0x1B)  # 取り消し
+        self.app.key(0xF3)  # 英字へ(入力にならないキーは残さない)
+        self.app.key(0xF3)
+        self.convert("au")
+        self.app.type("ka")  # 変換中に次の文字: 確定して続ける
+        self.app.key(0x0D)
+        kinds = [(r["kind"], r["text"], r["chained"]) for r in self.records()]
+        self.assertEqual(kinds[:2], [("kana", "か", False), ("cancel", "", False)])
+        self.assertEqual(kinds[2][0], "convert")
+        self.assertEqual(kinds[3], ("kana", "か", True))
+
+    def test_edit_after_commit_is_noticed(self):
+        self.app.type("ka")
+        self.app.key(0x0D)
+        self.app.doc = self.app.doc[:-1]  # アプリで消した
+        self.app.type("sa")
+        self.app.key(0x0D)
+        self.app.type("ta")
+        self.app.key(0x0D)
+        r = self.records()
+        self.assertIsNone(r[0]["prev"])
+        self.assertEqual((r[1]["prev"]["text"], r[1]["prev"]["intact"]), ("か", False))
+        self.assertEqual((r[2]["prev"]["text"], r[2]["prev"]["intact"]), ("さ", True))
+
+    def test_disabled_writes_nothing(self):
+        self.history.enabled = lambda: False
+        self.app.type("ka")
+        self.app.key(0x0D)
+        self.assertEqual(self.records(), [])
 
 
 class LocalModelTest(unittest.TestCase):

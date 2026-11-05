@@ -11,6 +11,7 @@ from . import APP_NAME, local_lm, win32
 from .config import Settings, resource_path, setup_logging
 from .converter import Converter
 from .engine import Engine
+from .history import History
 from .ui import CandidateWindow, ModeFlash, SettingsWindow
 
 log = logging.getLogger(__name__)
@@ -23,7 +24,9 @@ class App:
         self.settings = Settings()
         self.queue = queue.Queue()
         self.server = win32.PipeServer(self.handle)
-        self.engine = Engine(Converter(), self.settings, lambda what: self.queue.put((what,)), self.server.push)
+        self.history = History(enabled=lambda: bool(self.settings["history_enabled"]))
+        self.engine = Engine(Converter(), self.settings, lambda what: self.queue.put((what,)), self.server.push,
+                             self.history)
         self.root = tk.Tk()
         self.root.withdraw()
         self.settings_window = None
