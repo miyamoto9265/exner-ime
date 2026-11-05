@@ -6,6 +6,7 @@
   STATE … いまの状態を返す(並べ替えの結果が後から届いたとき、入力方式が取りに来る)
 変換と並べ替えはワーカー、画面は UI スレッドで行う。
 """
+import copy
 import json
 import logging
 import os
@@ -16,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import local_lm
 from .config import DICT_PATH
-from .history import segment_record
+from .history import segment_record, window_title
 from .romaji import Romaji, to_katakana
 
 log = logging.getLogger(__name__)
@@ -67,6 +68,7 @@ class Engine:
         history: 変換の記録(history.History)。None なら記録しない。"""
         self.converter, self.settings, self.on_change, self.push = converter, settings, on_change, push
         self.history, self.trace, self.last_commit = history, None, {}
+        self.after = {}  # client → 確定のあとに押した、入力にならないキー(BackSpace・Delete・Ctrl+Z など)
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(4, thread_name_prefix="exner")
         self.enabled = bool(settings["start_on"])  # 日本語入力か英字か
@@ -101,7 +103,11 @@ class Engine:
         cmd = parts[0]
         with self.lock:
             if cmd == "TEST":
-                return "1" if self.wants(int(parts[1]), int(parts[2])) else "0"
+                vk, mods = int(parts[1]), int(parts[2])
+                want = self.wants(vk, mods)
+                if not want and not self.composing():
+                    self.note_after(client, vk, mods)
+                return "1" if want else "0"
             if cmd == "KEY":
                 if client != self.client:  # 別のアプリ・入力欄から来た: 前の入力は打ち切る
                     self.end_trace("abandon", "")
@@ -489,7 +495,10 @@ class Engine:
                       "prev": None if prev is None else {
                           "text": prev[0], "ago_ms": round((now - prev[1]) * 1000),
                           # 前に確定した文字が文書の末尾に残っているか(消した・直したなら False。文書が分からなければ None)
-                          "intact": None if doc is None else doc.endswith(prev[0])}}
+                          "intact": None if doc is None else doc.endswith(prev[0]),
+                          # 確定のあとに押したキー(アプリにそのまま届いたもの。消して打ち直したかの手がかり)
+                          "after": copy.deepcopy(self.after.get(client))},
+                      "title": window_title()}
 
     def trace_key(self, vk, mods):
         if len(self.trace["keys"]) < 2000:
@@ -516,6 +525,9 @@ class Engine:
             return
         if text:
             self.last_commit[t["client"]] = (text, time.monotonic())
+            self.after[t["client"]] = {"bs": 0, "del": 0, "undo": 0, "keys": []}
+            if len(self.after) > 100:
+                self.after.pop(next(iter(self.after)))
             if len(self.last_commit) > 100:
                 self.last_commit.pop(next(iter(self.last_commit)))
         if self.history is None:
@@ -531,6 +543,21 @@ class Engine:
         self.history.write({
             "time": t["time"], "dur_ms": round((time.monotonic() - t["t0"]) * 1000), "kind": kind, "text": text,
             "app": self.history.app(t["client"]), "client": t["client"], "chained": t.get("chained", False),
-            "context": t["context"], "doc": t["doc"], "prev": t["prev"], "ai_enabled": self.ai_enabled,
+            "title": t["title"], "context": t["context"], "doc": t["doc"], "prev": t["prev"],
+            "ai_enabled": self.ai_enabled,
             "model_loaded": not local_lm.loading(), "keys": t["keys"], "convs": convs,
             "resizes": t["resizes"], "unconverts": t["unconverts"], "segments": t["segments"]})
+
+    def note_after(self, client, vk, mods):
+        """確定のあとに押したキーを数える。アプリにそのまま届くキーは KEY が来ないので TEST で見る。"""
+        a = self.after.get(client)
+        if a is None:
+            return
+        if len(a["keys"]) < 50:
+            a["keys"].append((vk, mods))
+        if vk == VK_BACK:
+            a["bs"] += 1
+        elif vk == 0x2E:  # Delete
+            a["del"] += 1
+        elif vk == 0x5A and mods & CTRL:  # Ctrl+Z
+            a["undo"] += 1

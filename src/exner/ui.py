@@ -1,9 +1,11 @@
 """画面: 候補ウィンドウ、オン/オフの表示、設定画面。"""
+import os
 import tkinter as tk
 from tkinter import messagebox, ttk
 
 from . import APP_NAME, __version__, win32
 from .config import resource_path
+from .history import HISTORY_DIR
 
 FONT = "Yu Gothic UI"
 INK, SUBTLE, LINE, ACCENT, SELECT_BG = "#1f1f1f", "#8a8a8a", "#d4d4d4", "#2f6fdd", "#e6eefc"
@@ -174,9 +176,18 @@ class SettingsWindow:
         ttk.Separator(f).pack(fill="x", pady=14)
         ttk.Label(f, text="学習とプライバシー", style="Head.TLabel").pack(anchor="w")
         ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
-                  text="かな漢字変換と AI による並べ替えは、このPCの中だけで行います。入力した文章を外部に送ることも、"
-                       "記録することもありません。選び直した変換は、このPCに覚えておきます。").pack(anchor="w", pady=(2, 8))
+                  text="かな漢字変換と AI による並べ替えは、このPCの中だけで行います。入力した文章を外部に送ることは"
+                       "ありません。選び直した変換は、このPCに覚えておきます。").pack(anchor="w", pady=(2, 8))
         ttk.Button(f, text="覚えた変換を消去", command=self.clear_learned).pack(anchor="w")
+        ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
+                  text="変換の記録（開発用）: 打ったキー・読み・候補と選んだ順位・前の文脈・アプリ名・ウィンドウ名・"
+                       "確定後の手直しを、このPCの history フォルダに残します。外部には送りません。").pack(anchor="w", pady=(10, 4))
+        self.history_var = tk.BooleanVar(value=app.settings["history_enabled"])
+        row = ttk.Frame(f)
+        row.pack(fill="x")
+        ttk.Checkbutton(row, text="変換を記録する", variable=self.history_var,
+                        command=lambda: app.set_setting("history_enabled", self.history_var.get())).pack(side="left")
+        ttk.Button(row, text="記録の場所を開く", command=self.open_history).pack(side="left", padx=(12, 0))
 
         bottom = ttk.Frame(f)
         bottom.pack(fill="x", pady=(18, 0))
@@ -192,6 +203,10 @@ class SettingsWindow:
 
     def save_ai(self):
         self.app.set_setting("ai_enabled", self.ai_var.get())
+
+    def open_history(self):
+        os.makedirs(HISTORY_DIR, exist_ok=True)
+        os.startfile(HISTORY_DIR)
 
     def clear_learned(self):
         if messagebox.askyesno(APP_NAME, "覚えた変換をすべて消去しますか？", parent=self.win):
