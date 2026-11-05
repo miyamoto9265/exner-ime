@@ -3,7 +3,7 @@
 #define AppName "Exner IME"
 #define ExeName "ExnerIME"
 #ifndef AppVersion
-  #define AppVersion "0.3.3"
+  #define AppVersion "0.3.5"
 #endif
 
 [Setup]
