@@ -42,7 +42,7 @@ O=$W/out/$RUN; [ "$RESET" = 1 ] && rm -rf $O; mkdir -p $O
 if [ ! -f $O/train_state.pt ] && [ "$RESET" != 1 ]; then
   hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "runs/$RUN/*" -q 2>/dev/null
   if [ -f $W/hf/runs/$RUN/train_state.pt ] && [ ! -f $W/hf/runs/$RUN/DONE ]; then
-    echo "[onstart] taking the last checkpoint from HF runs/$RUN"; cp $W/hf/runs/$RUN/* $O/; rm -rf $W/hf/runs
+    echo "[onstart] taking the last checkpoint from HF runs/$RUN"; cp $W/hf/runs/$RUN/* $O/; rm -rf $W/hf/runs/$RUN
   fi
 fi
 [ -f $O/train.log ] && cat $O/train.log >> $O/train-before-restart.log
