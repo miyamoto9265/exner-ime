@@ -19,6 +19,8 @@ DEFAULTS = {
     "ai_enabled": True,  # 手元のモデルで、文脈に合う順に並べ替える
     "start_on": True,    # 日本語入力から始める
     "welcomed": False,
+    # 変換の記録(history.py)。入力した文章も残す。開発中の版だけ既定でオン。公開するときは False にする
+    "history_enabled": True,
 }
 
 
