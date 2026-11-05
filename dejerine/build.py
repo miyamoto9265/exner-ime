@@ -3,14 +3,16 @@
 段階:
   clean   出典を読み、出典に固有の掃除と正規化をして work/s1 に書く。Web 系は行のハッシュも残す
   boiler  Web 系の出典全体で、boiler_min_docs 以上の文書に出てくる行を定型文として集める
+  evalfreq 評価データの文脈にだけ出る n 文字の並びが、コーパスの何文書に出るかを数える(v3。決まり文句を除外に使わない)
   refine  定型文の行を消し、質の検査をし、評価データと重なる文を消し、MinHash を計算して work/s2 に書く
   dedup   全出典をまたいで、ほぼ同じ文書のまとまりを見つけ、priority の高い出典の 1 つだけを残す
+  casual  kind = "casual" の出典(v3 の web_casual)のために、親の出典の文書の話し言葉らしさを数える
   pool    残った文書を出典ごとに pool/ に書く。文書 id のハッシュで dev・test を分ける
   decontam あとからレシピに足した評価データと重なる文を pool・dev・test から消す(足していなければ何もしない)
   mix     レシピの比率で混ぜ、全体をシャッフルして train/ のシャードに分ける
   card    manifest.json と README.md(データセットの説明)を書く
 
-使い方: python -m dejerine.build [all|clean|boiler|refine|dedup|pool|decontam|mix|card ...] [--data data] [--workers 8]
+使い方: python -m dejerine.build [all|clean|boiler|evalfreq|refine|dedup|casual|pool|decontam|mix|card ...] [--data data] [--workers 8]
 出力: data/dejerine/v<version>/
 """
 import argparse
@@ -32,9 +34,9 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from . import sources, text as T
+from . import casual, sources, text as T
 
-STAGES = ["clean", "boiler", "refine", "dedup", "pool", "decontam", "mix", "card"]
+STAGES = ["clean", "boiler", "evalfreq", "refine", "dedup", "casual", "pool", "decontam", "mix", "card"]
 WEB_BATCH = 20_000
 REFINE_CHUNK = 100_000_000  # refine は s1 を約 100MB ずつに分けて並列に回す(大きい 1 ファイルが全体を待たせない)
 DUP_LINE_MIN = 10  # 同じ行の割合は 10 字以上の行で数える(「第一条」「附　則」のような短い行の繰り返しは普通)
@@ -74,6 +76,8 @@ class Ctx:
 
     def inputs(self, src):
         """出典の入力ファイル (絶対パス, 記録用の data/ からの相対パス)。"""
+        if src["kind"] == "casual":
+            return []  # 親の出典(from)の文書から選ぶので、自分の入力は無い
         if src["kind"] == "llmjp":
             local = self.recipe["llmjp"]["local"]
             fetch = json.load(open(os.path.join(self.data, local, "FETCH.json"), encoding="utf-8"))
@@ -282,12 +286,21 @@ def _refine_job(job):
 
 
 def eval_texts(ctx, entries):
-    """評価データの文章。kind:
-    ajimee   AJIMEE-Bench の evaluation_items.json(original_text・context_text・expected_output)
-    segments make_homophone_data.py の形の jsonl(context と segments[].surface)
-    jsonl    1 行 1 件の jsonl。fields(既定 ["text"])に書いた欄の文字列を使う(欄の値が文字列の配列でもよい)
-    lines    1 行 1 文のテキスト
+    """評価データの文章を (文章, 役割) で。役割は "target"(変換の正解・問題文)か "context"(前置きの文脈)。kind:
+    ajimee   AJIMEE-Bench の evaluation_items.json(original_text・expected_output は target、context_text は context)
+    segments make_homophone_data.py の形の jsonl(segments[].surface は target、context は context)
+    jsonl    1 行 1 件の jsonl。fields(既定 ["text"])に書いた欄は target、context_fields に書いた欄は context
+             (欄の値が文字列の配列でもよい)
+    lines    1 行 1 文のテキスト(target)
     """
+    def values(x, keys):
+        for k in keys:
+            v = x.get(k)
+            if isinstance(v, str):
+                yield v
+            elif isinstance(v, list):
+                yield from (y for y in v if isinstance(y, str))
+
     for d in entries:
         path = os.path.join(ctx.data, d["path"])
         if not os.path.exists(path):
@@ -295,38 +308,89 @@ def eval_texts(ctx, entries):
         kind = d["kind"]
         if kind == "ajimee":
             for x in json.load(open(path, encoding="utf-8")):
-                yield x["original_text"]
-                yield x.get("context_text") or ""
-                yield from x["expected_output"]
+                yield x["original_text"], "target"
+                yield x.get("context_text") or "", "context"
+                for y in x["expected_output"]:
+                    yield y, "target"
             continue
         with open(path, encoding="utf-8") as f:
             for line in f:
                 if kind == "lines":
-                    yield line.rstrip("\n")
+                    yield line.rstrip("\n"), "target"
                     continue
                 if not line.strip():
                     continue
                 x = json.loads(line)
                 if kind == "segments":
-                    yield x.get("context", "")
-                    yield "".join(s["surface"] for s in x["segments"])
+                    yield x.get("context", ""), "context"
+                    yield "".join(s["surface"] for s in x["segments"]), "target"
                 elif kind == "jsonl":
-                    for k in d.get("fields", ["text"]):
-                        v = x.get(k)
-                        if isinstance(v, str):
-                            yield v
-                        elif isinstance(v, list):
-                            yield from (y for y in v if isinstance(y, str))
+                    for v in values(x, d.get("fields", ["text"])):
+                        yield v, "target"
+                    for v in values(x, d.get("context_fields", [])):
+                        yield v, "context"
                 else:
                     sys.exit("知らない評価データの形式: " + kind)
 
 
-def banned_ngrams(ctx, entries=None):
-    entries = ctx.recipe.get("decontam", []) if entries is None else entries
+def _hash_texts(ctx, texts):
     n = ctx.recipe["decontam_ngram"]
-    hs = [T.ngram_hashes(T.codepoints(T.strip_space(T.normalize(t))), n, mix=False)
-          for t in eval_texts(ctx, entries) if t]
+    hs = [T.ngram_hashes(T.codepoints(T.strip_space(T.normalize(t))), n, mix=False) for t in texts if t]
     return np.unique(np.concatenate(hs)) if hs else np.zeros(0, np.uint64)
+
+
+def eval_ngrams(ctx, entries=None):
+    """評価データの n 文字の並びのハッシュ。(target の並び, context だけに出る並び)、どちらもソート済み"""
+    entries = ctx.recipe.get("decontam", []) if entries is None else entries
+    pairs = list(eval_texts(ctx, entries))
+    target = _hash_texts(ctx, [t for t, role in pairs if role == "target"])
+    context = _hash_texts(ctx, [t for t, role in pairs if role == "context"])
+    return target, np.setdiff1d(context, target, assume_unique=True)
+
+
+def _count_job(job):
+    """1 ファイルの文書のうち、各ハッシュを含む文書の数"""
+    path, = job
+    keys, n = _g["keys"], _g["n"]
+    counts = np.zeros(len(keys), np.int64)
+    if not len(keys):
+        return counts
+    for batch in pq.ParquetFile(path).iter_batches(batch_size=WEB_BATCH, columns=["text"]):
+        for t in batch.column(0).to_pylist():
+            h = T.ngram_hashes(T.codepoints(T.strip_space(t or "")), n, mix=False)
+            if not len(h):
+                continue
+            i = np.searchsorted(keys, h)
+            i[i == len(keys)] = 0
+            hit = np.unique(i[keys[i] == h])
+            counts[hit] += 1
+    return counts
+
+
+def _count_init(keys, n):
+    _g["keys"], _g["n"] = keys, n
+
+
+def doc_counts(ctx, keys, files):
+    """keys(ソート済みのハッシュ)のそれぞれを含む文書の数を、files 全体で数える"""
+    total = np.zeros(len(keys), np.int64)
+    with Pool(ctx.workers, initializer=_count_init, initargs=(keys, ctx.recipe["decontam_ngram"])) as pool:
+        for i, c in enumerate(pool.imap_unordered(_count_job, [(f,) for f in files])):
+            total += c
+            if i % 50 == 0:
+                print(f"evalfreq: {i + 1}/{len(files)} ファイル", flush=True)
+    return total
+
+
+def banned_ngrams(ctx, entries=None, counts=None):
+    """除外に使う並び。target の並びはすべて。context だけに出る並びは、コーパスの
+    decontam_common_docs 以上の文書に出るもの(決まり文句)を除く。counts は context の並びの文書数
+    (無ければ context の並びもすべて使う = v2 までの動き)"""
+    target, context = eval_ngrams(ctx, entries)
+    k = ctx.recipe.get("decontam_common_docs", 0)
+    if k and counts is not None:
+        context = context[counts < k]
+    return np.union1d(target, context)
 
 
 def eval_record(ctx, entries):
@@ -335,8 +399,37 @@ def eval_record(ctx, entries):
             for d in entries]
 
 
+def stage_evalfreq(ctx):
+    """評価データの文脈にだけ出る並びが、コーパス(掃除の後、定型文除去の前)の何文書に出るかを数える。
+    レシピに decontam_common_docs が無ければ何もしない。"""
+    if not ctx.recipe.get("decontam_common_docs"):
+        print("evalfreq: decontam_common_docs が無いので数えない", flush=True)
+        return
+    _, context = eval_ngrams(ctx)
+    counts = doc_counts(ctx, context, s1_files(ctx))
+    np.savez(os.path.join(ctx.work, "evalfreq.npz"), keys=context, counts=counts)
+    k = ctx.recipe["decontam_common_docs"]
+    ctx.save_stats("evalfreq", {"context_ngrams": int(len(context)), "common_docs": k,
+                                "common_ngrams": int((counts >= k).sum())})
+    print(f"evalfreq: 文脈だけの並び {len(context):,} 種のうち {int((counts >= k).sum()):,} 種が"
+          f" {k} 文書以上に出る(除外に使わない)", flush=True)
+
+
+def load_evalfreq(ctx):
+    p = os.path.join(ctx.work, "evalfreq.npz")
+    if not ctx.recipe.get("decontam_common_docs"):
+        return None
+    if not os.path.exists(p):
+        sys.exit("evalfreq を先に流す(python -m dejerine.build evalfreq)")
+    z = np.load(p)
+    _, context = eval_ngrams(ctx)
+    if not np.array_equal(z["keys"], context):
+        sys.exit("評価データが evalfreq を数えた時と違う。evalfreq を流し直す")
+    return z["counts"]
+
+
 def stage_refine(ctx):
-    banned = banned_ngrams(ctx)
+    banned = banned_ngrams(ctx, counts=load_evalfreq(ctx))
     print(f"評価データの {ctx.recipe['decontam_ngram']} 文字の並び: {len(banned):,} 種", flush=True)
     jobs = []
     for p in s1_files(ctx):
@@ -431,15 +524,78 @@ def split_of(doc_id, holdout):
     return "test" if x < holdout else "dev" if x < 2 * holdout else "train"
 
 
+def casual_sources(ctx):
+    """{親の出典名: (casual の出典, しきい値)}"""
+    out = {}
+    for s in ctx.recipe["source"]:
+        if s["kind"] == "casual":
+            for parent in s["from"]:
+                out[parent] = (s, s["min_casual"])
+    return out
+
+
+def _casual_job(job):
+    path, = job
+    out = path + ".casual.npy"
+    if os.path.exists(out):
+        return path
+    scores = []
+    for batch in pq.ParquetFile(path).iter_batches(batch_size=WEB_BATCH, columns=["text"]):
+        for t in batch.column(0).to_pylist():
+            sc, n = casual.casual_score(t or "")
+            scores.append(sc if n >= 5 else 0.0)  # 文が 5 つ未満の文書は選ばない
+    np.save(out + ".tmp.npy", np.array(scores, np.float32))
+    os.replace(out + ".tmp.npy", out)
+    return path
+
+
+def stage_casual(ctx):
+    parents = casual_sources(ctx)
+    if not parents:
+        print("casual: kind = \"casual\" の出典が無い", flush=True)
+        return
+    files = [p for p in s2_files(ctx) if os.path.basename(os.path.dirname(p)) in parents]
+    with Pool(ctx.workers) as pool:
+        for i, _ in enumerate(pool.imap_unordered(_casual_job, [(f,) for f in files])):
+            if i % 20 == 0:
+                print(f"casual: {i + 1}/{len(files)} ファイル", flush=True)
+
+
 def stage_pool(ctx):
     keep = np.load(os.path.join(ctx.work, "keep.npy"))
     info = json.load(open(os.path.join(ctx.work, "keep.files.json")))
     holdout = ctx.recipe["holdout"]
     stats = collections.defaultdict(collections.Counter)
     held = {"dev": [], "test": []}
+    parents = casual_sources(ctx)
     for p, lo, hi in zip(info["files"], info["offsets"], info["offsets"][1:]):
         name = os.path.basename(os.path.dirname(p))
-        t = pq.read_table(p).filter(pa.array(keep[lo:hi]))
+        t = pq.read_table(p)
+        if name in parents:
+            # 話し言葉らしい文書は親の出典から外して casual の出典に回す(同じ文書を両方で使わない)
+            csrc, th = parents[name]
+            sc = np.load(p + ".casual.npy")
+            if len(sc) != t.num_rows:
+                sys.exit(f"casual の点数の数が合わない(casual を流し直す): {p}")
+            k = np.asarray(keep[lo:hi])
+            pick = k & (sc >= th)
+            ct = t.filter(pa.array(pick))
+            ct = ct.set_column(ct.schema.get_field_index("source"), "source",
+                               pa.array([csrc["name"]] * ct.num_rows, pa.string()))
+            dest = ctx.path("pool", csrc["name"], f"{name}-{os.path.basename(p)}")
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            split = np.array([split_of(i, holdout) for i in ct.column("id").to_pylist()])
+            pq.write_table(ct.filter(pa.array(split == "train")), dest, compression="zstd", row_group_size=10_000)
+            for s_ in ("dev", "test"):
+                part = ct.filter(pa.array(split == s_))
+                held[s_].append(part)
+                stats[csrc["name"]][s_ + "_docs"] += part.num_rows
+            tr = ct.filter(pa.array(split == "train"))
+            stats[csrc["name"]]["train_docs"] += tr.num_rows
+            stats[csrc["name"]]["train_chars"] += int(pc.sum(tr.column("chars")).as_py() or 0)
+            t = t.filter(pa.array(k & ~pick))
+        else:
+            t = t.filter(pa.array(keep[lo:hi]))
         split = np.array([split_of(i, holdout) for i in t.column("id").to_pylist()])
         dest = ctx.path("pool", name, os.path.basename(p))
         os.makedirs(os.path.dirname(dest), exist_ok=True)
@@ -517,9 +673,13 @@ def stage_decontam(ctx):
         print("decontam: 新しい評価データは無い", flush=True)
         ctx.save_stats("decontam", stats)
         return
-    banned = banned_ngrams(ctx, new)
-    print(f"decontam: 新しい評価データ {len(new)} 件、{len(banned):,} 種の並び", flush=True)
     files = sorted(glob.glob(ctx.path("pool", "*", "*.parquet"))) + [ctx.path("dev.parquet"), ctx.path("test.parquet")]
+    counts = None
+    if ctx.recipe.get("decontam_common_docs"):
+        # 文脈の決まり文句を除くため、新しい評価データの文脈の並びを pool で数える(refine の evalfreq と同じ考え方)
+        counts = doc_counts(ctx, eval_ngrams(ctx, new)[1], files)
+    banned = banned_ngrams(ctx, new, counts)
+    print(f"decontam: 新しい評価データ {len(new)} 件、{len(banned):,} 種の並び", flush=True)
     by = collections.defaultdict(collections.Counter)
     with Pool(ctx.workers, initializer=_refine_init, initargs=(ctx.work, ctx.recipe, banned)) as pool:
         for path, c in pool.imap_unordered(_decontam_job, [(f,) for f in files]):
@@ -553,17 +713,20 @@ def plan_mix(ctx):
     r = ctx.recipe
     pool = ctx.load_stats("pool")
     avail = {s["name"]: pool.get(s["name"], {}).get("train_chars", 0) for s in r["source"]}
-    limits = {}
+    limits, cap = {}, {}
     for s in r["source"]:
         ep = min(r["max_epochs"], s.get("max_epochs", r["max_epochs"]))
-        limits[s["name"]] = avail[s["name"]] * ep / s["ratio"]
+        cap[s["name"]] = avail[s["name"]] * ep
+        if not s.get("best_effort"):
+            limits[s["name"]] = cap[s["name"]] / s["ratio"]
     binding = min(limits, key=limits.get)
     total = limits[binding]
     if r["max_chars"]:
         total = min(total, r["max_chars"])
     plan = {}
     for s in r["source"]:
-        target = total * s["ratio"]
+        # best_effort の出典(小さい会話コーパス)は全体の量を決めない。足りなければ繰り返しの上限まで使い、比率を下回る
+        target = min(total * s["ratio"], cap[s["name"]]) if s.get("best_effort") else total * s["ratio"]
         plan[s["name"]] = {"available_chars": avail[s["name"]], "target_chars": int(target),
                            "epochs": target / avail[s["name"]] if avail[s["name"]] else 0}
     return {"total_chars": int(total), "binding_source": binding, "sources": plan}
@@ -763,10 +926,17 @@ def card_text(m):
         f"4. 質の検査: {r['min_chars']} 字未満、日本語の文字が {r['min_japanese']:.0%} 未満、ひらがなが "
         f"{r['min_hiragana']:.0%} 未満、同じ行が {r['max_dup_lines']:.0%} を超える文書を捨てる",
         f"5. 評価データとの重なりの除去: 空白を除いて {r['decontam_ngram']} 文字続けて同じ文を消す"
-        "(文の区切りはかっこの中の「。」では切らない)",
+        "(文の区切りはかっこの中の「。」では切らない)" + (
+            f"。ただし評価データの文脈にだけ出る並びのうち、コーパスの {r['decontam_common_docs']} 文書以上に出るもの"
+            "(決まり文句)は使わない。正解の文の並びはすべて使う" if r.get("decontam_common_docs") else ""),
         "6. 重複除去: 文字 5-gram の MinHash(16 バンド × 8 行)で全出典をまたいでほぼ同じ文書をまとめ、"
         "priority の高い出典の、長い 1 文書を残す",
         "7. 混ぜる: 出典ごとに周ごとに無作為に並べ、文字数で時刻に伸ばして全出典を時刻順に並べ、シャードに切る",
+    ] + [
+        f"- {s['name']} は {', '.join(s['from'])} の文書のうち、話し言葉らしさ(dejerine/casual.py: 話し言葉らしい"
+        f"終わり方の文の割合)が {s['min_casual']} 以上のものを、親の出典から外して集めた出典"
+        for s in r["source"] if s["kind"] == "casual"
+    ] + [
         "",
         "## 除外に使った評価データ",
         "",

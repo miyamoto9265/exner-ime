@@ -67,3 +67,39 @@ class Split(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EvalFreq(unittest.TestCase):
+    """文脈にだけ出る決まり文句はコーパスに多ければ除外に使わない。正解の文の並びは必ず使う"""
+
+    def test_common_context_not_banned(self):
+        import json
+        import tempfile
+        import types
+
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        from dejerine import build as B
+        with tempfile.TemporaryDirectory() as d:
+            common = "ご確認のほどよろしくお願いいたします"
+            rare = "火星の砂嵐観測所で発見された青い結晶"
+            target = "同音の語を正しく選ぶための問題文です"
+            with open(os.path.join(d, "ev.jsonl"), "w", encoding="utf-8") as f:
+                f.write(json.dumps({"answers": [target], "context": common + "。" + rare}, ensure_ascii=False) + "\n")
+            docs = [f"文書{i}。{common}。" for i in range(5)] + [target + "。"]
+            path = os.path.join(d, "s1.parquet")
+            pq.write_table(pa.table({"text": docs}), path)
+            ctx = types.SimpleNamespace(data=d, workers=1, recipe={
+                "decontam_ngram": 13, "decontam_common_docs": 3,
+                "decontam": [{"path": "ev.jsonl", "kind": "jsonl", "fields": ["answers"],
+                              "context_fields": ["context"]}]})
+            _, context = B.eval_ngrams(ctx)
+            counts = B.doc_counts(ctx, context, [path])
+            banned = B.banned_ngrams(ctx, counts=counts)
+            n = 13
+            self.assertFalse(T.contaminated(f"文書9。{common}。", banned, n))
+            self.assertTrue(T.contaminated(rare, banned, n))
+            self.assertTrue(T.contaminated(target, banned, n))
+            # 数えなければ v2 までと同じ(文脈の並びもすべて使う)
+            self.assertTrue(T.contaminated(common, B.banned_ngrams(ctx), n))

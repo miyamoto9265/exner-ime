@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import sys
 from multiprocessing import Pool
 
@@ -55,6 +56,8 @@ EVAL_SETS = [
 
 _lat = None
 _banned = None
+# v3: 文末の「。！？」が無い行の終わり(会話・SNS の書き方)も文の区切りにする。続く「！！」「？！」も文に含める
+SENTENCE_V3 = re.compile(r"[^。！？\n]+(?:[。！？]+|$)", re.M)
 _readings = None  # v3: rd.Readings(Mozc の辞書の読みも使う)。None なら MeCab の読みだけ(v2 まで)
 _opts = {}
 
@@ -153,7 +156,7 @@ def work(args):
     stats = {"docs": 1, "sents": 0, "ok": 0, "alt": 0, "chars": 0, "reading": 0, "lattice": 0, "banned": 0}
     sents = []
     rng = random.Random(f"{_opts.get('seed', 0)}:{doc}")
-    for s in SENTENCE.findall(text):
+    for s in (SENTENCE_V3 if _readings is not None else SENTENCE).findall(text):
         s = s.strip()
         if not s:
             continue
