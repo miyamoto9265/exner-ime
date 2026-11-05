@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import local_lm
 from .config import DICT_PATH
+from .history import segment_record
 from .romaji import Romaji, to_katakana
 
 log = logging.getLogger(__name__)
@@ -53,6 +54,7 @@ class Segment:
         self.reading, self.cands, self.idx = reading, list(cands), 0
         self.probs, self.touched, self.base_top, self.ai_moved = None, False, cands[0], False
         self.learned = False  # 選び直して覚えた変換がある
+        self.mozc_top, self.picks = cands[0], 0  # 辞書の 1 位、候補を動かした回数(記録用)
 
     @property
     def text(self):
@@ -60,9 +62,11 @@ class Segment:
 
 
 class Engine:
-    def __init__(self, converter, settings, on_change, push=lambda client: None):
-        """on_change(what): 画面を更新してほしいとき。push(client): 入力方式に状態を取りに来てほしいとき。"""
+    def __init__(self, converter, settings, on_change, push=lambda client: None, history=None):
+        """on_change(what): 画面を更新してほしいとき。push(client): 入力方式に状態を取りに来てほしいとき。
+        history: 変換の記録(history.History)。None なら記録しない。"""
         self.converter, self.settings, self.on_change, self.push = converter, settings, on_change, push
+        self.history, self.trace, self.last_commit = history, None, {}
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(4, thread_name_prefix="exner")
         self.enabled = bool(settings["start_on"])  # 日本語入力か英字か
@@ -100,11 +104,18 @@ class Engine:
                 return "1" if self.wants(int(parts[1]), int(parts[2])) else "0"
             if cmd == "KEY":
                 if client != self.client:  # 別のアプリ・入力欄から来た: 前の入力は打ち切る
+                    self.end_trace("abandon", "")
                     self.reset()
                     self.client, self.context = client, ""
-                if not self.composing() and len(parts) > 3 and parts[3]:
-                    self.context = unescape(parts[3])[-CONTEXT_CHARS:]  # 文書の実際の文章
-                eat = self.on_key(int(parts[1]), int(parts[2]))
+                doc = unescape(parts[3]) if len(parts) > 3 else None
+                if not self.composing() and doc:
+                    self.context = doc[-CONTEXT_CHARS:]  # 文書の実際の文章
+                vk, mods = int(parts[1]), int(parts[2])
+                if self.trace is None:
+                    self.start_trace(client, doc)
+                self.trace_key(vk, mods)
+                eat = self.on_key(vk, mods)
+                self.after_key(client, vk, mods)
                 return self.state(eat)
             if cmd == "STATE":
                 return self.state(True) if client == self.client else "0\t\t"
@@ -115,6 +126,7 @@ class Engine:
                 return "OK"
             if cmd in ("FOCUS", "ENDED"):
                 if client == self.client:
+                    self.end_trace("abandon", "")
                     self.reset()  # 入力中だった文字はアプリにそのまま残る
                     if cmd == "FOCUS":
                         self.context = ""
@@ -218,7 +230,7 @@ class Engine:
         elif vk in (VK_RETURN, VK_TAB):
             self.commit_text(self.romaji.flush())
         elif vk == VK_F7:
-            self.commit_text(to_katakana(self.romaji.flush()))
+            self.commit_text(to_katakana(self.romaji.flush()), "katakana")
         elif vk == VK_F6:
             self.commit_text(self.romaji.flush())
         return True
@@ -226,6 +238,8 @@ class Engine:
     def on_key_converting(self, vk, mods):
         segs, seg = self.segments, self.segments[self.focus]
         shift = bool(mods & SHIFT)
+        if vk in (VK_SPACE, VK_DOWN, VK_UP, VK_F6, VK_F7) or (0x31 <= vk <= 0x39 and not shift):
+            seg.picks += 1
         if vk in (VK_SPACE, VK_DOWN):
             seg.idx, seg.touched = (seg.idx + 1) % len(seg.cands), True
         elif vk == VK_UP:
@@ -243,6 +257,8 @@ class Engine:
             self.focus = min(len(segs) - 1, self.focus + 1)
         elif vk in (VK_ESCAPE, VK_BACK):
             kana = "".join(s.reading for s in segs)
+            if self.trace is not None:
+                self.trace["unconverts"] += 1  # 変換をやめてかなに戻した
             self.reset()
             self.romaji.kana = kana
         elif vk in (VK_F6, VK_F7):
@@ -293,7 +309,7 @@ class Engine:
         with self.lock:
             entry = self.cache.get(key)
             if entry is None:
-                entry = {"cands": None, "ai": None, "ai_on": self.ai_enabled}
+                entry = {"cands": None, "ai": None, "ai_on": self.ai_enabled, "t0": time.monotonic()}
                 self.cache[key] = entry
                 while len(self.cache) > 300:
                     self.cache.popitem(last=False)
@@ -310,6 +326,8 @@ class Engine:
             log.exception("conversion failed")
             joined = "".join(readings)
             entry["cands"] = [(joined, [joined, to_katakana(joined)])]
+            entry["error"] = "convert"
+        entry["cands_ms"] = round((time.monotonic() - entry["t0"]) * 1000, 1)
         self.on_result(key)
         if entry["ai_on"]:
             self.ai_job(key, entry, context)
@@ -318,16 +336,21 @@ class Engine:
         if local_lm.loading():  # 起動直後: 読み込みが終わってから、次に同じ変換をしたときに並べ替える
             entry["ai_on"] = False
             return
+        t = time.monotonic()
         try:
             entry["ai"] = local_lm.rerank(context, entry["cands"])
         except Exception:
             log.exception("rerank failed")
+            entry["error"] = "rerank"
+        entry["ai_ms"] = round((time.monotonic() - t) * 1000, 1)
         self.on_result(key)
 
     def start_conversion(self, readings, auto=True):
         if not "".join(readings):
             return
         key, entry = self.ensure(readings, self.context, auto)
+        if self.trace is not None:
+            self.trace["convs"].append((self.ms(), list(readings), auto, bool(entry["cands"]), entry))
         self.key = key
         if entry["cands"]:
             self.apply(entry)
@@ -405,6 +428,8 @@ class Engine:
                 del readings[f + 1]
         else:
             return
+        if self.trace is not None:
+            self.trace["resizes"] += 1
         self.hold_text = self.display_text()
         self.segments = None
         self.focus = f
@@ -424,9 +449,13 @@ class Engine:
                 learned = True
         if learned:
             self.pool.submit(self.save_learned)
-        self.commit_text("".join(s.text for s in self.segments))
+        if self.trace is not None:
+            self.trace["segments"] = [segment_record(s) for s in self.segments]
+        self.commit_text("".join(s.text for s in self.segments), "convert")
 
-    def commit_text(self, text):
+    def commit_text(self, text, kind="kana"):
+        """kind: 記録用の確定のしかた(convert: 変換して確定、kana: かなのまま、katakana: F7)。"""
+        self.end_trace(kind if text else "cancel", text)
         self.reset()
         self.pending_commit = text
         if text:
@@ -446,3 +475,62 @@ class Engine:
         with self.lock:
             self.learned = {}
         self.save_learned()
+
+    # ---- 記録(history.py)。1 回の入力の、キー・変換・候補・確定を 1 行に残す
+    def ms(self):
+        return round((time.monotonic() - self.trace["t0"]) * 1000)
+
+    def start_trace(self, client, doc):
+        now = time.monotonic()
+        prev = self.last_commit.get(client)
+        self.trace = {"t0": now, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "client": client, "doc": doc,
+                      "context": self.context, "keys": [], "convs": [], "resizes": 0, "unconverts": 0,
+                      "started": False, "segments": None,
+                      "prev": None if prev is None else {
+                          "text": prev[0], "ago_ms": round((now - prev[1]) * 1000),
+                          # 前に確定した文字が文書の末尾に残っているか(消した・直したなら False。文書が分からなければ None)
+                          "intact": None if doc is None else doc.endswith(prev[0])}}
+
+    def trace_key(self, vk, mods):
+        if len(self.trace["keys"]) < 2000:
+            self.trace["keys"].append((self.ms(), vk, mods))
+
+    def after_key(self, client, vk, mods):
+        if self.trace is None:  # このキーで確定した
+            if self.composing():  # 変換中に次の文字を打った: 続けて次の入力が始まった
+                self.start_trace(client, None)
+                self.trace["chained"] = True
+                self.trace_key(vk, mods)
+                self.trace["started"] = True
+        elif self.composing():
+            self.trace["started"] = True
+        elif not self.waiting:
+            if self.trace["started"]:
+                self.end_trace("cancel", "")  # Esc や BackSpace で全部消した
+            else:
+                self.trace = None  # 入力にならないキー(オン/オフなど)
+
+    def end_trace(self, kind, text):
+        t, self.trace = self.trace, None
+        if t is None or (not t["started"] and not text):
+            return
+        if text:
+            self.last_commit[t["client"]] = (text, time.monotonic())
+            if len(self.last_commit) > 100:
+                self.last_commit.pop(next(iter(self.last_commit)))
+        if self.history is None:
+            return
+        convs = []
+        for at, readings, auto, ready, entry in t["convs"]:
+            cands = entry.get("cands")
+            convs.append({"t": at, "readings": readings, "auto": auto, "ready": ready,
+                          "segs": [r for r, _ in cands] if cands else None,
+                          "tops": [c[0] for _, c in cands] if cands else None,
+                          "cands_ms": entry.get("cands_ms"), "ai_ms": entry.get("ai_ms"),
+                          "error": entry.get("error")})
+        self.history.write({
+            "time": t["time"], "dur_ms": round((time.monotonic() - t["t0"]) * 1000), "kind": kind, "text": text,
+            "app": self.history.app(t["client"]), "client": t["client"], "chained": t.get("chained", False),
+            "context": t["context"], "doc": t["doc"], "prev": t["prev"], "ai_enabled": self.ai_enabled,
+            "model_loaded": not local_lm.loading(), "keys": t["keys"], "convs": convs,
+            "resizes": t["resizes"], "unconverts": t["unconverts"], "segments": t["segments"]})
