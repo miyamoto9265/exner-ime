@@ -16,6 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from . import local_lm
 from .config import DICT_PATH
+from .convlog import AFTER_KEYS, AFTER_TIMEOUT, DOC_CHARS, NullLog, app_of, key_name, now_iso, round_probs, window_title
 from .romaji import Romaji, to_katakana
 
 log = logging.getLogger(__name__)
@@ -23,6 +24,7 @@ log = logging.getLogger(__name__)
 VK_BACK, VK_TAB, VK_RETURN, VK_ESCAPE, VK_SPACE = 0x08, 0x09, 0x0D, 0x1B, 0x20
 VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_F6, VK_F7, VK_F9 = 0x25, 0x26, 0x27, 0x28, 0x75, 0x76, 0x78
 VK_OEM_3 = 0xC0
+VK_DELETE, VK_Z = 0x2E, 0x5A
 VK_HANKAKU = {0x19, 0xF3, 0xF4}  # 半角/全角キー(キーボードや状態で届くコードが違う)
 SHIFT, CTRL, ALT, WIN, CAPS = 1, 2, 4, 8, 16
 OEM_CHARS = {0xBD: "-", 0xBC: ",", 0xBE: ".", 0xBF: "/", 0xDB: "[", 0xDD: "]"}
@@ -51,6 +53,7 @@ PAGE_SIZE = 9  # 候補ウィンドウの 1 ページの候補の数(数字キ�
 class Segment:
     def __init__(self, reading, cands):
         self.reading, self.cands, self.idx = reading, list(cands), 0
+        self.mozc = list(cands)  # 変換が出した順(覚えた変換・AI で並べ替える前)。記録用
         self.probs, self.touched, self.base_top, self.ai_moved = None, False, cands[0], False
         self.learned = False  # 選び直して覚えた変換がある
 
@@ -60,9 +63,14 @@ class Segment:
 
 
 class Engine:
-    def __init__(self, converter, settings, on_change, push=lambda client: None):
-        """on_change(what): 画面を更新してほしいとき。push(client): 入力方式に状態を取りに来てほしいとき。"""
+    def __init__(self, converter, settings, on_change, push=lambda client: None, convlog=None):
+        """on_change(what): 画面を更新してほしいとき。push(client): 入力方式に状態を取りに来てほしいとき。
+        convlog: 変換の記録 (convlog.ConvLog)。"""
         self.converter, self.settings, self.on_change, self.push = converter, settings, on_change, push
+        self.convlog = convlog or NullLog()
+        self.rec = None        # いま入力中のものの記録
+        self.last = None       # 確定したが、確定後の手直しを見るために書き出しを待っている記録
+        self.last_test = None  # 最後に TEST で届いたキー (vk, mods, 時刻)。続く KEY を二重に数えない
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(4, thread_name_prefix="exner")
         self.enabled = bool(settings["start_on"])  # 日本語入力か英字か
@@ -97,14 +105,20 @@ class Engine:
         cmd = parts[0]
         with self.lock:
             if cmd == "TEST":
-                return "1" if self.wants(int(parts[1]), int(parts[2])) else "0"
+                vk, mods = int(parts[1]), int(parts[2])
+                self.note_after(vk, mods, "test")
+                return "1" if self.wants(vk, mods) else "0"
             if cmd == "KEY":
+                vk, mods = int(parts[1]), int(parts[2])
                 if client != self.client:  # 別のアプリ・入力欄から来た: 前の入力は打ち切る
+                    self.end_input("client")
                     self.reset()
                     self.client, self.context = client, ""
+                doc = None
                 if not self.composing() and len(parts) > 3 and parts[3]:
-                    self.context = unescape(parts[3])[-CONTEXT_CHARS:]  # 文書の実際の文章
-                eat = self.on_key(int(parts[1]), int(parts[2]))
+                    doc = unescape(parts[3])
+                    self.context = doc[-CONTEXT_CHARS:]  # 文書の実際の文章
+                eat = self.logged_key(vk, mods, doc)
                 return self.state(eat)
             if cmd == "STATE":
                 return self.state(True) if client == self.client else "0\t\t"
@@ -115,6 +129,7 @@ class Engine:
                 return "OK"
             if cmd in ("FOCUS", "ENDED"):
                 if client == self.client:
+                    self.end_input(cmd.lower())
                     self.reset()  # 入力中だった文字はアプリにそのまま残る
                     if cmd == "FOCUS":
                         self.context = ""
@@ -153,7 +168,7 @@ class Engine:
             if enabled == self.enabled:
                 return
             if self.composing():
-                self.commit()
+                self.commit("toggle")
                 if self.client:
                     self.push(self.client)
             self.enabled = enabled
@@ -216,11 +231,12 @@ class Engine:
         elif vk == VK_SPACE:
             self.start_conversion([self.romaji.flush()])
         elif vk in (VK_RETURN, VK_TAB):
-            self.commit_text(self.romaji.flush())
+            self.commit_text(self.romaji.flush(), "kana")
         elif vk == VK_F7:
-            self.commit_text(to_katakana(self.romaji.flush()))
+            kana = self.romaji.flush()
+            self.commit_text(to_katakana(kana), "katakana", kana)
         elif vk == VK_F6:
-            self.commit_text(self.romaji.flush())
+            self.commit_text(self.romaji.flush(), "hiragana")
         return True
 
     def on_key_converting(self, vk, mods):
@@ -304,12 +320,14 @@ class Engine:
         return key, entry
 
     def fetch_job(self, key, entry, readings, context, auto):
+        t = time.perf_counter()
         try:
             entry["cands"] = self.converter.convert(readings, auto)
         except Exception:
             log.exception("conversion failed")
             joined = "".join(readings)
             entry["cands"] = [(joined, [joined, to_katakana(joined)])]
+        entry["conv_ms"] = round((time.perf_counter() - t) * 1000, 1)
         self.on_result(key)
         if entry["ai_on"]:
             self.ai_job(key, entry, context)
@@ -318,10 +336,12 @@ class Engine:
         if local_lm.loading():  # 起動直後: 読み込みが終わってから、次に同じ変換をしたときに並べ替える
             entry["ai_on"] = False
             return
+        t = time.perf_counter()
         try:
             entry["ai"] = local_lm.rerank(context, entry["cands"])
         except Exception:
             log.exception("rerank failed")
+        entry["ai_ms"] = round((time.perf_counter() - t) * 1000, 1)
         self.on_result(key)
 
     def start_conversion(self, readings, auto=True):
@@ -329,6 +349,9 @@ class Engine:
             return
         key, entry = self.ensure(readings, self.context, auto)
         self.key = key
+        if self.rec is not None:
+            self.rec["convs"].append({"in": list(readings), "auto": auto, "ready": bool(entry["cands"]),
+                                      "at_ms": self.rec_ms()})
         if entry["cands"]:
             self.apply(entry)
         else:
@@ -353,6 +376,8 @@ class Engine:
         if self.segments is None or [s.reading for s in self.segments] != [r for r, _ in entry["cands"]]:
             self.segments = [Segment(r, c) for r, c in entry["cands"]]
             self.focus = min(self.focus, len(self.segments) - 1)
+            if self.rec is not None and self.rec["convs"] and "out" not in self.rec["convs"][-1]:
+                self.rec["convs"][-1]["out"] = [r for r, _ in entry["cands"]]
             for seg in self.segments:
                 self.apply_learning(seg)
         self.waiting = False
@@ -411,9 +436,9 @@ class Engine:
         self.start_conversion(readings, auto=False)
 
     # ---- 確定
-    def commit(self):
+    def commit(self, kind=None):
         if self.segments is None:
-            self.commit_text(self.romaji.flush())
+            self.commit_text(self.romaji.flush(), kind or "kana")
             return
         learned = False
         for s in self.segments:
@@ -424,9 +449,10 @@ class Engine:
                 learned = True
         if learned:
             self.pool.submit(self.save_learned)
-        self.commit_text("".join(s.text for s in self.segments))
+        self.commit_text("".join(s.text for s in self.segments), kind or "convert")
 
-    def commit_text(self, text):
+    def commit_text(self, text, kind="kana", reading=None):
+        self.log_commit(text, kind, reading)
         self.reset()
         self.pending_commit = text
         if text:
@@ -446,3 +472,129 @@ class Engine:
         with self.lock:
             self.learned = {}
         self.save_learned()
+
+    # ---- 変換の記録 (convlog.py)
+    def rec_ms(self):
+        return round((time.monotonic() - self.rec["_t0"]) * 1000)
+
+    def new_rec(self, doc):
+        return {"kind": None, "id": self.convlog.next_id(), "t0": now_iso(), "_t0": time.monotonic(),
+                "client": self.client, "app": app_of(self.client), "title": window_title(),
+                "ctx": self.context, "ctx_src": "doc" if doc is not None else "own", "ai": self.ai_enabled,
+                "keys": [], "convs": []}
+
+    def logged_key(self, vk, mods, doc):
+        """on_key を呼び、打ったキーと、入力の始まり・終わりを記録する。"""
+        name = key_name(vk, mods, self.char_of(vk, mods))
+        starts = (self.enabled and not self.composing() and self.wants(vk, mods) and not self.is_toggle(vk, mods)
+                  and vk != VK_F9 and not mods & (CTRL | ALT | WIN))
+        if starts:
+            self.flush_last(doc, "next", name)
+            self.rec = self.new_rec(doc)
+        else:
+            self.note_after(vk, mods, "key")
+        if self.rec is not None:
+            self.rec["keys"].append(name)
+        waiting = "".join(self.key[0]) if self.waiting and self.segments is None and self.key else ""
+        before = (self.romaji.text() or waiting, self.segments)  # Esc などで消える前の入力
+        eat = self.on_key(vk, mods)
+        if self.rec is None and self.composing():  # 変換中に次の文字を打って確定し、そのまま次を打ち始めた
+            self.flush_last(None, "chain")
+            self.rec = self.new_rec(None)
+            self.rec["keys"].append(name)
+        elif self.rec is not None and not self.composing():
+            self.abandon("esc" if vk == VK_ESCAPE else "empty", *before)
+        return eat
+
+    def seg_info(self, s):
+        return {"r": s.reading, "text": s.text, "rank": s.idx, "cands": s.cands, "mozc": s.mozc,
+                "ai": round_probs(s.probs), "ai_moved": s.ai_moved, "learned": s.learned, "touched": s.touched}
+
+    def log_commit(self, text, kind, reading):
+        rec, self.rec = self.rec, None
+        if not text:
+            return
+        if rec is None:
+            rec = self.new_rec(None)
+        rec.update(kind=kind, t=now_iso(), dur_ms=round((time.monotonic() - rec["_t0"]) * 1000), commit=text)
+        if self.segments is not None:
+            rec["reading"] = "".join(s.reading for s in self.segments)
+            rec["segs"] = [self.seg_info(s) for s in self.segments]
+            entry = self.cache.get(self.key) or {}
+            rec["conv_ms"], rec["ai_ms"] = entry.get("conv_ms"), entry.get("ai_ms")
+            rec["ai_ready"] = entry.get("ai") is not None
+        else:
+            rec["reading"] = reading or text
+        self.flush_last(None, "next")
+        rec["after"] = {"keys": [], "bs": 0, "del": 0, "undo": 0, "_t": time.monotonic()}
+        self.last = rec
+
+    def abandon(self, reason, text=None, segments=None):
+        """確定せずに終わった入力を記録する。text, segments: 消える前の入力(省けば今のもの)。"""
+        rec, self.rec = self.rec, None
+        if rec is None:
+            return
+        if text is None:
+            text, segments = self.romaji.text(), self.segments
+        rec.update(kind="abandon", reason=reason, t=now_iso(), dur_ms=round((time.monotonic() - rec["_t0"]) * 1000))
+        if segments is not None:
+            rec["reading"] = "".join(s.reading for s in segments)
+            rec["segs"] = [self.seg_info(s) for s in segments]
+        else:
+            rec["reading"] = text
+        self.write_rec(rec)
+
+    def end_input(self, reason):
+        """入力欄が変わった・入力が終わった。"""
+        if self.composing():
+            self.abandon(reason)
+        self.rec = None
+        self.flush_last(None, reason)
+
+    def note_after(self, vk, mods, src):
+        """確定後に押したキーを数える (Backspace や Ctrl+Z は変換ミスの手がかり)。"""
+        last = self.last
+        if last is None:
+            return
+        now = time.monotonic()
+        if now - last["after"]["_t"] > AFTER_TIMEOUT:
+            self.flush_last(None, "timeout")
+            return
+        if src == "key" and self.last_test and self.last_test[:2] == (vk, mods) and now - self.last_test[2] < 1:
+            self.last_test = None  # TEST で数えたキー
+            return
+        self.last_test = (vk, mods, now) if src == "test" else None
+        a = last["after"]
+        if len(a["keys"]) < AFTER_KEYS:
+            a["keys"].append(key_name(vk, mods, self.char_of(vk, mods)))
+        if vk == VK_BACK:
+            a["bs"] += 1
+        elif vk == VK_DELETE:
+            a["del"] += 1
+        elif vk == VK_Z and mods & CTRL:
+            a["undo"] += 1
+
+    def flush_last(self, doc, end, start_key=None):
+        """確定後を待っていた記録を書き出す。doc: 次に打ち始めたときのカーソルの前の文章。"""
+        last, self.last = self.last, None
+        if last is None:
+            return
+        a = last["after"]
+        if start_key and self.last_test and a["keys"] and a["keys"][-1] == start_key:
+            a["keys"].pop()  # 打ち始めのキーは TEST で先に数えている
+        self.last_test = None
+        a["sec"] = round(time.monotonic() - a.pop("_t"), 1)
+        a["end"] = end
+        if doc is not None:
+            a["doc"] = doc[-DOC_CHARS:]
+            a["kept"] = doc.endswith(last["commit"])         # 確定した文字がカーソルの直前にそのまま残っている
+            a["found"] = last["commit"] in doc[-DOC_CHARS:]  # どこかに残っている
+        self.write_rec(last)
+
+    def write_rec(self, rec):
+        self.convlog.write({k: v for k, v in rec.items() if not k.startswith("_")})
+
+    def shutdown(self):
+        with self.lock:
+            self.end_input("quit")
+        self.convlog.flush()

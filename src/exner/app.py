@@ -5,11 +5,13 @@ import os
 import queue
 import sys
 import threading
+import time
 import tkinter as tk
 
 from . import APP_NAME, local_lm, win32
 from .config import Settings, resource_path, setup_logging
 from .converter import Converter
+from .convlog import ConvLog, now_iso
 from .engine import Engine
 from .ui import CandidateWindow, ModeFlash, SettingsWindow
 
@@ -23,7 +25,9 @@ class App:
         self.settings = Settings()
         self.queue = queue.Queue()
         self.server = win32.PipeServer(self.handle)
-        self.engine = Engine(Converter(), self.settings, lambda what: self.queue.put((what,)), self.server.push)
+        self.convlog = ConvLog(lambda: bool(self.settings["conv_log"]))
+        self.engine = Engine(Converter(), self.settings, lambda what: self.queue.put((what,)), self.server.push,
+                             self.convlog)
         self.root = tk.Tk()
         self.root.withdraw()
         self.settings_window = None
@@ -41,7 +45,8 @@ class App:
     def run(self):
         self.tray.start()
         self.server.start()
-        threading.Thread(target=local_lm.load, daemon=True, name="local-lm").start()
+        self.convlog.write({"kind": "start", "t": now_iso(), "settings": dict(self.settings.data)})
+        threading.Thread(target=self.load_model, daemon=True, name="local-lm").start()
         self.update_tray()
         if not self.settings["welcomed"]:
             self.settings["welcomed"] = True
@@ -52,6 +57,11 @@ class App:
             self.root.after(300, self.open_settings, True)
         self.root.after(10, self.poll)
         self.root.mainloop()
+
+    def load_model(self):
+        t = time.perf_counter()
+        ok = bool(local_lm.load())
+        self.convlog.write({"kind": "model", "t": now_iso(), "ok": ok, "ms": round((time.perf_counter() - t) * 1000)})
 
     # ---- UI スレッド
     def poll(self):
@@ -106,6 +116,10 @@ class App:
 
     def quit(self):
         self.engine.set_enabled(False)
+        try:
+            self.engine.shutdown()  # 確定後を待っていた記録を書き出す
+        except Exception:
+            log.exception("could not flush conversion log")
         self.tray.remove()
         self.root.destroy()
         os._exit(0)
