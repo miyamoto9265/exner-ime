@@ -201,7 +201,26 @@ class EngineTest(unittest.TestCase):
         self.app.type("au ")
         self.app.wait()
         self.app.apply(self.e.handle("1:1", "STATE"))
-        self.assertEqual(self.app.comp, second)  # 覚えた変換が先頭に来る
+        self.assertEqual(self.app.comp, first)  # 1 回選んだだけでは先頭に出さない
+        self.app.key(0x20)
+        self.assertEqual(self.app.comp, second)
+        self.app.key(0x0D)
+        self.assertEqual(self.e.learned["あう"][second], 2)
+        self.app.type("au ")
+        self.app.wait()
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        self.assertEqual(self.app.comp, second)  # 2 回選んだら先頭に来る
+
+    def test_single_kana_reading_is_not_learned(self):
+        self.e.learned = {"に": {"ニ": 5}}
+        seg = engine_mod.Segment("に", ["に", "ニ", "二"])
+        self.e.apply_learning(seg)
+        self.assertEqual(seg.text, "に")  # 前の版で覚えてしまった 1 文字の読みも使わない
+        seg = engine_mod.Segment("に", ["に", "ニ", "二"])
+        seg.idx, seg.touched = 1, True
+        self.e.segments, self.e.focus = [seg], 0
+        self.e.commit()
+        self.assertEqual(self.e.learned, {"に": {"ニ": 5}})  # 数も増やさない
 
     def test_candidates_are_paged(self):
         seg = engine_mod.Segment("て", [f"候補{i}" for i in range(12)])
@@ -247,7 +266,7 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(seg.text, "→")
 
     def test_last_choice_comes_first(self):
-        self.e.learned = {"あう": {"会う": 5, "遭う": 1}}
+        self.e.learned = {"あう": {"会う": 5, "遭う": 2}}
         seg = engine_mod.Segment("あう", ["合う", "会う", "遭う"])
         self.e.apply_learning(seg)
         self.assertEqual(seg.text, "遭う")  # 回数ではなく、最後に選んだもの
@@ -343,6 +362,7 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual(kinds[3], ("kana", "か", True))
 
     def test_edit_after_commit_is_noticed(self):
+        self.app.doc = "前の文。"  # 文書が空のとき(送信して入力欄が空になったなど)は判定しない
         self.app.type("ka")
         self.app.key(0x0D)
         self.app.doc = self.app.doc[:-1]  # アプリで消した
@@ -380,6 +400,17 @@ class HistoryTest(unittest.TestCase):
         self.app.key(0x0D)
         after = self.records()[1]["prev"]["after"]
         self.assertEqual(after["bs"], 2)
+
+    def test_typing_after_commit_keeps_intact(self):
+        self.app.type("ka")
+        self.app.key(0x0D)
+        self.app.key(0xF3)  # 英字にして、そのままアプリに打つ
+        self.app.type("ab")
+        self.app.key(0xF3)
+        self.app.type("sa")
+        self.app.key(0x0D)
+        prev = self.records()[1]["prev"]
+        self.assertEqual((prev["text"], prev["intact"], prev["at_end"]), ("か", True, False))
 
     def test_disabled_writes_nothing(self):
         self.history.enabled = lambda: False
