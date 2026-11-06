@@ -10,9 +10,9 @@
   途中で落ちた・機械が取り上げられたときは Modal の retries が同じ区間をやり直し、--resume で続く。
 - HF（miyamoto9265/exner-broca-train）とのやり取りは 2 通り:
   * Modal Secret「hf-exner」（HF_TOKEN）があれば、Modal 側で足りないデータを HF から取り、
-    出力を runs/<RUN>/ に SYNC_MIN 分ごとと終了時に上げ、終わりに DONE を置く。
+    重みとログを runs/<RUN>/ に sync_min 分ごとと終了時に上げ（train_state.pt は区間の切れ目だけ）、終わりに DONE を置く。
     Volume に train_state が無く HF runs/<RUN>/train_state.pt があれば、そこから再開する（vast からの乗り換え）。
-  * Secret が無いときは、HF に読める手元（cloud スレッド）から `seed` で Volume に入れる。
+  * HF_TOKEN が空のときは、HF に読める手元（cloud スレッド）から `seed` で Volume に入れる。
 
 使い方（リポジトリの根から。modal は profile miyamoto9265 で設定済みのこと）
   # 1) 置き場の準備（手元で HF から取り、Volume に入れる。Secret があれば省略可）
@@ -28,7 +28,7 @@
   # 4) 重みを手元へ
   modal volume get exner-werni runs/v1-dj3-xxxk/ema.pt .
 
-GPU は環境変数 WERNI_GPU（deploy 時に効く、既定 L4）、CPU は WERNI_CPU（既定 8）。
+GPU は環境変数 WERNI_GPU（deploy 時に効く、カンマ区切りで左から優先、既定 L4,A10G）、CPU は WERNI_CPU（既定 8）。
 """
 import json
 import os
@@ -41,10 +41,9 @@ import modal
 APP = "exner-werni"
 VOL_NAME = "exner-werni"
 REPO = "miyamoto9265/exner-broca-train"
-GPU = os.environ.get("WERNI_GPU", "L4")
+GPU = os.environ.get("WERNI_GPU", "L4,A10G").split(",")  # 左から優先。空きが無いと右の GPU で動く
 CPU = float(os.environ.get("WERNI_CPU", "8"))
 MEM = int(os.environ.get("WERNI_MEM", "32768"))
-USE_HF = os.environ.get("WERNI_USE_HF", "1") == "1"  # Secret hf-exner を付ける（無いと deploy が失敗する）
 V = "/vol"
 
 image = (
@@ -55,12 +54,14 @@ image = (
         "mozcpy==0.3.0", "numpy==2.3.4", "huggingface_hub[hf_xet]",
         extra_index_url="https://download.pytorch.org/whl/cu126",
     )
-    .env({"HF_HOME": f"{V}/hf-cache", "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"})
+    # HF の cache は Volume に置かない（開いたままのログで vol.reload が失敗する）
+    .env({"HF_HOME": "/root/hf-cache", "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": "1"})
 )
 vol = modal.Volume.from_name(VOL_NAME, create_if_missing=True)
 ctl = modal.Dict.from_name("exner-werni-ctl", create_if_missing=True)  # 止める合図（run 名 → True）
 app = modal.App(APP, image=image)
-secrets = [modal.Secret.from_name("hf-exner")] if USE_HF else []
+secrets = [modal.Secret.from_name("hf-exner")]  # HF_TOKEN（exner-broca-train 書き込み可）。
+# 注意: Modal の object をここで環境変数により出し分けると、コンテナ内で数が合わず起動に失敗する。
 
 
 # ---------- Modal 側 ----------
@@ -77,11 +78,22 @@ def _log(o, msg):
         f.write(line + "\n")
 
 
-def _sync_hf(o, run, token):
+def _reached_end(o, steps):
+    """train.log に最後の歩が出ていれば True（区間の終わりと学習の終わりが重なったとき、止めずに終わらせる）。"""
+    try:
+        log = open(f"{o}/train.log", encoding="utf-8", errors="replace").read()
+    except Exception:
+        return False
+    return f"{steps}/{steps} " in log or "\nwrote " in log
+
+
+def _sync_hf(o, run, token, state=False):
+    """出力を HF runs/<run>/ に上げる。train_state.pt（約 5GB）は state=True のときだけ。
+    Modal の外向き通信は 0.04 USD/GB で、5GB を毎回上げると 1 回 0.2 USD かかるため。"""
     from huggingface_hub import HfApi
     try:
         HfApi(token=token).upload_folder(folder_path=o, path_in_repo=f"runs/{run}", repo_id=REPO,
-                                         repo_type="dataset", ignore_patterns=["*.tmp"],
+                                         repo_type="dataset", ignore_patterns=["*.tmp"] + ([] if state else ["train_state.pt"]),
                                          commit_message=f"{run} sync (modal)")
         return True
     except Exception as e:  # 上げ損ねても学習は続ける
@@ -90,7 +102,8 @@ def _sync_hf(o, run, token):
 
 
 @app.function(gpu=GPU, cpu=CPU, memory=MEM, volumes={V: vol}, secrets=secrets, timeout=24 * 3600,
-              retries=modal.Retries(max_retries=3, initial_delay=60.0, backoff_coefficient=2.0))
+              retries=modal.Retries(max_retries=3, initial_delay=60.0, backoff_coefficient=2.0),
+              single_use_containers=True)  # 区間ごとに新しいコンテナ（前の区間のファイルを持ち越さない）
 def segment(cfg: dict, seg_no: int = 1):
     run = cfg["run"]
     o = f"{V}/runs/{run}"
@@ -184,6 +197,7 @@ def segment(cfg: dict, seg_no: int = 1):
     last_mtime = os.path.getmtime(st_path) if os.path.exists(st_path) else 0
     last_sync = time.time()
     wind_down = False
+    terminated = False  # こちらで止めたか（学習が自分で終わったのとは区別する）
 
     def tail():
         try:
@@ -203,8 +217,9 @@ def segment(cfg: dict, seg_no: int = 1):
             last_mtime = m
             vol.commit()  # 5,000 歩ごとの保存を Volume に確定
             _log(o, f"train_state.pt を Volume に保存 ({tail()})")
-            if wind_down:
+            if wind_down and not _reached_end(o, cfg["steps"]):
                 p.terminate()
+                terminated = True
                 break
             if token and time.time() - last_sync > cfg["sync_min"] * 60:
                 _sync_hf(o, run, token)
@@ -217,24 +232,24 @@ def segment(cfg: dict, seg_no: int = 1):
     except subprocess.TimeoutExpired:
         p.kill()
     code_rc = p.returncode
-    finished = code_rc == 0 and not wind_down
+    finished = code_rc == 0 and not terminated
     with open(f"{o}/EXIT", "w") as f:
         f.write(f"exit {code_rc} {time.strftime('%Y-%m-%d %H:%M:%S', time.gmtime())}Z\n")
     if finished:
         shutil.copy(f"{o}/EXIT", f"{o}/DONE")
     vol.commit()
-    if token and (finished or wind_down):
-        _sync_hf(o, run, token)
+    if token and (finished or terminated):
+        _sync_hf(o, run, token, state=terminated)  # 区間の切れ目では再開用に train_state も上げる
     _log(o, f"区間 {seg_no} 終了 rc={code_rc} finished={finished} {(time.time() - t0) / 3600:.2f} 時間")
     vol.commit()
     if finished:
         return "done"
-    if wind_down and not ctl.get(run, False):
+    if terminated and not ctl.get(run, False):
         nxt = modal.Function.from_name(APP, "segment").spawn(cfg, seg_no + 1)
         _log(o, f"次の区間 {seg_no + 1} を spawn ({nxt.object_id})")
         vol.commit()
         return "continued"
-    if wind_down:
+    if terminated:
         return "stopped"
     raise RuntimeError(f"train_werni.py が rc={code_rc} で落ちた（retries でやり直す）: {tail()}")
 
@@ -299,7 +314,7 @@ def start(run: str, steps: int = 1000000, batch: int = 64, lr: float = 5e-5, ini
            "workers": workers or max(4, int(CPU) - 2), "seed": seed, "ctx_tokens": ctx_tokens,
            "ctx_chars": ctx_chars, "max_reading": max_reading, "split_long": split_long,
            "eval_every": eval_every, "save_every": save_every, "dev_size": dev_size, "keep_at": keep_at,
-           "sync_min": sync_min, "code": code, "reset": reset, "gpu": GPU,
+           "sync_min": sync_min, "code": code, "reset": reset, "gpu": ",".join(GPU),
            "segment_h": segment_h, "nonce": time.time()}
     ctl.pop(run, None)  # 前の stop の合図を消す
     fc = modal.Function.from_name(APP, "segment").spawn(cfg, 1)
