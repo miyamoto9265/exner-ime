@@ -368,6 +368,19 @@ class HistoryTest(unittest.TestCase):
         self.assertEqual((after["bs"], after["del"], after["undo"]), (1, 0, 1))
         self.assertIn("title", r[1])
 
+    def test_keys_after_commit_key_only_and_both(self):
+        # TEST を通らずに KEY だけ来るアプリ(Chrome・Electron)と、TEST と KEY の両方が来るアプリ
+        self.app.type("ka")
+        self.app.key(0x0D)
+        self.e.handle("1:1", f"KEY\t{0x08}\t0\t{engine_mod.escape(self.app.doc)}")  # KEY だけ
+        self.e.handle("1:1", f"TEST\t{0x08}\t0")  # TEST と KEY の両方: 1 回と数える
+        self.e.handle("1:1", f"KEY\t{0x08}\t0\t{engine_mod.escape(self.app.doc)}")
+        self.app.doc = self.app.doc[:-1]
+        self.app.type("sa")
+        self.app.key(0x0D)
+        after = self.records()[1]["prev"]["after"]
+        self.assertEqual(after["bs"], 2)
+
     def test_disabled_writes_nothing(self):
         self.history.enabled = lambda: False
         self.app.type("ka")
