@@ -1,5 +1,9 @@
 # 変更履歴
 
+## 0.3.6 — 2026-11-06
+
+- 確定のあとの BackSpace・Delete・Ctrl+Z が Chrome や Claude アプリ（Electron）で数えられていなかったのを直した。これらのアプリではキーが TEST を通らずに KEY だけで届く。KEY でも数え、TEST と KEY の両方が来たときは 1 回と数える
+
 ## 0.3.5 — 2026-11-06
 
 - 変換の記録に、確定のあとに押した BackSpace・Delete・Ctrl+Z の数とキー（次の入力の `prev.after`）と、前面のウィンドウ名（`title`）を足した。BackSpace などはアプリにそのまま届くキーなので、これまでの記録には残っていなかった
