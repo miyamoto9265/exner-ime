@@ -47,6 +47,9 @@ def unescape(s):
             i += 1
     return "".join(out)
 
+LEARN_MIN_READING = 2  # これより短い読みは覚えない
+LEARN_MIN_PICKS = 2    # 同じ候補をこの回数選んだら、次から先頭に出す(1 回だけの選び直しでは動かさない)
+
 PAGE_SIZE = 9  # 候補ウィンドウの 1 ページの候補の数(数字キーで選ぶ)
 
 
@@ -404,10 +407,10 @@ class Engine:
                 self.ai_note = "文脈で並べ替えました"
 
     def apply_learning(self, seg):
-        counts = self.learned.get(seg.reading)
+        counts = self.learned.get(seg.reading) if len(seg.reading) >= LEARN_MIN_READING else None
         if counts:
             best = next(reversed(counts))  # 最後に選んだもの(選ぶたびに辞書の末尾へ移す)
-            if best in seg.cands:
+            if best in seg.cands and counts[best] >= LEARN_MIN_PICKS:
                 seg.learned = True
                 seg.cands.remove(best)
                 seg.cands.insert(0, best)
@@ -457,6 +460,8 @@ class Engine:
         learned = False
         for s in self.segments:
             # 自分で選び直したものを覚える。覚えた語がある読みでは、先頭に戻して選んだときも覚え直す
+            if len(s.reading) < LEARN_MIN_READING:
+                continue  # 「に」→「ニ」のような 1 文字の読みは覚えない(助詞まで変わってしまう)
             if s.touched and (s.idx != 0 or s.reading in self.learned):
                 counts = self.learned.setdefault(s.reading, {})
                 counts[s.text] = counts.pop(s.text, 0) + 1
@@ -497,13 +502,21 @@ class Engine:
     def start_trace(self, client, doc):
         now = time.monotonic()
         prev = self.last_commit.get(client)
+        after = self.after.get(client)
+        intact = None
+        if prev is not None and doc:  # 文書が分からない(空)ときは判定しない
+            # 確定のあとアプリにそのまま打った文字(英字など)が後ろに続くことがあるので、末尾一致ではなく
+            # 末尾の近く(前の確定の長さ + その後に押したキーの数)にそのまま残っているかで見る
+            window = len(prev[0]) + (len(after["keys"]) if after else 0) + 1
+            intact = prev[0] in doc[-window:]
         self.trace = {"t0": now, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "client": client, "doc": doc,
                       "context": self.context, "keys": [], "convs": [], "resizes": 0, "unconverts": 0,
                       "started": False, "segments": None,
                       "prev": None if prev is None else {
                           "text": prev[0], "ago_ms": round((now - prev[1]) * 1000),
-                          # 前に確定した文字が文書の末尾に残っているか(消した・直したなら False。文書が分からなければ None)
-                          "intact": None if doc is None else doc.endswith(prev[0]),
+                          # 前に確定した文字が文書の末尾近くに残っているか(消した・直したなら False。文書が分からなければ None)
+                          "intact": intact,
+                          "at_end": None if not doc else doc.endswith(prev[0]),  # カーソルの直前にある
                           # 確定のあとに押したキー(アプリにそのまま届いたもの。消して打ち直したかの手がかり)
                           "after": copy.deepcopy(self.after.get(client))},
                       "title": window_title()}
