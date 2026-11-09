@@ -21,6 +21,7 @@ DEFAULTS = {
     "welcomed": False,
     # 変換の記録(history.py)。入力した文章も残す。開発中の版だけ既定でオン。公開するときは False にする
     "history_enabled": True,
+    "werni_device": "auto",  # Werni を動かす先。auto: GPU があれば GPU、gpu、cpu
 }
 
 

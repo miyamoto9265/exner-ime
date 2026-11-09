@@ -17,6 +17,10 @@ licenses = [(os.path.join(ROOT, "packaging", "licenses", "mozc", "LICENSE"), os.
             (os.path.join(ort, "ThirdPartyNotices.txt"), os.path.join("licenses", "onnxruntime")),
             (glob.glob(os.path.join(site, "numpy-*.dist-info", "LICENSE.txt"))[0], os.path.join("licenses", "numpy"))]
 
+# tokenizers(Werni のトークナイザー)。版によってライセンスのファイルの場所が違うので、あるものを入れる
+licenses += [(f, os.path.join("licenses", "tokenizers"))
+             for f in glob.glob(os.path.join(site, "tokenizers-*.dist-info", "**", "LICENSE*"), recursive=True)[:1]]
+
 a = Analysis(
     [os.path.join(ROOT, "src", "exner", "__main__.py")],
     pathex=[os.path.join(ROOT, "src")],
