@@ -531,6 +531,11 @@ def main():
     ap.add_argument("--save-every", type=int, default=0, help="この歩数ごとに再開用の train_state.pt を保存。0 で保存しない")
     ap.add_argument("--keep-at", default="", help="この歩数(カンマ区切り)の重みを step<N>-last.pt / step<N>-ema.pt として残す")
     ap.add_argument("--resume", action="store_true", help="--out の train_state.pt があれば、そこから続ける")
+    ap.add_argument("--steps-was", type=int, default=0,
+                    help="再開時に --steps を延ばしたとき、元の --steps を渡す。学習率が跳ねないよう、再開時点の値から"
+                         "新しい終点に向かう直線につなぎ直す(基準の学習率を縮める)")
+    ap.add_argument("--fresh-data", action="store_true",
+                    help="再開時にデータの読み位置を引き継がない(ファイルを足したときなど。--seed も変えること)")
     ap.add_argument("--init", default="", help="前の学習の重み(model.pt)から始める。データの順を変えるため --seed も変える")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
@@ -566,6 +571,23 @@ def main():
                 e.copy_(v)
         start, best, resume = st["step"], st["best"], st["pos"]
         print(f"{start} 歩目から再開(dev 最高 {best:.1%}、読んだ位置 {resume})", flush=True)
+        # 保存時の --steps(古い状態には無いので --steps-was を使う)。すでに新しい終点でつないだ状態からの再開なら何もしない
+        steps_was = st.get("steps", args.steps_was or args.steps)
+        if steps_was != args.steps:
+            # 元の直線での今の学習率 / 新しい直線での今の学習率 の比で基準を縮め、学習率を連続にする
+            warm_old, warm_new = int(steps_was * 0.05), int(args.steps * 0.05)
+            f_old = max(0.0, (steps_was - start) / max(1, steps_was - warm_old))
+            f_new = max(0.0, (args.steps - start) / max(1, args.steps - warm_new))
+            ratio = f_old / f_new if f_new > 0 else 1.0
+            sched.base_lrs = [b * ratio for b in sched.base_lrs]
+            for g, b in zip(opt.param_groups, sched.base_lrs):
+                g["initial_lr"] = b
+            sched.step(); sched.last_epoch -= 1  # 新しい基準で今の学習率を計算し直す(歩数は進めない)
+            print(f"--steps {steps_was} → {args.steps}: 学習率の基準を {ratio:.3f} 倍にしてつなぐ "
+                  f"(今の学習率 {[g['lr'] for g in opt.param_groups]})", flush=True)
+        if args.fresh_data and steps_was != args.steps:
+            resume = None
+            print("データの読み位置は引き継がない(--fresh-data)", flush=True)
     else:
         acc, draft_acc = evaluate(model, coll, dev_exs[:200], dev)
         print(f"学習前 dev {acc:.1%}(下書きのまま {draft_acc:.1%}、{len(dev_exs)} 文中 200 文)", flush=True)
@@ -636,7 +658,7 @@ def main():
             if ema is not None:
                 save(f"step{step}-ema.pt", ema_state())
         if args.save_every and (step % args.save_every == 0 or step == args.steps):
-            save("train_state.pt", {"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(),
+            save("train_state.pt", {"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "steps": args.steps,
                                     "ema": ema, "step": step, "best": best, "pos": pos})
         if step >= args.steps:
             break
