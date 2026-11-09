@@ -14,6 +14,7 @@
   gen:<フォルダー> … tools/train_gen.py で学習した生成型モデル(貪欲法)。torch が必要
   genc:<フォルダー> … 同じモデルで、出力を Mozc の辞書のラティスの道筋に縛った貪欲法
   alpha:<フォルダー> … tools/train_alpha.py で学習した Broca-α(貪欲法)。torch が必要
+  werni:<フォルダー>[%コスト倍率][@回数] … tools/train_werni.py で学習した Werni(推敲方式)。%0 で Mozc のコスト項を消す、@2 で答えを下書きにもう 1 回読み直す
   alphab:<フォルダー>@<幅> … Broca-α のビーム探索。alphac: は出力を Mozc のラティスの道筋に縛る
   zenz-xsmall / zenz-small / zenz-medium … Zenzai のモデル zenz-v2.5(Miwa-Keita、CC BY-SA 4.0)に、文全体の
            変換を貪欲法で生成させる(辞書による制約や下書きなし。Zenzai 本体の入力の形式に合わせる)。torch が必要
@@ -215,6 +216,14 @@ class Systems:
             return self.generator(system[5:]).convert_constrained(context, reading, edges), []
         if system.startswith("lattice:"):
             return self.lattice(system[8:], context, reading), []
+        if system.startswith("werni:"):
+            if getattr(self, "werni_dir", None) != system[6:]:
+                from train_werni import Converter as WerniConverter
+                path, _, passes = system[6:].partition("@")  # werni:<フォルダー>@2 で 2 回読み直す
+                path, _, cost = path.partition("%")  # werni:<フォルダー>%0.5 で Mozc のコスト項を 0.5 倍(分析用)
+                self.werni_model = WerniConverter(path, passes=int(passes or 1), cost_mult=float(cost or 1))
+                self.werni_dir = system[6:]
+            return self.werni_model.convert(context, reading), []  # 文脈の長さはモデルの設定で切る
         if system in EXTERNAL:
             return self.external(system, context, reading), []
         if system.startswith("zenz-"):
@@ -261,7 +270,7 @@ def main():
     for system in args.systems.split(","):
         tag = system if system in ("mozc", "api") or system in EXTERNAL or system.startswith("zenz-") \
             else f"{system}.{model_tag}"
-        if system.startswith(("lattice:", "gen:", "genc:", "alpha:", "alphab:", "alphac:")):
+        if system.startswith(("lattice:", "gen:", "genc:", "alpha:", "alphab:", "alphac:", "werni:")):
             kind, path = system.split(":", 1)
             tag = kind + "." + os.path.basename(os.path.normpath(path))
         if system == "mixed":
