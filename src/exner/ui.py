@@ -3,7 +3,7 @@ import os
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import APP_NAME, __version__, win32
+from . import APP_NAME, __version__, werni, win32
 from .config import resource_path
 from .history import HISTORY_DIR
 
@@ -128,6 +128,17 @@ class ModeFlash:
         self.timer = self.root.after(700, lambda: win32.hide(self.hwnd))
 
 
+def engine_status():
+    """いま使っている変換モデルの説明(設定画面に出す)。"""
+    model = werni.get()
+    if model:
+        where = {"DmlExecutionProvider": "GPU", "CUDAExecutionProvider": "GPU"}.get(model.provider, "CPU")
+        return f"モデル: Werni {model.name}（{where} で動作）"
+    if werni.loading():
+        return "モデル: 読み込み中"
+    return "モデル: Werni が見つからないので、前の方式（GPT-2 で並べ替え）で動いています"
+
+
 class SettingsWindow:
     def __init__(self, root, app, welcome=False):
         self.app = app
@@ -157,12 +168,14 @@ class SettingsWindow:
                       text="Win+Spaceか、タスクバーの入力方式の一覧から「Exner IME」を選ぶと使えます。"
                            "日本語と英字は半角/全角キーで切り替えます。").pack(anchor="w", pady=(4, 14))
 
-        ttk.Label(f, text="AI による並べ替え", style="Head.TLabel").pack(anchor="w")
+        ttk.Label(f, text="AI による変換", style="Head.TLabel").pack(anchor="w")
         ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
                   text="同じ読みの言葉（会う・合う など）を、前後の文脈から判断して、ふさわしいものを先頭に出します。"
-                       "判断はこのPCの中の言語モデルで行います。").pack(anchor="w", pady=(2, 6))
+                       "判断はこのPCの中のモデルで行います。").pack(anchor="w", pady=(2, 6))
         self.ai_var = tk.BooleanVar(value=app.settings["ai_enabled"])
-        ttk.Checkbutton(f, text="AI で並べ替える", variable=self.ai_var, command=self.save_ai).pack(anchor="w")
+        ttk.Checkbutton(f, text="AI で変換する", variable=self.ai_var, command=self.save_ai).pack(anchor="w")
+        ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
+                  text=engine_status()).pack(anchor="w", pady=(6, 0))
 
         ttk.Separator(f).pack(fill="x", pady=14)
         ttk.Label(f, text="起動", style="Head.TLabel").pack(anchor="w")
