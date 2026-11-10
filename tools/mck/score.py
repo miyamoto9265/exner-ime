@@ -4,7 +4,7 @@
 予測(predictions.jsonl): {"id", "candidates": [1位, 2位, ...]}   入力は reading と context(文脈あり条件)
 
 指標:
-  総合     … 8ジャンルそれぞれの文正解率(1位が許容解のどれかと一致)の単純平均
+  総合     … 8ジャンルそれぞれの文正解率(1位が許容解のどれかと一致。全角/半角は同一視)の単純平均
   文脈     … 文脈の対の対正解率(対の両方の1位が正解で1点)
   参考値   … 上位3つに正解がある率、文字誤り率(CER)
 どれもブートストラップ(文または対を復元抽出して 1,000 回)で 95% 信頼区間を付ける。
@@ -15,6 +15,7 @@ import argparse
 import collections
 import json
 import random
+import unicodedata
 
 
 def cer(ref, hyp):
@@ -32,10 +33,17 @@ def load(path):
         return [json.loads(l) for l in f if l.strip()]
 
 
+def norm(s):
+    """比較の前の正規化(NFKC)。全角と半角の数字・英字・記号を同一視する"""
+    return unicodedata.normalize("NFKC", s or "")
+
+
 def per_item(item, cands):
+    answers = {norm(a) for a in item["answers"]}
+    cands = [norm(c) for c in cands]
     top = cands[0] if cands else ""
-    return {"top1": top in item["answers"], "top3": any(c in item["answers"] for c in cands[:3]),
-            "cer": min(cer(a, top or "") for a in item["answers"])}
+    return {"top1": top in answers, "top3": any(c in answers for c in cands[:3]),
+            "cer": min(cer(a, top) for a in answers)}
 
 
 def summarize(units, genres):

@@ -152,6 +152,7 @@ function render(){
 function grow(t){t.style.height="auto";t.style.height=t.scrollHeight+2+"px"}
 document.addEventListener("input",e=>{if(e.target.tagName==="TEXTAREA")grow(e.target)});
 document.addEventListener("toggle",e=>{if(e.target.tagName==="DETAILS")e.target.querySelectorAll("textarea").forEach(grow)},true);
+const nfkc=s=>(s||"").normalize("NFKC"); // 全角/半角の数字・英字・記号を同一視
 function diffMark(a,b){ // b のうち a と違う所に印(最長共通部分列)
   const n=a.length,m=b.length,L=Array.from({length:n+1},()=>new Array(m+1).fill(0));
   for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)L[i][j]=a[i]===b[j]?L[i+1][j+1]+1:Math.max(L[i+1][j],L[i][j+1]);
@@ -169,7 +170,7 @@ function sideHTML(it){
     <textarea class="ctx" id="c-${it.id}" rows="1" aria-label="文脈" placeholder="文脈">${esc(v("context"))}</textarea>
     <textarea class="text" id="t-${it.id}" rows="1" aria-label="対象文">${esc(text)}</textarea>
     <textarea class="reading" id="r-${it.id}" rows="1" aria-label="読み">${esc(v("reading"))}</textarea>
-    ${mz?`<div class="mz ${mz===it.text?"ok":""}"><span class="k">Mozc </span>${mz===it.text?"同じ":diffMark(it.text,mz)}</div>`:""}
+    ${mz?`<div class="mz ${nfkc(mz)===nfkc(it.text)?"ok":""}"><span class="k">Mozc </span>${nfkc(mz)===nfkc(it.text)?"同じ":diffMark(nfkc(it.text),nfkc(mz))}</div>`:""}
     <details class="more" ${extra.length||tags.length?"open":""}><summary>別解・タグ</summary>
       <textarea class="reading" id="a-${it.id}" rows="1" aria-label="別解（1行に1つ）" placeholder="別解（1行に1つ）">${esc(extra.join("\n"))}</textarea>
       <div class="tags" role="group" aria-label="難しさのタグ">${TAGS.map((t,i)=>`<label><input type="checkbox" id="g-${it.id}-${i}" value="${t}" ${tags.includes(t)?"checked":""}><span>${t}</span></label>`).join("")}</div>
