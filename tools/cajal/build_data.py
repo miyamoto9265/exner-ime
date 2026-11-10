@@ -16,7 +16,8 @@ from ojt_reading import ojt_words, norm
 
 # 全角の数字・英字は半角にそろえる(2026-11-11 決定)。書き手の癖で割れているだけで、読みからは決まらないため
 _HALF = {c: c - 0xFEE0 for r in ((0xFF10, 0xFF1A), (0xFF21, 0xFF3B), (0xFF41, 0xFF5B)) for c in range(*r)}
-def half(s): return s.translate(_HALF)
+HALF_ON = True
+def half(s): return s.translate(_HALF) if HALF_ON else s
 
 def convert(text, v3_reading):
     w = ojt_words(text, chain=True)
@@ -71,7 +72,7 @@ def load(path, limit=1 << 60):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("files", nargs="+"); ap.add_argument("--max-sents", type=int, default=0)
-    ap.add_argument("--part", default=""); ap.add_argument("--calibrate", action="store_true"); ap.add_argument("--no-notation", action="store_true")
+    ap.add_argument("--part", default=""); ap.add_argument("--calibrate", action="store_true"); ap.add_argument("--no-notation", action="store_true"); ap.add_argument("--no-half", action="store_true")
     a = ap.parse_args()
     if a.calibrate:
         sents = []
@@ -80,6 +81,7 @@ if __name__ == "__main__":
         sys.exit()
     src, dst = a.files
     norm_nt = None
+    if a.no_half: HALF_ON = False
     if not a.no_notation:
         import notation; norm_nt = notation.Normalizer()
     k, n = (int(x) for x in a.part.split("/")) if a.part else (0, 1)
