@@ -70,7 +70,7 @@ button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid
 (function(){
 const D=JSON.parse(document.getElementById('data').textContent);
 const S={words:{},eval:{},sample:{}}, exists={}, chain={};
-let db=null, tab='words', f={words:'yure',eval:'all',sample:'all'}, todo={eval:false,sample:false};
+let db=null, tab='words', f={words:'yure',eval:'all',sample:'all'}, todo={words:true,eval:true,sample:true},P={},hold={};
 const $=s=>document.querySelector(s), view=$('#view'), st=$('#status');
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function status(t,bad){st.textContent=t;st.className='status'+(bad?' bad':'')}
@@ -105,44 +105,45 @@ function counts(){
   const sd=D.sample.filter(e=>S.sample[e.id]);
   $('#c-sample').textContent='確認 '+sd.length+' / '+D.sample.length+' 文、誤り '+sd.filter(e=>S.sample[e.id]==='ng').length;
 }
-function chips(k,opts){return '<div class="filters">'+opts.map(o=>'<button class="chip" data-f="'+o[0]+'" aria-pressed="'+(f[k]===o[0])+'">'+esc(o[1])+'</button>').join('')+(k in todo?'<button class="chip" data-todo="1" aria-pressed="'+todo[k]+'">未確認だけ</button>':'')+'</div>'}
+function chips(k,opts){return '<div class="filters">'+opts.map(o=>'<button class="chip" data-f="'+o[0]+'" aria-pressed="'+(f[k]===o[0])+'">'+esc(o[1])+'</button>').join('')+(k in todo?'<button class="chip" data-todo="1" aria-pressed="'+!todo[k]+'">判断済みも表示</button>':'')+'</div>'}
 function segc(id,val,opts){return '<div class="seg" data-id="'+id+'">'+opts.map(o=>'<button data-v="'+o[0]+'" class="'+(o[2]||'')+'" aria-pressed="'+(val===o[0])+'">'+esc(o[1])+'</button>').join('')+'</div>'}
 function rWords(){
   const n=l=>D.words.filter(w=>w.l===l).length;
-  let h='<div class="note"><p>同じ語を OpenJTalk と Claude が別の読みで読んだ組のうち、2 回以上出たものです。「両方許す」にした組は、評価でどちらの読みも正解として数え、学習データでも食い違いを理由に捨てないようにします。</p><p>はじめは Claude の下分けに沿って「揺れの候補」をすべて「両方許す」にしてあります。違うと思う組だけ押し直してください。</p></div>';
+  let h='<div class="note"><p>同じ語を OpenJTalk と Claude が別の読みで読んだ組のうち、2 回以上出たものです。「両方許す」にした組は、評価でどちらの読みも正解として数え、学習データでも食い違いを理由に捨てないようにします。</p><p>はじめは Claude の下分けに沿って「揺れの候補」をすべて「両方許す」にしてあります。どれかを押すとその組は判断済みになり、一覧から消えます（「判断済みも表示」で戻せます）。押さずに残した組は、最後に「残りはこの初期値でよい」を押せば初期値のまま確定します。</p></div>';
   h+=chips('words',[['yure','揺れの候補 '+n('yure')],['context','文脈で決まる '+n('context')],['wrong','片方が誤り '+(n('a_wrong')+n('b_wrong'))],['changed','変更した組']]);
-  const L=D.words.filter(w=>f.words==='changed'?(S.words[w.id]&&S.words[w.id]!==WDEF[w.l]):f.words==='wrong'?(w.l==='a_wrong'||w.l==='b_wrong'):w.l===f.words);
+  const L=D.words.filter(w=>f.words==='changed'?(S.words[w.id]&&S.words[w.id]!==WDEF[w.l]):(f.words==='wrong'?(w.l==='a_wrong'||w.l==='b_wrong'):w.l===f.words)&&(!todo.words||!S.words[w.id]));
   if(!L.length)h+='<p class="sum">この絞り込みに当てはまる組はありません。</p>';
   for(const w of L){const v=wval(w);
-    h+='<div class="card'+(v!==WDEF[w.l]?' changed':'')+'"><div class="word"><span class="surf">'+esc(w.s)+'</span><span class="rd">'+esc(w.a)+'<small>OpenJTalk</small></span><span class="rd">'+esc(w.b)+'<small>Claude</small></span><span class="meta">食い違い '+w.n+' 回、この語の出現 '+w.tot+' 回</span></div>'
+    h+='<div class="card'+(v!==WDEF[w.l]?' changed':'')+'"><div class="word">'+(S.words[w.id]?'':'<span class="tag">初期値: '+esc(({both:'両方許す',a:w.a+' だけ',b:w.b+' だけ',ctx:'文脈で決まる'})[WDEF[w.l]])+'</span>')+'<span class="surf">'+esc(w.s)+'</span><span class="rd">'+esc(w.a)+'<small>OpenJTalk</small></span><span class="rd">'+esc(w.b)+'<small>Claude</small></span><span class="meta">食い違い '+w.n+' 回、この語の出現 '+w.tot+' 回</span></div>'
     +'<details><summary>例文 '+w.ex.length+' 件</summary><ul>'+w.ex.map(x=>'<li>'+esc(x).split(esc(w.s)).join('<mark>'+esc(w.s)+'</mark>')+'</li>').join('')+'</ul></details>'
-    +segc(w.id,v,[['both','両方許す'],['a',w.a+' だけ'],['b',w.b+' だけ'],['ctx','文脈で決まる']])+'</div>'}
-  h+='<div class="row"><button class="btn solid" data-done="1">'+(S.words._done?'確認済みです（取り消す）':'この方針でよい')+'</button></div>';
+    +segc(w.id,S.words[w.id]?v:'',[['both','両方許す'],['a',w.a+' だけ'],['b',w.b+' だけ'],['ctx','文脈で決まる']])+'</div>'}
+  h+='<div class="row"><button class="btn solid" data-done="1">'+(S.words._done?'残りは初期値で確定済みです（取り消す）':'残りはこの初期値でよい')+'</button></div>';
   return h}
 const KN={gbad:'基準が誤りと判定',multi:'正解が複数と判定',sys:'モデルが誤りと判定'};
 function rEval(){
   const n=k=>D.eval.filter(e=>e.k===k).length;
-  let h='<div class="note"><p>評価 1,979 文のうち、Claude の判定が結果を左右する '+D.eval.length+' 文です。色の付いた所が読みの分かれた所で、○×は Claude の判定をあらかじめ入れてあります（薄い表示）。</p><p>判定が合っていれば「判定どおり」を、違っていれば○×を押し直してください。押し直すとその文は確認済みになります。確認が済んだ分は、人が確かめた評価セットとして以後の採点に使います。</p></div>';
+  let h='<div class="note"><p>評価 1,979 文のうち、Claude の判定が結果を左右する '+D.eval.length+' 文です。色の付いた所が読みの分かれた所で、○×は Claude の判定をあらかじめ入れてあります（薄い表示）。</p><p>判定が合っていれば「判定どおり」を、違っていれば○×を押し直してから「これで確定」を押してください。確定した文は一覧から消えます（「判断済みも表示」で戻せます）。確認が済んだ分は、人が確かめた評価セットとして以後の採点に使います。</p></div>';
   h+=chips('eval',[['all','すべて '+D.eval.length],['gbad',KN.gbad+' '+n('gbad')],['multi',KN.multi+' '+n('multi')],['sys',KN.sys+' '+n('sys')]]);
   const L=D.eval.filter(e=>(f.eval==='all'||e.k===f.eval)&&(!todo.eval||!S.eval[e.id]));
+  h+='<p class="sum">残り '+D.eval.filter(e=>(f.eval==='all'||e.k===f.eval)&&!S.eval[e.id]).length+' 文</p>';
   if(!L.length)h+='<p class="sum">この絞り込みに当てはまる文はありません。</p>';
   for(const e of L){const sv=S.eval[e.id];
     h+='<div class="card'+(sv?' done':'')+'" data-e="'+e.id+'"><span class="tag">'+KN[e.k]+'</span><p class="sent">'+esc(e.t)+'</p>';
-    e.c.forEach((c,i)=>{const v=sv?sv[i]:String(c.j);
-      h+='<div class="cand"><div class="k">'+c.seg.map(s=>s[1]?'<mark>'+esc(s[0])+'</mark>':esc(s[0])).join('')+'<span class="by">'+esc(c.by.join('、'))+'</span></div><div class="seg'+(sv?'':' pre')+'" data-ci="'+i+'"><button class="ok" data-v="1" aria-label="正しい" aria-pressed="'+(v==='1')+'">○</button><button class="ng" data-v="0" aria-label="誤り" aria-pressed="'+(v==='0')+'">×</button></div></div>'});
-    h+='<div class="row">'+(sv?'<span class="meta">確認済み</span><button class="btn" data-undo="1">取り消す</button>':'<button class="btn solid" data-agree="1">判定どおり</button>')+'</div></div>'}
+    e.c.forEach((c,i)=>{const v=sv?sv[i]:(P[e.id]||'')[i]||String(c.j);
+      h+='<div class="cand"><div class="k">'+c.seg.map(s=>s[1]?'<mark>'+esc(s[0])+'</mark>':esc(s[0])).join('')+'<span class="by">'+esc(c.by.join('、'))+'</span></div><div class="seg'+(sv||P[e.id]?'':' pre')+'" data-ci="'+i+'"><button class="ok" data-v="1" aria-label="正しい" aria-pressed="'+(v==='1')+'">○</button><button class="ng" data-v="0" aria-label="誤り" aria-pressed="'+(v==='0')+'">×</button></div></div>'});
+    h+='<div class="row">'+(sv?'<span class="meta">確認済み</span><button class="btn" data-undo="1">取り消す</button>':'<button class="btn solid" data-agree="1">'+(P[e.id]?'これで確定':'判定どおり')+'</button>')+'</div></div>'}
   return h}
 function rSample(){
   const sd=D.sample.filter(e=>S.sample[e.id]),ng=sd.filter(e=>S.sample[e.id]==='ng').length;
-  let h='<div class="note"><p>今の現実的な路線（OpenJTalk と MeCab の読みが一致した文だけを残す）で残った 18 万文から、無作為に '+D.sample.length+' 文を抜きました。ふりがなは OpenJTalk が語ごとに付けた読みです。</p><p>読みに 1 か所でも誤りがあれば「誤りあり」を押してください。どこが違うかをメモに書いてもらえると、原因の分類に使えます。誤りの割合が、この路線で作るデータの読みの誤り率の見積もりになります。</p></div>';
+  let h='<div class="note"><p>今の現実的な路線（OpenJTalk と MeCab の読みが一致した文だけを残す）で残った 18 万文から、無作為に '+D.sample.length+' 文を抜きました。ふりがなは OpenJTalk が語ごとに付けた読みです。</p><p>読みに 1 か所でも誤りがあれば「誤りあり」を押してください。どこが違うかをメモに書いてもらえると、原因の分類に使えます。判断した文は一覧から消えます（「判断済みも表示」で戻せます）。誤りの割合が、この路線で作るデータの読みの誤り率の見積もりになります。</p></div>';
   h+='<p class="sum">確認 '+sd.length+' 文のうち誤りあり '+ng+' 文'+(sd.length?'（'+(100*ng/sd.length).toFixed(1)+'%）':'')+'</p>';
   h+=chips('sample',[['all','すべて'],['ng','誤りあり']]);
-  const L=D.sample.filter(e=>(f.sample==='all'||S.sample[e.id]==='ng')&&(!todo.sample||!S.sample[e.id]));
+  const L=D.sample.filter(e=>(f.sample==='all'||S.sample[e.id]==='ng')&&(!todo.sample||!S.sample[e.id]||hold[e.id]));
   if(!L.length)h+='<p class="sum">この絞り込みに当てはまる文はありません。</p>';
   for(const e of L){const v=S.sample[e.id];
     h+='<div class="card'+(v?' done':'')+'"><p class="sent rb">'+e.seg.map(s=>typeof s==='string'?esc(s):'<ruby>'+esc(s[0])+'<rt>'+esc(s[1])+'</rt></ruby>').join('')+'</p><div class="row">'
     +segc(e.id,v,[['ok','正しい','ok'],['ng','誤りあり','ng'],['un','どちらとも言えない']])
-    +(v==='ng'||v==='un'?'<input class="memo" data-memo="'+e.id+'" placeholder="メモ（例: 生物 は なまもの）" value="'+esc(S.sample[e.id+'m']||'')+'">':'')+'</div></div>'}
+    +(v==='ng'||v==='un'?'<input class="memo" data-memo="'+e.id+'" placeholder="メモ（例: 生物 は なまもの）" value="'+esc(S.sample[e.id+'m']||'')+'">'+(hold[e.id]?'<button class="btn solid" data-close="'+e.id+'">確定</button>':''):'')+'</div></div>'}
   return h}
 function render(){
   document.querySelectorAll('.tab').forEach(b=>b.setAttribute('aria-selected',b.dataset.tab===tab));
@@ -156,11 +157,12 @@ view.addEventListener('click',e=>{
   if(b.dataset.done){keep(()=>save('words',{_done:!S.words._done}));return}
   const card=b.closest('.card');
   if(tab==='words'&&b.dataset.v){const id=b.parentNode.dataset.id;keep(()=>save('words',{[id]:b.dataset.v}));return}
-  if(tab==='sample'&&b.dataset.v){const id=b.parentNode.dataset.id;keep(()=>save('sample',{[id]:b.dataset.v}));return}
-  if(tab==='eval'&&card){const id=card.dataset.e,it=D.eval.find(x=>x.id===id);let cur=S.eval[id]||it.c.map(c=>c.j).join('');
-    if(b.dataset.agree){keep(()=>save('eval',{[id]:cur}))}
+  if(b.dataset.close){const m=card.querySelector('.memo');keep(()=>{delete hold[b.dataset.close];if(m)save('sample',{[b.dataset.close+'m']:m.value.slice(0,200)})});return}
+  if(tab==='sample'&&b.dataset.v){const id=b.parentNode.dataset.id;keep(()=>{if(b.dataset.v==='ok')delete hold[id];else hold[id]=1;save('sample',{[id]:b.dataset.v})});return}
+  if(tab==='eval'&&card){const id=card.dataset.e,it=D.eval.find(x=>x.id===id);let cur=S.eval[id]||P[id]||it.c.map(c=>c.j).join('');
+    if(b.dataset.agree){keep(()=>{delete P[id];save('eval',{[id]:cur})})}
     else if(b.dataset.undo){keep(()=>save('eval',{[id]:''}))}
-    else if(b.dataset.v){const i=+b.parentNode.dataset.ci;cur=cur.slice(0,i)+b.dataset.v+cur.slice(i+1);keep(()=>save('eval',{[id]:cur}))}}
+    else if(b.dataset.v){const i=+b.parentNode.dataset.ci;cur=cur.slice(0,i)+b.dataset.v+cur.slice(i+1);keep(()=>{if(S.eval[id])save('eval',{[id]:cur});else P[id]=cur})}}
 });
 view.addEventListener('change',e=>{const m=e.target.dataset&&e.target.dataset.memo;if(m)save('sample',{[m+'m']:e.target.value.slice(0,200)})});
 try{const t=localStorage.getItem('rv-tab');if(t&&S[t])tab=t}catch(x){}
