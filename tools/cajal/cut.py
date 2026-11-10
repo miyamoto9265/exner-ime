@@ -124,13 +124,14 @@ def cut_sentence(surf, read, rng, weights=TARGET, max_reading=MAX_READING, bad=(
 
 def calibrate(sentences, rng, goal=TARGET, rounds=6, sample=20000):
     """切れ目の都合で長さが目標からずれるので、引く側の重みを直して合わせる。
-    sentences: [(surf のリスト, read のリスト)]。直した重みを返す。"""
+    sentences: [(surf のリスト, read のリスト)] か [(surf, read, bad, starts)]。直した重みを返す。"""
     w = list(goal)
     sents = sentences[:sample]
     for _ in range(rounds):
         got = [0] * (MAX_READING + 1)
-        for surf, read in sents:
-            for _, r, _ in cut_sentence(surf, read, rng, w):
+        for surf, read, *rest in sents:
+            bad, starts = rest if rest else ((), None)
+            for _, r, _ in cut_sentence(surf, read, rng, w, bad=bad, starts=starts):
                 got[len(r)] += 1
         tot = sum(got) or 1
         for k in range(1, MAX_READING + 1):
