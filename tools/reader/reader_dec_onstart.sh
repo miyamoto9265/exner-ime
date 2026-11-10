@@ -5,7 +5,7 @@
 set -u
 REPO=${HF_REPO:-miyamoto9265/exner-broca-train}
 RUN=${RUN:-reader-dec2}
-JOBS=${JOBS:-"s3P|sbintuitions/sarashina2.2-3b|--lora 64 --lr 2e-4 --bs 32 --pre @D/silver-180k.jsonl --lr2 1e-4 s1P|sbintuitions/sarashina2.2-1b|--lora 64 --lr 2e-4 --bs 32 --pre @D/silver-180k.jsonl --lr2 1e-4"}
+JOBS=${JOBS:-"s3P|sbintuitions/sarashina2.2-3b|--lora 64 --lr 2e-4 --bs 16 --pre @D/silver-180k.jsonl --lr2 1e-4"}
 W=${WORKDIR:-/workspace}; mkdir -p $W && cd $W
 exec > >(tee -a $W/onstart.log) 2>&1
 echo "[onstart] $(date -u) start $RUN; $(nproc) cores"; nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader
