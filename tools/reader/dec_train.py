@@ -77,7 +77,8 @@ def fit(rows_, epochs, lr, tag):
                 ids[i, :len(p) + len(t)] = torch.tensor(p + t); lab[i, len(p):len(p) + len(t)] = torch.tensor(t); att[i, :len(p) + len(t)] = 1
             ids, lab, att = ids.to(dev), lab.to(dev), att.to(dev)
             with amp(): lg = model(input_ids=ids, attention_mask=att).logits
-            loss = F.cross_entropy(lg[:, :-1].float().reshape(-1, lg.size(-1)), lab[:, 1:].reshape(-1), ignore_index=-100)
+            m = lab[:, 1:] != -100          # 読みの位置だけで損失を計算する(語彙全体の点数を fp32 に広げるとメモリを食う)
+            loss = F.cross_entropy(lg[:, :-1][m].float(), lab[:, 1:][m])
             opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step(); sched.step(); step += 1
             if step % 100 == 0 or step == 1: log(f"{tag} step {step}/{steps} loss {loss.item():.4f} {time.time()-t0:.0f}s")
     return steps, time.time() - t0
