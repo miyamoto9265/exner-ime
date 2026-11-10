@@ -37,11 +37,19 @@ rinna/japanese-gpt2-small
   同梱しているのは、これを元に Exner IME で作った exner-rerank-gpt2-small-ja-int8 です
   (候補の比較でファインチューニングし、ONNX 形式・int8 に変換したもの)。rinna 社の公式モデルではありません。
 
-ONNX Runtime 1.20.1
+ONNX Runtime 1.20.1 (DirectML 版。DirectML.dll を含む)
   https://github.com/microsoft/onnxruntime
   MIT License — Copyright (c) Microsoft Corporation
   ONNX Runtime が含むソフトウェアの表示: _internal\licenses\onnxruntime\ThirdPartyNotices.txt
   Exner IME は、ONNX Runtime の利用状況の記録 (Windows の TraceLogging) を無効にして使います。
+
+Tokenizers
+  https://github.com/huggingface/tokenizers
+  Apache License 2.0 — Copyright Hugging Face  全文はこのファイルの末尾にあります。
+
+Werni の変換モデル (同梱していない。%LOCALAPPDATA%\Exner IME\models\werni に別に置く)
+  土台は sbintuitions/modernbert-ja-310m (MIT License — Copyright SB Intuitions)。
+  https://huggingface.co/sbintuitions/modernbert-ja-310m
 
 SentencePiece 0.2.1
   https://github.com/google/sentencepiece

@@ -15,7 +15,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from . import local_lm
+from . import local_lm, werni
 from .config import DICT_PATH
 from .history import segment_record, window_title
 from .romaji import Romaji, to_katakana
@@ -331,14 +331,31 @@ class Engine:
                 while len(self.cache) > 300:
                     self.cache.popitem(last=False)
                 self.pool.submit(self.fetch_job, key, entry, readings, context, auto)
+            elif self.ai_enabled and entry["cands"] and entry.get("engine") != "werni" and werni.get() \
+                    and entry.get("error") != "werni":
+                # AI を切っている間や Werni の読み込み中に作った結果: Werni で変換し直す
+                entry = {"cands": None, "ai": None, "ai_on": True, "t0": time.monotonic()}
+                self.cache[key] = entry
+                self.pool.submit(self.fetch_job, key, entry, readings, context, auto)
             elif self.ai_enabled and not entry["ai_on"] and entry["cands"]:
                 entry["ai_on"] = True
                 self.pool.submit(self.ai_job, key, entry, context)
         return key, entry
 
     def fetch_job(self, key, entry, readings, context, auto):
+        model = werni.get() if entry["ai_on"] else None
+        if model:  # Werni: 区切りと候補の順をまとめて決める(並べ替えを後から足さない)
+            try:
+                cands, entry["ai"] = model.convert(self.converter, context, readings, auto)
+                entry["engine"] = "werni"
+                entry["ai_ms"] = round((time.monotonic() - entry["t0"]) * 1000, 1)
+                entry["cands"] = cands
+            except Exception:
+                log.exception("Werni failed")
+                entry["error"] = "werni"
         try:
-            entry["cands"] = self.converter.convert(readings, auto)
+            if not entry["cands"]:
+                entry["cands"] = self.converter.convert(readings, auto)
         except Exception:
             log.exception("conversion failed")
             joined = "".join(readings)
@@ -346,8 +363,8 @@ class Engine:
             entry["error"] = "convert"
         entry["cands_ms"] = round((time.monotonic() - entry["t0"]) * 1000, 1)
         self.on_result(key)
-        if entry["ai_on"]:
-            self.ai_job(key, entry, context)
+        if entry["ai_on"] and entry.get("engine") != "werni" and not werni.get():
+            self.ai_job(key, entry, context)  # Werni が無いときだけ、前の方式(GPT-2 で並べ替え)を使う
 
     def ai_job(self, key, entry, context):
         if local_lm.loading():  # 起動直後: 読み込みが終わってから、次に同じ変換をしたときに並べ替える
@@ -560,13 +577,15 @@ class Engine:
                           "segs": [r for r, _ in cands] if cands else None,
                           "tops": [c[0] for _, c in cands] if cands else None,
                           "cands_ms": entry.get("cands_ms"), "ai_ms": entry.get("ai_ms"),
+                          "engine": entry.get("engine"),
                           "error": entry.get("error")})
         self.history.write({
             "time": t["time"], "dur_ms": round((time.monotonic() - t["t0"]) * 1000), "kind": kind, "text": text,
             "app": self.history.app(t["client"]), "client": t["client"], "chained": t.get("chained", False),
             "title": t["title"], "context": t["context"], "doc": t["doc"], "prev": t["prev"],
             "ai_enabled": self.ai_enabled,
-            "model_loaded": not local_lm.loading(), "keys": t["keys"], "convs": convs,
+            "model_loaded": bool(werni.get()) or not local_lm.loading(),
+            "engine": werni.describe(), "keys": t["keys"], "convs": convs,
             "resizes": t["resizes"], "unconverts": t["unconverts"], "segments": t["segments"]})
 
     def note_after(self, client, vk, mods):

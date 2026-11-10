@@ -21,6 +21,9 @@ DEFAULTS = {
     "welcomed": False,
     # 変換の記録(history.py)。入力した文章も残す。開発中の版だけ既定でオン。公開するときは False にする
     "history_enabled": True,
+    # Werni を動かす先: cpu、gpu(DirectML)、auto(GPU があれば GPU)。RTX 3060 の DirectML は CPU の約 2 倍遅かった
+    # (短い読みの中央値 77ms 対 37ms、2026-11-10)ので、既定は cpu
+    "werni_device": "cpu",
 }
 
 
