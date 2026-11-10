@@ -320,6 +320,16 @@ class WerniTest(unittest.TestCase):
         an = werni.Analysis("2024ねん", [(i, i + 1, c, 0) for i, c in enumerate("2024")] + [(4, 6, "年", 0)], [1] * 5)
         self.assertEqual(an.bunsetsu(), [(0, 4), (4, 6)])
 
+    def test_unseen_reading_follows_the_draft(self):
+        # 「にほん→日本」は学習に無い読みなので、モデルはかなのままを高く付ける。下書きの語なら、かなと同じ点数まで引き上げる
+        class Fake:
+            blind = {("にほん", "日本"), ("にほん", "二本")}
+
+        edges = [(0, 3, "にほん", 2892), (0, 3, "二本", 3000), (0, 3, "日本", 730), (0, 1, "に", 0), (1, 3, "ほん", 0)]
+        nocost = [0.5, -4.0, -3.0, 0.2, 1.0]
+        werni.Werni.lift_blind(Fake(), "にほん", edges, nocost, {(0, 3, "日本")})
+        self.assertEqual(nocost, [0.5, -4.0, 1.2, 0.2, 1.0])  # 下書きの「日本」だけ、に+ほん の 1.2 まで上がる
+
     def test_engine_uses_werni(self):
         class Fake:
             name, provider = "fake", "CPUExecutionProvider"

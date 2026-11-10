@@ -124,6 +124,11 @@ class Werni:
         self.cls, self.sep, self.pad, self.unk = cfg["cls"], cfg["sep"], cfg["pad"], cfg["unk"]
         self.cost_scale = math.exp(cfg["cost_scale"])
         self.fallback_bias, self.draft_bias = cfg["fallback_bias"], cfg["draft_bias"]
+        # 学習で一度も見ていない「読み→表記」の組(tools/make_werni_blind.py)。その辺の点数はモデルに任せない
+        self.blind = set()
+        if os.path.exists(os.path.join(directory, "blind.json")):
+            with open(os.path.join(directory, "blind.json"), encoding="utf-8") as f:
+                self.blind = {(r, w) for r, ws in json.load(f).items() for w in ws}
         self.tok = Tokenizer.from_file(os.path.join(directory, "tokenizer.json"))
         self.tok.no_padding()
         self.tok.no_truncation()
@@ -237,7 +242,31 @@ class Werni:
             "input_ids": np.array([seq], np.int64), "align": np.array([align], np.int64),
             "edge_s": es, "edge_e": ee, "word_ids": word_ids, "word_mask": word_mask, "edge_w": ew})[0]
         nocost = raw.astype(np.float32) * free + self.fallback_bias * fb + self.draft_bias * dr
+        self.lift_blind(reading, edges, nocost, in_draft)
         return edges, (nocost - self.cost_scale * cost / 1000) * free
+
+    def lift_blind(self, reading, edges, nocost, in_draft):
+        """学習で見ていない「読み→表記」の辺は、モデルの点数が当てにならない(その読みではかなのままを選ぶように
+        育っている)。Mozc の下書きが選んだ語に限り、同じ区間を通るほかの道筋のうちいちばん高い点数まで引き上げ、
+        あとは Mozc のコストで決まるようにする(下書き以外まで引き上げると、でたらめな語が勝つ)。"""
+        blind = [k for k, (s, e, w, _) in enumerate(edges)
+                 if (s, e, w) in in_draft and (reading[s:e], w) in self.blind]
+        if not blind:
+            return
+        skip = set(blind)
+        by_end = {}
+        for k, (s, e, _, _) in enumerate(edges):
+            if k not in skip:
+                by_end.setdefault(e, []).append(k)
+        for k in blind:
+            a, b = edges[k][0], edges[k][1]
+            best = {a: 0.0}
+            for e in range(a + 1, b + 1):
+                v = [best[edges[j][0]] + float(nocost[j]) for j in by_end.get(e, ()) if edges[j][0] in best]
+                if v:
+                    best[e] = max(v)
+            if b in best and best[b] > nocost[k]:
+                nocost[k] = best[b]
 
     def chunks(self, reading):
         """読みを Mozc の下書きの切れ目で max_reading 字以内の断片に分ける(1 語で超えるものはそのまま)。"""
@@ -263,6 +292,8 @@ class Werni:
                 return an
             edges, scores, head, base = [], [], "", 0
             for part in self.chunks(reading):
+                if not part:
+                    continue
                 e, sc = self.score(context + head, part)
                 part_an = Analysis(part, e, sc)
                 head += part_an.text()
