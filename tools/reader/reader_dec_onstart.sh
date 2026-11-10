@@ -4,8 +4,8 @@
 # vast のアカウント環境変数 HF_TOKEN(非公開リポジトリに書ける)が要る。
 set -u
 REPO=${HF_REPO:-miyamoto9265/exner-broca-train}
-RUN=${RUN:-reader-dec}
-JOBS=${JOBS:-"s3L|sbintuitions/sarashina2.2-3b|--lora 64 --lr 2e-4 s1L|sbintuitions/sarashina2.2-1b|--lora 64 --lr 2e-4 s05L|sbintuitions/sarashina2.2-0.5b|--lr 2e-5 p2L|pfnet/plamo-3-translate-2b|--plamo --lora 64 --lr 2e-4"}
+RUN=${RUN:-reader-dec2}
+JOBS=${JOBS:-"s3P|sbintuitions/sarashina2.2-3b|--lora 64 --lr 2e-4 --bs 32 --pre @D/silver-180k.jsonl --lr2 1e-4 s1P|sbintuitions/sarashina2.2-1b|--lora 64 --lr 2e-4 --bs 32 --pre @D/silver-180k.jsonl --lr2 1e-4"}
 W=${WORKDIR:-/workspace}; mkdir -p $W && cd $W
 exec > >(tee -a $W/onstart.log) 2>&1
 echo "[onstart] $(date -u) start $RUN; $(nproc) cores"; nvidia-smi --query-gpu=name,memory.total,memory.used --format=csv,noheader
@@ -20,6 +20,7 @@ IFS=' ' read -ra parts <<< "$JOBS"; i=0
 while [ $i -lt ${#parts[@]} ]; do
   IFS='|' read -r name base args <<< "${parts[$i]}"; i=$((i+1))
   while [ $i -lt ${#parts[@]} ] && [[ "${parts[$i]}" != *"|"* ]]; do args="$args ${parts[$i]}"; i=$((i+1)); done
+  args=${args//@D/$W/hf/code/reader}
   echo "[onstart] $(date -u) job $name $base $args"
   PYTHONIOENCODING=utf-8 python $W/hf/code/reader/dec_train.py $W/hf/code/reader/reading-20k.jsonl $O/$name --base $base $args --lattice $W/hf/code/reader/test-lattice.jsonl > $O/$name.log 2>&1
   echo "[onstart] $name exit $?"; tail -2 $O/$name.log | cut -c1-600
