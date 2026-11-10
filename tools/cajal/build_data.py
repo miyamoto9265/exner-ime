@@ -71,7 +71,7 @@ def load(path, limit=1 << 60):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("files", nargs="+"); ap.add_argument("--max-sents", type=int, default=0)
-    ap.add_argument("--part", default=""); ap.add_argument("--calibrate", action="store_true")
+    ap.add_argument("--part", default=""); ap.add_argument("--calibrate", action="store_true"); ap.add_argument("--no-notation", action="store_true")
     a = ap.parse_args()
     if a.calibrate:
         sents = []
@@ -79,21 +79,30 @@ if __name__ == "__main__":
         print(json.dumps(cut.calibrate(sents, random.Random(0), sample=40000)))
         sys.exit()
     src, dst = a.files
+    norm_nt = None
+    if not a.no_notation:
+        import notation; norm_nt = notation.Normalizer()
     k, n = (int(x) for x in a.part.split("/")) if a.part else (0, 1)
-    ns = nd = fail = nalt = nw = 0
+    ns = nd = fail = nalt = nw = nrev = 0
     with gzip.open(src, "rt", encoding="utf-8") as f, gzip.open(dst, "wt", encoding="utf-8", compresslevel=5) as o:
         for li, line in enumerate(f):
             if li % n != k: continue
             doc = json.loads(line); sents, cj = [], []
             for s, r in doc["sents"]:
                 text = s.replace("|", "")
+                orig = text
+                if norm_nt: text = norm_nt.normalize(text)            # 表記の方針表でそろえる(読みは変わらない)
                 res = convert(text, r.replace("|", "")) if r else None
+                if res and text != orig and norm_nt.risky:
+                    # 漢字・カタカナに寄せたせいで読みが変わったら、元の文に戻す(ひらがなに寄せた場合は新しい読みのほうが確か)
+                    res0 = convert(orig, r.replace("|", ""))
+                    if res0 is None or res0[1].replace("|", "") != res[1].replace("|", ""): res, text = res0, orig; nrev += 1
                 if res is None:
-                    fail += bool(r); sents.append([text, None]); cj.append(None)
+                    fail += bool(r); sents.append([half(text), None]); cj.append(None)    # 文脈にだけ使う文も半角にそろえる
                 else:
                     sents.append([res[0], res[1]]); cj.append(res[2]); ns += 1
                     nalt += len(res[2].get("alt", {})); nw += sum(1 for x in res[1].split("|") if x)
             doc["sents"], doc["cj"] = sents, cj
             o.write(json.dumps(doc, ensure_ascii=False) + "\n"); nd += 1
             if a.max_sents and ns >= a.max_sents: break
-    print(json.dumps({"docs": nd, "sents": ns, "failed": fail, "words": nw, "alt": nalt}), file=sys.stderr)
+    print(json.dumps({"docs": nd, "sents": ns, "failed": fail, "words": nw, "alt": nalt, "notation_reverted": nrev}), file=sys.stderr)
