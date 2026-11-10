@@ -34,8 +34,9 @@ def patch(read, pron, pos, string=""):
 
 def _k(s): return unicodedata.normalize("NFKC", s)
 
-def ojt_words(text):
-    """[(元の文の表記, 読み(ひらがな、記号は空))] を返す。割り当てに失敗したら None。"""
+def ojt_words(text, chain=False):
+    """[(元の文の表記, 読み(ひらがな、記号は空))] を返す。割り当てに失敗したら None。
+    chain=True なら 3 つ目に「前の語に続く(同じアクセント句)」かどうかを付ける。文節の切れ目の手がかりになる。"""
     import difflib
     nodes = pyopenjtalk.run_frontend(text)
     # 元の文の字ごとに NFKC した列(1 字が複数字に広がることがあるので、元の位置を持つ)
@@ -71,7 +72,7 @@ def ojt_words(text):
         i1 = apos[s1 - 1] + 1 if s1 > s0 else i0
         rd = "".join("" if n["pos"] == "記号" else norm(patch(n["read"], n["pron"], n["pos"], n["string"])) for n in nodes[k:e])
         surf = text[i0:i1].strip()
-        if surf or rd: out.append((surf, rd))
+        if surf or rd: out.append((surf, rd, nodes[k]["chain_flag"] == 1) if chain else (surf, rd))
         k = e
     return out
 

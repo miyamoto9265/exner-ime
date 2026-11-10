@@ -74,16 +74,18 @@ def bunsetsu_starts(surf):
     return out
 
 
-def cut_sentence(surf, read, rng, weights=TARGET, max_reading=MAX_READING):
-    """[(head, reading, surface)] を返す。head は同じ文の中でこの例より前にある表記 (文脈に足す)。"""
+def cut_sentence(surf, read, rng, weights=TARGET, max_reading=MAX_READING, bad=(), starts=None):
+    """[(head, reading, surface)] を返す。head は同じ文の中でこの例より前にある表記 (文脈に足す)。
+    bad は読みが怪しい語の番号。その語は例に入れず、文脈にだけ回す。"""
     n = len(surf)
     if n != len(read) or n == 0:
         return []
-    starts = bunsetsu_starts(surf)
+    if starts is None:
+        starts = bunsetsu_starts(surf)
     lens = list(range(1, max_reading + 1))
     out, i, head = [], 0, ""
     while i < n:
-        if is_punct(surf[i]):                       # 例の頭の句読点は文脈へ
+        if is_punct(surf[i]) or i in bad:           # 例の頭の句読点と、読みが怪しい語は文脈へ
             head += surf[i]
             i += 1
             continue
@@ -96,11 +98,13 @@ def cut_sentence(surf, read, rng, weights=TARGET, max_reading=MAX_READING):
                 if keep_punct and best == j and total + len(read[j]) <= max_reading:
                     best = j + 1                    # 句読点 1 つまで末尾に残す
                 break                               # 句読点はまたがない
+            if j in bad:
+                break                               # 読みが怪しい語はまたがない
             total += len(read[j])
             if total > max_reading:
                 break
             j += 1
-            if j == n or is_punct(surf[j]) or starts[j] or word_cut:
+            if j == n or is_punct(surf[j]) or j in bad or starts[j] or word_cut:
                 gap = abs(total - want)
                 if best is None or gap < best_gap or (gap == best_gap and rng.random() < 0.5):
                     best, best_gap = j, gap
