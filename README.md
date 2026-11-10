@@ -34,7 +34,7 @@
 
 ## AI のモデル
 
-0.4 からの変換は **Werni**（推敲方式）で行います。Mozc の 1 位を下書きにして、読みと前の文脈と一緒にモデル（[sbintuitions/modernbert-ja-310m](https://huggingface.co/sbintuitions/modernbert-ja-310m) を学習したもの）に読ませ、Mozc の辞書の候補の網から、いちばん良い道筋を選びます。モデルはインストーラーに入れず、`%LOCALAPPDATA%\Exner IME\models\werni` に別に置きます（`python tools/export_werni.py --model <学習の出力> --out <置き場所> --fp16`）。GPU があれば DirectML で動かします。
+0.4 からの変換は **Werni**（推敲方式）で行います。Mozc の 1 位を下書きにして、読みと前の文脈と一緒にモデル（[sbintuitions/modernbert-ja-310m](https://huggingface.co/sbintuitions/modernbert-ja-310m) を学習したもの）に読ませ、Mozc の辞書の候補の網から、いちばん良い道筋を選びます。モデルはインストーラーに入れず、`%LOCALAPPDATA%\Exner IME\models\werni` に別に置きます（`python tools/export_werni.py --model <学習の出力> --out <置き場所> --int8 --blind tools/werni_blind/v1-dj3-2000k.json`）。CPU で動かします（int8 に量子化したモデルで、5〜10 字の読みなら 16ms ほど）。
 
 Werni のモデルが無いときの並べ替えには **exner-rerank-gpt2-small-ja-int8**（約 160MB、インストーラに同梱）を使います。[rinna/japanese-gpt2-small](https://huggingface.co/rinna/japanese-gpt2-small)（MIT License）を、変換候補の比較でファインチューニングし、int8 にしたものです。rinna 社の公式モデルではありません。
 

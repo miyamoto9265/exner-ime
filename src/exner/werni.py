@@ -6,7 +6,7 @@ GPU があれば DirectML、無ければ CPU で動かす。文節の候補は�
 (encoder は 1 回の変換で 1 回しか動かさない)。
 
 モデルの場所(上から順に探す): 環境変数 EXNER_WERNI、%LOCALAPPDATA%\\Exner IME\\models\\werni、同梱の models\\werni。
-  model.onnx(GPU 用に model.fp16.onnx があればそちら)、tokenizer.json、werni.json
+  model.int8.onnx(CPU 用。無ければ model.onnx)、GPU なら model.fp16.onnx か model.onnx、tokenizer.json、werni.json、blind.json
 モデルはアプリと別のファイルにしておく(ライセンスが別。インストーラーには入れない)。
 """
 import json
@@ -147,13 +147,14 @@ class Werni:
     def open(ort, directory, device):
         """(セッション, 使っている実行先の名前)。device: auto(GPU があれば GPU)・gpu・cpu。"""
         full, half = os.path.join(directory, "model.onnx"), os.path.join(directory, "model.fp16.onnx")
+        small = os.path.join(directory, "model.int8.onnx")  # CPU 用。float32 より約 2.4 倍速く、点数は変わらなかった
         available = ort.get_available_providers()
         tries = []
         if device != "cpu":
             for p in ("DmlExecutionProvider", "CUDAExecutionProvider"):
                 if p in available:
                     tries.append((p, half if os.path.exists(half) else full))
-        tries.append(("CPUExecutionProvider", full if os.path.exists(full) else half))
+        tries.append(("CPUExecutionProvider", next((p for p in (small, full, half) if os.path.exists(p)), full)))
         for provider, path in tries:
             opts = ort.SessionOptions()
             if provider == "DmlExecutionProvider":  # DirectML の決まり

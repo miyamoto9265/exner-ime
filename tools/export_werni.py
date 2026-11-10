@@ -3,8 +3,8 @@
   入力: input_ids [1, T]、align [1, T]、edge_s [E]、edge_e [E]、word_ids [W, L]、word_mask [W, L]、edge_w [E]
   出力: score [E](encoder 由来の辺の点数。Mozc のコスト項などの足し算は本体側で行う)
 
-出力のフォルダー: model.onnx(float32)、model.fp16.onnx(--fp16。GPU 用)、tokenizer.json、werni.json、blind.json(--blind)
-使い方: python tools/export_werni.py --model models/v1-dj3-2000k-ema --out models/werni --name v1-dj3-2000k-ema --fp16
+出力のフォルダー: model.onnx(float32)、model.int8.onnx(--int8。CPU 用)、model.fp16.onnx(--fp16。GPU 用)、tokenizer.json、werni.json、blind.json(--blind)
+使い方: python tools/export_werni.py --model models/v1-dj3-2000k-ema --out models/werni --name v1-dj3-2000k-ema --int8
                                      --blind tools/werni_blind/v1-dj3-2000k.json
   必要: torch、transformers、onnx(--fp16 には onnxconverter-common)、確認には onnxruntime
 """
@@ -55,6 +55,8 @@ def main():
     ap.add_argument("--out", required=True)
     ap.add_argument("--name", default="")
     ap.add_argument("--fp16", action="store_true", help="GPU 用の float16 版も作る")
+    ap.add_argument("--int8", action="store_true",
+                    help="CPU 用の int8 版も作る(MatMul の重みだけを動的量子化、出力チャンネルごと。埋め込みはそのまま)")
     ap.add_argument("--opset", type=int, default=17)
     ap.add_argument("--blind", default="", help="学習で見ていない「読み→表記」の一覧(tools/make_werni_blind.py の出力。"
                                                 "tools/werni_blind/ にあるもの)。blind.json として一緒に置く")
@@ -94,6 +96,11 @@ def main():
                         a.i = onnx.TensorProto.FLOAT16
         onnx.save(m16, os.path.join(args.out, "model.fp16.onnx"))
         files.append("model.fp16.onnx")
+    if args.int8:
+        from onnxruntime.quantization import QuantType, quantize_dynamic
+        quantize_dynamic(path, os.path.join(args.out, "model.int8.onnx"), op_types_to_quantize=["MatMul"],
+                         weight_type=QuantType.QInt8, per_channel=True)
+        files.append("model.int8.onnx")
     shutil.copy(os.path.join(d, "tokenizer.json"), os.path.join(args.out, "tokenizer.json"))
     if args.blind:
         shutil.copy(args.blind, os.path.join(args.out, "blind.json"))
