@@ -16,6 +16,8 @@ ap.add_argument("--base", required=True); ap.add_argument("--epochs", type=float
 ap.add_argument("--bs", type=int, default=16); ap.add_argument("--lora", type=int, default=0); ap.add_argument("--plamo", action="store_true")
 ap.add_argument("--lattice", help="評価文の候補の網 {text, cands:[[語ごとの読み候補]]}。あれば網の中だけで読みを選ぶ(語単位のビーム)")
 ap.add_argument("--beam", type=int, default=3)
+ap.add_argument("--pre", help="下地学習用のデータ {text, claude}(OpenJTalk の読みなど)。先にこれで学習してから本来のデータで仕上げる")
+ap.add_argument("--pre-epochs", type=float, default=1); ap.add_argument("--pre-lr", type=float, default=0); ap.add_argument("--lr2", type=float, default=0, help="仕上げの学習率(既定は --lr)")
 ap.add_argument("--limit", type=int, default=0); ap.add_argument("--test-limit", type=int, default=0); ap.add_argument("--gen-bs", type=int, default=64)
 a = ap.parse_args(); os.makedirs(a.out, exist_ok=True); torch.manual_seed(0); random.seed(0)
 dev = "cuda" if torch.cuda.is_available() else "cpu"
@@ -59,38 +61,55 @@ params = [p for p in model.parameters() if p.requires_grad]
 log("params", sum(p.numel() for p in model.parameters()) / 1e6, "M  trainable", sum(p.numel() for p in params) / 1e6, "M")
 amp = lambda: torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev == "cuda")
 
-ex = [(enc_prompt(r["text"]), enc_target(r["claude"])) for r in train]
-steps = int(a.epochs * (len(ex) // a.bs)); opt = torch.optim.AdamW(params, lr=a.lr, weight_decay=0.0)
-sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=a.lr, total_steps=max(steps, 2), pct_start=0.05, anneal_strategy="cos")
-step = 0; t0 = time.time(); model.train()
-while step < steps:
-    ex.sort(key=lambda e: len(e[0]) + len(e[1]) + random.random() * 8)
-    bat = [ex[i:i + a.bs] for i in range(0, len(ex) - a.bs + 1, a.bs)]; random.shuffle(bat)
-    for b in bat:
-        if step >= steps: break
-        L = max(len(p) + len(t) for p, t in b)
-        ids = torch.full((len(b), L), PAD); lab = torch.full((len(b), L), -100); att = torch.zeros((len(b), L), dtype=torch.long)
-        for i, (p, t) in enumerate(b):
-            ids[i, :len(p) + len(t)] = torch.tensor(p + t); lab[i, len(p):len(p) + len(t)] = torch.tensor(t); att[i, :len(p) + len(t)] = 1
-        ids, lab, att = ids.to(dev), lab.to(dev), att.to(dev)
-        with amp(): lg = model(input_ids=ids, attention_mask=att).logits
-        loss = F.cross_entropy(lg[:, :-1].float().reshape(-1, lg.size(-1)), lab[:, 1:].reshape(-1), ignore_index=-100)
-        opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step(); sched.step(); step += 1
-        if step % 50 == 0 or step == 1: log(f"step {step}/{steps} loss {loss.item():.4f} {time.time()-t0:.0f}s")
-train_sec = time.time() - t0
+def fit(rows_, epochs, lr, tag):
+    ex = [(enc_prompt(r["text"]), enc_target(r["claude"])) for r in rows_]
+    steps = int(epochs * (len(ex) // a.bs)); opt = torch.optim.AdamW(params, lr=lr, weight_decay=0.0)
+    sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=lr, total_steps=max(steps, 2), pct_start=0.05, anneal_strategy="cos")
+    step = 0; t0 = time.time(); model.train()
+    while step < steps:
+        ex.sort(key=lambda e: len(e[0]) + len(e[1]) + random.random() * 8)
+        bat = [ex[i:i + a.bs] for i in range(0, len(ex) - a.bs + 1, a.bs)]; random.shuffle(bat)
+        for b in bat:
+            if step >= steps: break
+            L = max(len(p) + len(t) for p, t in b)
+            ids = torch.full((len(b), L), PAD); lab = torch.full((len(b), L), -100); att = torch.zeros((len(b), L), dtype=torch.long)
+            for i, (p, t) in enumerate(b):
+                ids[i, :len(p) + len(t)] = torch.tensor(p + t); lab[i, len(p):len(p) + len(t)] = torch.tensor(t); att[i, :len(p) + len(t)] = 1
+            ids, lab, att = ids.to(dev), lab.to(dev), att.to(dev)
+            with amp(): lg = model(input_ids=ids, attention_mask=att).logits
+            loss = F.cross_entropy(lg[:, :-1].float().reshape(-1, lg.size(-1)), lab[:, 1:].reshape(-1), ignore_index=-100)
+            opt.zero_grad(); loss.backward(); torch.nn.utils.clip_grad_norm_(params, 1.0); opt.step(); sched.step(); step += 1
+            if step % 100 == 0 or step == 1: log(f"{tag} step {step}/{steps} loss {loss.item():.4f} {time.time()-t0:.0f}s")
+    return steps, time.time() - t0
 
-model.eval(); order = sorted(range(len(test)), key=lambda i: len(test[i]["text"])); preds = [None] * len(test); t0 = time.time(); ntok = 0
-with torch.no_grad():
-    for s in range(0, len(order), a.gen_bs):
-        idx = order[s:s + a.gen_bs]; ps = [enc_prompt(test[i]["text"]) for i in idx]; L = max(map(len, ps))
-        ids = torch.full((len(ps), L), PAD); att = torch.zeros((len(ps), L), dtype=torch.long)
-        for i, p in enumerate(ps): ids[i, L - len(p):] = torch.tensor(p); att[i, L - len(p):] = 1      # 左詰めの詰め物
-        mx = min(256, int(2.5 * max(len(test[i]["text"]) for i in idx)) + 12)
-        with amp(): out = model.generate(input_ids=ids.to(dev), attention_mask=att.to(dev), do_sample=False, max_new_tokens=mx, eos_token_id=END, pad_token_id=PAD)
-        for i, o in zip(idx, out[:, L:].tolist()):
-            if END in o: o = o[:o.index(END)]
-            ntok += len(o) + 1; preds[i] = tok.decode(o, skip_special_tokens=True)
-gen_sec = time.time() - t0
+def generate():
+    model.eval(); order = sorted(range(len(test)), key=lambda i: len(test[i]["text"])); preds = [None] * len(test); t0 = time.time(); ntok = 0
+    with torch.no_grad():
+        for s in range(0, len(order), a.gen_bs):
+            idx = order[s:s + a.gen_bs]; ps = [enc_prompt(test[i]["text"]) for i in idx]; L = max(map(len, ps))
+            ids = torch.full((len(ps), L), PAD); att = torch.zeros((len(ps), L), dtype=torch.long)
+            for i, p in enumerate(ps): ids[i, L - len(p):] = torch.tensor(p); att[i, L - len(p):] = 1      # 左詰めの詰め物
+            mx = min(256, int(2.5 * max(len(test[i]["text"]) for i in idx)) + 12)
+            with amp(): out = model.generate(input_ids=ids.to(dev), attention_mask=att.to(dev), do_sample=False, max_new_tokens=mx, eos_token_id=END, pad_token_id=PAD)
+            for i, o in zip(idx, out[:, L:].tolist()):
+                if END in o: o = o[:o.index(END)]
+                ntok += len(o) + 1; preds[i] = tok.decode(o, skip_special_tokens=True)
+    return preds, time.time() - t0, ntok
+
+pre_res = {}
+if a.pre:
+    pre = [json.loads(l) for l in open(a.pre, encoding="utf-8")]
+    tt = {r["text"] for r in test}; pre = [r for r in pre if r["text"] not in tt]
+    ps, psec = fit(pre, a.pre_epochs, a.pre_lr or a.lr, "pre")
+    preds, _, _ = generate()
+    with open(a.out + "/pred_pre.jsonl", "w", encoding="utf-8") as f:
+        for r, p in zip(test, preds): f.write(json.dumps({"text": r["text"], "claude": r["claude"], "pred": norm(p)}, ensure_ascii=False) + "\n")
+    pre_res = {"pre_n": len(pre), "pre_steps": ps, "pre_sec": round(psec), "pre_sent": sum(norm(p) == r["claude"] for r, p in zip(test, preds)) / len(test)}
+    log("PRE", json.dumps(pre_res))
+steps, train_sec = fit(train, a.epochs, a.lr2 or a.lr, "fit") if a.epochs > 0 else (0, 0.0)
+
+
+preds, gen_sec, ntok = generate()
 hit = raw = 0
 with open(a.out + "/pred.jsonl", "w", encoding="utf-8") as f:
     for r, p in zip(test, preds):
@@ -135,5 +154,5 @@ if a.lattice:
     f.close(); lat_res = {"lattice_n": ln, "lattice_sent": lhit / max(ln, 1), "lattice_sec": round(time.time() - t0, 1), "beam": a.beam}
 res = {"base": a.base, "lora": a.lora, "n": len(test), "sent": hit / len(test), "non_kana_outputs": raw, "train": len(train), "steps": steps, "lr": a.lr,
        "train_sec": round(train_sec), "gen_sec": round(gen_sec, 1), "sent_per_sec": round(len(test) / gen_sec, 1), "tok_per_sec": round(ntok / gen_sec)}
-res.update(lat_res)
+res.update(lat_res); res.update(pre_res)
 json.dump(res, open(a.out + "/result.json", "w"), ensure_ascii=False); log("RESULT", json.dumps(res, ensure_ascii=False))
