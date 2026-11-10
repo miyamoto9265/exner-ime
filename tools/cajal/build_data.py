@@ -14,6 +14,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cut
 from ojt_reading import ojt_words, norm
 
+# 全角の数字・英字は半角にそろえる(2026-11-11 決定)。書き手の癖で割れているだけで、読みからは決まらないため
+_HALF = {c: c - 0xFEE0 for r in ((0xFF10, 0xFF1A), (0xFF21, 0xFF3B), (0xFF41, 0xFF5B)) for c in range(*r)}
+def half(s): return s.translate(_HALF)
+
 def convert(text, v3_reading):
     w = ojt_words(text, chain=True)
     if not w: return None
@@ -52,7 +56,7 @@ def convert(text, v3_reading):
     d = {"s": "".join(st)}
     if alt: d["alt"] = alt
     if xs: d["x"] = xs
-    return "|".join(surf), "|".join(read), d
+    return half("|".join(surf)), "|".join(read), d
 
 def load(path, limit=1 << 60):
     out = []
