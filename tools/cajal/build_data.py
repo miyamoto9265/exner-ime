@@ -38,7 +38,8 @@ def convert(text, v3_reading):
     while i < len(w):
         if not dis[i]:
             s, r, c = w[i]
-            if not r and not cut.is_punct(s): xs.append(len(surf))
+            if not r and cut.is_punct(s): r = s        # 句読点・かっこは v3 と同じく読み=表記(読みから落とすと、表記にだけ記号が付いた例ができる)
+            elif not r: xs.append(len(surf))
             surf.append(s); read.append(r); st.append("0" if c else "1"); i += 1; continue
         j = i
         while j < len(w) and (dis[j] or (not w[j][1] and j + 1 < len(w) and dis[j + 1] and not cut.is_punct(w[j][0]))): j += 1
