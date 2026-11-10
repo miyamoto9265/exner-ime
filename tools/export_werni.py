@@ -3,8 +3,9 @@
   入力: input_ids [1, T]、align [1, T]、edge_s [E]、edge_e [E]、word_ids [W, L]、word_mask [W, L]、edge_w [E]
   出力: score [E](encoder 由来の辺の点数。Mozc のコスト項などの足し算は本体側で行う)
 
-出力のフォルダー: model.onnx(float32)、model.fp16.onnx(--fp16。GPU 用)、tokenizer.json、werni.json
+出力のフォルダー: model.onnx(float32)、model.fp16.onnx(--fp16。GPU 用)、tokenizer.json、werni.json、blind.json(--blind)
 使い方: python tools/export_werni.py --model models/v1-dj3-2000k-ema --out models/werni --name v1-dj3-2000k-ema --fp16
+                                     --blind tools/werni_blind/v1-dj3-2000k.json
   必要: torch、transformers、onnx(--fp16 には onnxconverter-common)、確認には onnxruntime
 """
 import argparse
@@ -55,6 +56,8 @@ def main():
     ap.add_argument("--name", default="")
     ap.add_argument("--fp16", action="store_true", help="GPU 用の float16 版も作る")
     ap.add_argument("--opset", type=int, default=17)
+    ap.add_argument("--blind", default="", help="学習で見ていない「読み→表記」の一覧(tools/make_werni_blind.py の出力。"
+                                                "tools/werni_blind/ にあるもの)。blind.json として一緒に置く")
     args = ap.parse_args()
     weights, d = os.path.join(args.model, "model.pt"), args.model
     if args.model.endswith(".pt"):
@@ -92,6 +95,8 @@ def main():
         onnx.save(m16, os.path.join(args.out, "model.fp16.onnx"))
         files.append("model.fp16.onnx")
     shutil.copy(os.path.join(d, "tokenizer.json"), os.path.join(args.out, "tokenizer.json"))
+    if args.blind:
+        shutil.copy(args.blind, os.path.join(args.out, "blind.json"))
     with open(os.path.join(args.out, "werni.json"), "w", encoding="utf-8") as f:
         json.dump({"name": args.name or os.path.basename(os.path.normpath(d)), "base": base,
                    "ctx_tokens": cfg.get("ctx_tokens", train_werni.MAX_CTX),
