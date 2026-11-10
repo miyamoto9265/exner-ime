@@ -23,6 +23,24 @@ def prepare(rows, mozc, extra=None):
                     "gold": [k for _, _, k in res] if ok else None})
     return out
 
+class CharTok:
+    """文字単位のモデル用: 1 字 = 1 トークンで、位置の対応がずれない。"""
+    def __init__(self, base):
+        self.t = AutoTokenizer.from_pretrained(base); self.v = self.t.get_vocab()
+    def __call__(self, texts, max_length=192, **kw):
+        import unicodedata
+        rows, offs = [], []
+        for x in texts:
+            ids, off = [self.t.cls_token_id], [(0, 0)]
+            for i, c in enumerate(x[:max_length - 2]):
+                if c.isspace(): continue
+                ids.append(self.v.get(c, self.v.get(unicodedata.normalize("NFKC", c), self.t.unk_token_id))); off.append((i, i + 1))
+            ids.append(self.t.sep_token_id); off.append((0, 0)); rows.append(ids); offs.append(off)
+        L = max(map(len, rows)); pad = self.t.pad_token_id
+        return {"input_ids": torch.tensor([r + [pad] * (L - len(r)) for r in rows]),
+                "attention_mask": torch.tensor([[1] * len(r) + [0] * (L - len(r)) for r in rows]),
+                "offset_mapping": torch.tensor([o + [(0, 0)] * (L - len(o)) for o in offs])}
+
 class Reader(nn.Module):
     def __init__(self, base):
         super().__init__()
@@ -91,9 +109,11 @@ def evaluate(model, tok, data, bs=64):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("src"); ap.add_argument("mozc"); ap.add_argument("out")
     ap.add_argument("--base", default="sbintuitions/modernbert-ja-30m"); ap.add_argument("--epochs", type=int, default=3)
+    ap.add_argument("--char", action="store_true"); ap.add_argument("--data"); ap.add_argument("--threads", type=int, default=0)
     ap.add_argument("--frac", type=float, default=1.0); ap.add_argument("--bs", type=int, default=32); ap.add_argument("--lr", type=float, default=5e-5)
     a = ap.parse_args(); os.makedirs(a.out, exist_ok=True); torch.manual_seed(0); random.seed(0)
-    cache = a.out + "/data.pkl"
+    cache = a.data or a.out + "/data.pkl"
+    if a.threads: torch.set_num_threads(a.threads)
     if os.path.exists(cache): data = pickle.load(open(cache, "rb"))
     else:
         rows = [json.loads(l) for l in open(a.src, encoding="utf-8")]
@@ -102,7 +122,7 @@ if __name__ == "__main__":
     train = [d for d in data if d["gold"] and int(hashlib.md5(d["text"].encode()).hexdigest(), 16) % 10 != 0]
     train = train[:int(len(train) * a.frac)]
     print("train", len(train), "test", len(test), flush=True)
-    tok = AutoTokenizer.from_pretrained(a.base); model = Reader(a.base)
+    tok = CharTok(a.base) if a.char else AutoTokenizer.from_pretrained(a.base); model = Reader(a.base)
     opt = torch.optim.AdamW([{"params": model.enc.parameters(), "lr": a.lr},
                              {"params": [p for n, p in model.named_parameters() if not n.startswith("enc.")], "lr": 1e-3}], weight_decay=0.01)
     steps = a.epochs * (len(train) // a.bs); sched = torch.optim.lr_scheduler.OneCycleLR(opt, max_lr=[a.lr, 1e-3], total_steps=steps, pct_start=0.1)
