@@ -122,7 +122,7 @@ function rWords(){
 const KN={gbad:'基準が誤りと判定',multi:'正解が複数と判定',sys:'モデルが誤りと判定'};
 function rEval(){
   const n=k=>D.eval.filter(e=>e.k===k).length;
-  let h='<div class="note"><p>評価 1,979 文のうち、Claude の判定が結果を左右する '+D.eval.length+' 文です。色の付いた所が読みの分かれた所で、○×は Claude の判定をあらかじめ入れてあります（薄い表示）。</p><p>○×が合っていればそのまま、違っていれば押し直してから、確定のボタンを押してください。どの候補も違うときは、正しい読みを入力欄に書いてから確定してください。読み方が決めようのない文は「評価から外す」で外せます。確定した文は一覧から消えます（「判断済みも表示」で戻せます）。確認が済んだ分は、人が確かめた評価セットとして以後の採点に使います。</p></div>';
+  let h='<div class="note"><p>評価 1,979 文のうち、Claude の判定が結果を左右する '+D.eval.length+' 文です。色の付いた所が読みの分かれた所で、○×は Claude の判定をあらかじめ入れてあります（薄い表示）。</p><p>○×が合っていればそのまま、違っていれば押し直してから、確定のボタンを押してください。候補にない正しい読みがあるときは、入力欄に書いてから確定してください。候補の○×はそのまま生き、入力した読みが正解に加わります。読み方が決めようのない文は「評価から外す」で外せます。確定した文は一覧から消えます（「判断済みも表示」で戻せます）。確認が済んだ分は、人が確かめた評価セットとして以後の採点に使います。</p></div>';
   h+=chips('eval',[['all','すべて '+D.eval.length],['gbad',KN.gbad+' '+n('gbad')],['multi',KN.multi+' '+n('multi')],['sys',KN.sys+' '+n('sys')]]);
   const L=D.eval.filter(e=>(f.eval==='all'||e.k===f.eval)&&(!todo.eval||!S.eval[e.id]));
   h+='<p class="sum">残り '+D.eval.filter(e=>(f.eval==='all'||e.k===f.eval)&&!S.eval[e.id]).length+' 文</p>';
@@ -131,7 +131,7 @@ function rEval(){
     h+='<div class="card'+(sv?' done':'')+'" data-e="'+e.id+'"><span class="tag">'+KN[e.k]+'</span><p class="sent">'+esc(e.t)+'</p>';
     e.c.forEach((c,i)=>{const v=sv==='skip'?'':sv?sv[i]:(P[e.id]||'')[i]||String(c.j);
       h+='<div class="cand"><div class="k">'+c.seg.map(s=>s[1]?'<mark>'+esc(s[0])+'</mark>':esc(s[0])).join('')+'<span class="by">'+esc(c.by.join('、'))+'</span></div><div class="seg'+(sv||P[e.id]?'':' pre')+'" data-ci="'+i+'"><button class="ok" data-v="1" aria-label="正しい" aria-pressed="'+(v==='1')+'">○</button><button class="ng" data-v="0" aria-label="誤り" aria-pressed="'+(v==='0')+'">×</button></div></div>'});
-    h+='<div class="row"><input class="memo" data-rd="'+e.id+'" placeholder="どれも違うときは正しい読みをここに" value="'+esc(R[e.id]!==undefined?R[e.id]:(S.eval[e.id+'r']||''))+'">'+(sv?'<span class="meta">'+(sv==='skip'?'評価から外した':'確認済み')+'</span><button class="btn" data-undo="1">取り消す</button>':'<button class="btn solid" data-agree="1">'+(R[e.id]?'入力した読みで確定':P[e.id]?'この○×で確定':'○×はこのままで確定')+'</button><button class="btn" data-skip="1">評価から外す</button>')+'</div></div>'}
+    h+='<div class="row"><input class="memo" data-rd="'+e.id+'" placeholder="候補にない正しい読みを足す（複数は「、」で区切る）" value="'+esc(R[e.id]!==undefined?R[e.id]:(S.eval[e.id+'r']||''))+'">'+(sv?'<span class="meta">'+(sv==='skip'?'評価から外した':'確認済み')+'</span><button class="btn" data-undo="1">取り消す</button>':'<button class="btn solid" data-agree="1">'+(R[e.id]?'○×と足した読みで確定':P[e.id]?'この○×で確定':'○×はこのままで確定')+'</button><button class="btn" data-skip="1">評価から外す</button>')+'</div></div>'}
   return h}
 function rSample(){
   const sd=D.sample.filter(e=>S.sample[e.id]),ng=sd.filter(e=>S.sample[e.id]==='ng').length;
@@ -165,7 +165,7 @@ view.addEventListener('click',e=>{
     else if(b.dataset.undo){keep(()=>save('eval',{[id]:''}))}
     else if(b.dataset.v){const i=+b.parentNode.dataset.ci;cur=cur.slice(0,i)+b.dataset.v+cur.slice(i+1);keep(()=>{if(S.eval[id])save('eval',{[id]:cur});else P[id]=cur})}}
 });
-view.addEventListener('input',e=>{const r=e.target.dataset&&e.target.dataset.rd;if(r){R[r]=e.target.value;const b=e.target.closest('.card').querySelector('[data-agree]');if(b)b.textContent=R[r]?'入力した読みで確定':P[r]?'この○×で確定':'○×はこのままで確定'}});
+view.addEventListener('input',e=>{const r=e.target.dataset&&e.target.dataset.rd;if(r){R[r]=e.target.value;const b=e.target.closest('.card').querySelector('[data-agree]');if(b)b.textContent=R[r]?'○×と足した読みで確定':P[r]?'この○×で確定':'○×はこのままで確定'}});
 view.addEventListener('change',e=>{const r=e.target.dataset&&e.target.dataset.rd;if(r&&S.eval[r]){save('eval',{[r+'r']:e.target.value.replace(/\s/g,'').slice(0,300)});return}
 const m=e.target.dataset&&e.target.dataset.memo;if(m)save('sample',{[m+'m']:e.target.value.slice(0,200)})});
 try{const t=localStorage.getItem('rv-tab');if(t&&S[t])tab=t}catch(x){}
