@@ -14,6 +14,9 @@
   gen:<フォルダー> … tools/train_gen.py で学習した生成型モデル(貪欲法)。torch が必要
   genc:<フォルダー> … 同じモデルで、出力を Mozc の辞書のラティスの道筋に縛った貪欲法
   alpha:<フォルダー> … tools/train_alpha.py で学習した Broca-α(貪欲法)。torch が必要
+  werni:<フォルダー>[%コスト倍率][@回数] … tools/train_werni.py で学習した Werni(推敲方式)。%0 で Mozc のコスト項を消す、@2 で答えを下書きにもう 1 回読み直す
+  exner:<フォルダー>[@cpu|@gpu] … 本体の Werni(src/exner/werni.py。tools/export_werni.py で作った ONNX)。torch は不要。
+           IME と同じ経路なので、速さもここで測る(@gpu は DirectML、指定なしは GPU があれば GPU)
   alphab:<フォルダー>@<幅> … Broca-α のビーム探索。alphac: は出力を Mozc のラティスの道筋に縛る
   zenz-xsmall / zenz-small / zenz-medium … Zenzai のモデル zenz-v2.5(Miwa-Keita、CC BY-SA 4.0)に、文全体の
            変換を貪欲法で生成させる(辞書による制約や下書きなし。Zenzai 本体の入力の形式に合わせる)。torch が必要
@@ -215,6 +218,24 @@ class Systems:
             return self.generator(system[5:]).convert_constrained(context, reading, edges), []
         if system.startswith("lattice:"):
             return self.lattice(system[8:], context, reading), []
+        if system.startswith("werni:"):
+            if getattr(self, "werni_dir", None) != system[6:]:
+                from train_werni import Converter as WerniConverter
+                path, _, passes = system[6:].partition("@")  # werni:<フォルダー>@2 で 2 回読み直す
+                path, _, cost = path.partition("%")  # werni:<フォルダー>%0.5 で Mozc のコスト項を 0.5 倍(分析用)
+                self.werni_model = WerniConverter(path, passes=int(passes or 1), cost_mult=float(cost or 1))
+                self.werni_dir = system[6:]
+            return self.werni_model.convert(context, reading), []  # 文脈の長さはモデルの設定で切る
+        if system.startswith("exner:"):
+            if getattr(self, "exner_dir", None) != system[6:]:
+                from exner import werni
+                path, _, device = system[6:].partition("@")
+                self.exner_model = werni.Werni(path, device or "auto")
+                self.exner_dir = system[6:]
+                print(f"  ({self.exner_model.name} を {self.exner_model.provider} で動かす。"
+                      f"最初の 1 回 {self.exner_model.warmup_ms}ms)")
+            an = self.exner_model.analyze(context, reading)
+            return an.text(), [reading[a:b] for a, b in an.bunsetsu()]
         if system in EXTERNAL:
             return self.external(system, context, reading), []
         if system.startswith("zenz-"):
@@ -261,9 +282,10 @@ def main():
     for system in args.systems.split(","):
         tag = system if system in ("mozc", "api") or system in EXTERNAL or system.startswith("zenz-") \
             else f"{system}.{model_tag}"
-        if system.startswith(("lattice:", "gen:", "genc:", "alpha:", "alphab:", "alphac:")):
+        if system.startswith(("lattice:", "gen:", "genc:", "alpha:", "alphab:", "alphac:", "werni:", "exner:")):
             kind, path = system.split(":", 1)
-            tag = kind + "." + os.path.basename(os.path.normpath(path))
+            path, _, device = path.partition("@") if kind == "exner" else (path, "", "")
+            tag = kind + "." + os.path.basename(os.path.normpath(path)) + ("-" + device if device else "")
         if system == "mixed":
             tag += f".m{args.margin:g}"
         cache = f"{args.data}.sent.{tag}.{len(items)}.jsonl"
@@ -284,7 +306,7 @@ def main():
         cers = [min(cer(ref, r["hyp"]) for ref in refs) for r, (_, _, refs) in zip(done, items)]
         ms = sorted(r["ms"] for r in done)
         print(f"  {system:<6} 文正解率 {sum(ok) / len(ok):6.1%}  CER {sum(cers) / len(cers):.4f}  "
-              f"1文 中央値 {ms[len(ms) // 2]:.0f}ms")
+              f"1文 中央値 {ms[len(ms) // 2]:.0f}ms  p95 {ms[int(len(ms) * 0.95)]:.0f}ms")
         shown = 0
         for r, (_, reading, refs), good in zip(done, items, ok):
             if not good and shown < args.show:

@@ -7,7 +7,7 @@ import sys
 import threading
 import tkinter as tk
 
-from . import APP_NAME, local_lm, win32
+from . import APP_NAME, local_lm, werni, win32
 from .config import Settings, resource_path, setup_logging
 from .converter import Converter
 from .engine import Engine
@@ -44,7 +44,7 @@ class App:
     def run(self):
         self.tray.start()
         self.server.start()
-        threading.Thread(target=local_lm.load, daemon=True, name="local-lm").start()
+        threading.Thread(target=self.load_models, daemon=True, name="models").start()
         self.update_tray()
         if not self.settings["welcomed"]:
             self.settings["welcomed"] = True
@@ -55,6 +55,11 @@ class App:
             self.root.after(300, self.open_settings, True)
         self.root.after(10, self.poll)
         self.root.mainloop()
+
+    def load_models(self):
+        """Werni があればそれを使う。無い・読めないときだけ、前の方式(GPT-2 で並べ替え)を読み込む。"""
+        if not werni.load(self.settings["werni_device"]):
+            local_lm.load()
 
     # ---- UI スレッド
     def poll(self):
@@ -86,7 +91,7 @@ class App:
 
     def tray_menu(self):
         return [(CMD_TOGGLE, "日本語入力（半角/全角）", self.engine.enabled),
-                (CMD_AI, "AI で並べ替え", self.engine.ai_enabled),
+                (CMD_AI, "AI で変換", self.engine.ai_enabled),
                 None,
                 (CMD_SETTINGS, "設定…", False),
                 None,

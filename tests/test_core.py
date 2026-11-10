@@ -11,7 +11,7 @@ from ctypes import wintypes
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from exner import engine as engine_mod, local_lm, win32  # noqa: E402
+from exner import engine as engine_mod, local_lm, werni, win32  # noqa: E402
 from exner.history import History  # noqa: E402
 from exner.config import Settings  # noqa: E402
 from exner.converter import Converter, extra_candidates, is_extra  # noqa: E402
@@ -292,6 +292,95 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.pushed[-1], "1:1")
         self.app.apply(self.e.handle("1:1", "STATE"))
         self.assertEqual(self.app.comp, "会う")
+
+
+class WerniTest(unittest.TestCase):
+    """Werni の、モデルを使わない部分(道筋・文節・候補)と engine とのつなぎ。点数は手で与える。"""
+
+    EDGES = [(0, 3, "彼", 0), (0, 2, "かれ", 0), (2, 3, "は", 0), (0, 2, "彼", 0), (3, 7, "公園", 0), (3, 7, "講演", 0),
+             (7, 8, "で", 0), (7, 8, "出", 0), (8, 9, "て", 0), (8, 9, "手", 0)]
+    SCORES = [-9, 1, 2, 3, 5, 4, 2, 0, 1, 3]
+
+    def analysis(self):
+        return werni.Analysis("かれはこうえんでて", self.EDGES, self.SCORES)
+
+    def test_best_path_and_bunsetsu(self):
+        an = self.analysis()
+        self.assertEqual(an.text(), "彼は公園で手")
+        # かなの助詞は前にくっつけ、漢字の「手」は読みが助詞と同じでも独立させる
+        self.assertEqual(an.bunsetsu(), [(0, 3), (3, 8), (8, 9)])
+
+    def test_kbest_inside_a_span(self):
+        an = self.analysis()
+        self.assertEqual([t for _, t in an.kbest(3, 8)], ["公園で", "講演で", "公園出", "講演出"])
+        self.assertEqual([t for _, t in an.kbest(0, 3)], ["彼は", "かれは", "彼"])
+        self.assertEqual(an.kbest(3, 8, 1), [(7.0, "公園で")])
+
+    def test_digits_stay_together(self):
+        an = werni.Analysis("2024ねん", [(i, i + 1, c, 0) for i, c in enumerate("2024")] + [(4, 6, "年", 0)], [1] * 5)
+        self.assertEqual(an.bunsetsu(), [(0, 4), (4, 6)])
+
+    def test_unseen_reading_follows_the_draft(self):
+        # 「にほん→日本」は学習に無い読みなので、モデルはかなのままを高く付ける。下書きの語なら、かなと同じ点数まで引き上げる
+        class Fake:
+            blind = {("にほん", "日本"), ("にほん", "二本")}
+
+        edges = [(0, 3, "にほん", 2892), (0, 3, "二本", 3000), (0, 3, "日本", 730), (0, 1, "に", 0), (1, 3, "ほん", 0)]
+        nocost = [0.5, -4.0, -3.0, 0.2, 1.0]
+        werni.Werni.lift_blind(Fake(), "にほん", edges, nocost, {(0, 3, "日本")})
+        self.assertEqual(nocost, [0.5, -4.0, 1.2, 0.2, 1.0])  # 下書きの「日本」だけ、に+ほん の 1.2 まで上がる
+
+    def test_engine_uses_werni(self):
+        class Fake:
+            name, provider = "fake", "CPUExecutionProvider"
+
+            def convert(self, mozc, context, readings, auto=True):
+                self.context = context
+                return [("あう", ["合う", "会う", "遭う"])], [{"会う": 0.9, "合う": 0.1}]
+
+        fake, saved = Fake(), werni._model
+        werni._model = fake
+        try:
+            engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
+            settings = FakeSettings()
+            settings["ai_enabled"] = True
+            e = engine_mod.Engine(Converter(), settings, lambda what: None)
+            app = FakeApp(e)
+            app.doc = "友だちに"
+            app.type("au ")
+            app.wait()
+            app.apply(e.handle("1:1", "STATE"))
+            self.assertEqual(app.comp, "会う")
+            self.assertEqual(fake.context, "友だちに")
+            seg = e.segments[0]
+            self.assertEqual((seg.mozc_top, seg.ai_moved, seg.cands), ("合う", True, ["会う", "合う", "遭う"]))
+            self.assertEqual(e.cache[e.key]["engine"], "werni")
+        finally:
+            werni._model = saved
+
+    def test_engine_falls_back_when_werni_fails(self):
+        class Broken:
+            name, provider = "broken", "CPUExecutionProvider"
+
+            def convert(self, *a, **k):
+                raise RuntimeError("boom")
+
+        saved, saved_lm = werni._model, (local_lm.rerank, local_lm.loading)
+        werni._model = Broken()
+        local_lm.loading = lambda: True
+        try:
+            engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
+            settings = FakeSettings()
+            settings["ai_enabled"] = True
+            e = engine_mod.Engine(Converter(), settings, lambda what: None)
+            app = FakeApp(e)
+            app.type("au ")
+            app.wait()
+            self.assertEqual(e.segments[0].reading, "あう")  # Mozc の変換で続ける
+            self.assertEqual(e.cache[e.key]["error"], "werni")
+        finally:
+            werni._model = saved
+            local_lm.rerank, local_lm.loading = saved_lm
 
 
 class HistoryTest(unittest.TestCase):

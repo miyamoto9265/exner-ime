@@ -100,7 +100,7 @@ def _without_spaces(path):
 
 class Converter:
     def __init__(self):
-        args = "-d " + _dict_dir().replace("\\", "\\\\") + " -r nul"
+        args = "-d " + _dict_dir().replace("\\", "\\\\") + " -r " + os.devnull
         self.lock = threading.Lock()
         self.surface = MeCab.Tagger(args)              # 読み → 変換結果
         self.wakati = MeCab.Tagger(args + " -Owakati")  # 読みを語に分ける
