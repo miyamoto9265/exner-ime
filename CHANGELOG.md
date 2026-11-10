@@ -5,6 +5,7 @@
 - 変換エンジンを Werni（推敲方式）にした。Mozc の 1 位を下書きにして、読みと前の文脈と一緒にモデル（ModernBERT-Ja 310m を学習したもの。今は v1-dj3-2000k）に読ませ、Mozc の辞書の候補の網の全部に点数を付けて、いちばん良い道筋を選ぶ。これまでは Mozc が決めた文節の中で候補を並べ替えるだけだったが、文節の区切りも語の選び方もまとめてモデルが決める
   - 文節の候補は、同じ点数から「その文節の中の上位の道筋」として出す。その後ろに Mozc の候補・かな・カタカナ・記号が続く
   - 20 字を超える読みは Mozc の下書きの切れ目で分け、前から順に決めて文脈に足す（学習と同じ）
+  - CPU では int8 に量子化したモデル（`model.int8.onnx`、529MB）を使う。float32（1,269MB）と比べて、AJIMEE 82.5% → 82.5%、MCK-p1 文脈あり 大問 72.8 → 72.8 で変わらず、5〜10 字の読みの中央値が 37ms → 16ms、AJIMEE の 1 文が 152ms → 62ms（i5-14600K）
   - 既定は CPU で動かす。DirectML（GPU）でも動くが（設定 `werni_device`: cpu・gpu・auto）、RTX 3060 では CPU より遅かった（5〜10 字の読みの中央値: CPU 37ms、DirectML 77ms。AJIMEE の 1 文: CPU 152ms、DirectML 319ms。精度はどれも 82.5%）。ONNX Runtime は DirectML 版に替えた
   - モデルはアプリと別のファイルで、`%LOCALAPPDATA%\Exner IME\models\werni` に置く（`python tools/export_werni.py` で作る）。無いときは、これまでの方式（GPT-2 で並べ替え）で動く
   - 覚えた変換はこれまでどおり先頭に出す。変換の記録には、使ったエンジン（`engine`）を足した。`mozc_top` は文節ごとの Mozc の 1 位、`ai_moved` は Werni の 1 位がそれと違ったか
