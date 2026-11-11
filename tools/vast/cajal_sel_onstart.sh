@@ -50,10 +50,11 @@ hf upload "$REPO" $O "runs/$RUN" --repo-type dataset --exclude "*.tmp" --commit-
 tail -3 $O/train.log
 # word-level confusion scan on held-out documents (tools/cajal/scan_errors.py), 6 processes sharing the GPU
 scan() {  # scan <weights> <name>
-  mkdir -p $W/scan/$2
+  mkdir -p $W/scan/$2; pids=""
   for k in 0 1 2 3 4 5; do
     ( cd $W/code && PYTHONIOENCODING=utf-8 python tools/cajal/scan_errors.py $1 $W/hf/$DATA/scan/devscan.jsonl.gz $W/scan/$2/part-$k.json --part $k/6 > $W/scan/$2/log-$k 2>&1 ) &
-  done; wait
+    pids="$pids $!"
+  done; wait $pids  # a bare wait would also wait for the tee of the exec above and never return
   tail -1 $W/scan/$2/log-0
   hf upload "$REPO" $W/scan/$2 "runs/$RUN/scan-$2" --repo-type dataset -q || echo "[onstart] scan upload failed"
 }
