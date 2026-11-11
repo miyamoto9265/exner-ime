@@ -374,15 +374,18 @@ class Stream(torch.utils.data.IterableDataset):
                             continue
                         doc = json.loads(line)
                         sents = doc["sents"]
+                        reps = doc.get("rep")       # 同音異義語の少ない側を含む文を多めに引く(tools/cajal/homophone.py)
                         for i, (_, r) in enumerate(sents):
                             if not r:
                                 continue
-                            exs = (cajal_examples(doc, i, rng, self.max_ctx, self.max_reading, self.cajal, self.cajal_weights)
-                                   if self.cajal else examples_of(sents, i, rng, self.max_ctx, self.max_reading, self.split_long))
-                            for ex in exs:
-                                ex = builder.example(*ex, rng=rng)
-                                if ex:
-                                    buf.append(ex)
+                            k = reps[i] if reps else 1
+                            for _ in range(int(k) + (rng.random() < k - int(k))):
+                                exs = (cajal_examples(doc, i, rng, self.max_ctx, self.max_reading, self.cajal, self.cajal_weights)
+                                       if self.cajal else examples_of(sents, i, rng, self.max_ctx, self.max_reading, self.split_long))
+                                for ex in exs:
+                                    ex = builder.example(*ex, rng=rng)
+                                    if ex:
+                                        buf.append(ex)
                         if len(buf) >= self.batch * 32:
                             rng.shuffle(buf)
                             while len(buf) >= self.batch:
