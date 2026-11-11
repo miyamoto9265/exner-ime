@@ -340,8 +340,9 @@ def cajal_examples(doc, i, rng, max_ctx, max_reading, mode, weights):
 
 class Stream(torch.utils.data.IterableDataset):
     def __init__(self, paths, batch, seed, tok, noisy_draft, max_ctx=CTX_CHARS, ctx_tokens=MAX_CTX, resume=None,
-                 max_reading=MAX_READING, split_long=False, cajal="", cajal_weights=None):
+                 max_reading=MAX_READING, split_long=False, cajal="", cajal_weights=None, easy_keep=1.0):
         self.cajal, self.cajal_weights = cajal, cajal_weights
+        self.easy_keep = easy_keep
         self.paths, self.batch, self.seed, self.tok = paths, batch, seed, tok
         self.noisy_draft, self.max_ctx, self.ctx_tokens = noisy_draft, max_ctx, ctx_tokens
         self.max_reading, self.split_long = max_reading, split_long
@@ -375,6 +376,7 @@ class Stream(torch.utils.data.IterableDataset):
                         doc = json.loads(line)
                         sents = doc["sents"]
                         reps = doc.get("rep")       # 同音異義語の少ない側を含む文を多めに引く(tools/cajal/homophone.py)
+                        hard = doc.get("hard") if self.easy_keep < 1 else None  # 文ごとの難しい語 [[表記, 読み]](tools/cajal/hard_mark.py)
                         for i, (_, r) in enumerate(sents):
                             if not r:
                                 continue
@@ -383,6 +385,10 @@ class Stream(torch.utils.data.IterableDataset):
                                 exs = (cajal_examples(doc, i, rng, self.max_ctx, self.max_reading, self.cajal, self.cajal_weights)
                                        if self.cajal else examples_of(sents, i, rng, self.max_ctx, self.max_reading, self.split_long))
                                 for ex in exs:
+                                    # 難しい語が変換範囲に入る例は全部使い、入らない例は easy_keep の割合だけ使う
+                                    if hard is not None and not any(w in ex[2] and r in ex[1] for w, r in hard[i]) \
+                                            and rng.random() >= self.easy_keep:
+                                        continue
                                     ex = builder.example(*ex, rng=rng)
                                     if ex:
                                         buf.append(ex)
@@ -560,6 +566,8 @@ def main():
     ap.add_argument("--max-reading", type=int, default=MAX_READING, help="学習の例の読みの文字数の上限")
     ap.add_argument("--split-long", action="store_true",
                     help="上限を超える読みを語の切れ目で分けて使う(前の部分は文脈へ)。推論でも同じ上限で分ける")
+    ap.add_argument("--easy-keep", type=float, default=1.0,
+                    help="難しい語(文書の hard)が変換範囲に入らない例を使う割合。1 で全部使う(選ばない)")
     ap.add_argument("--cajal", default="", choices=["", "mecab", "ojt", "excl"],
                     help="Cajal 形式のデータを Cajal の切り方で使う。値は読みの選び方(cajal_examples を参照)")
     ap.add_argument("--score-reg", type=float, default=0.0,
@@ -654,7 +662,7 @@ def main():
     loader = torch.utils.data.DataLoader(Stream(train, args.batch, args.seed, tok, args.noisy_draft,
                                                 max_ctx=args.ctx_chars, ctx_tokens=args.ctx_tokens, resume=resume,
                                                 max_reading=args.max_reading, split_long=args.split_long,
-                                                cajal=args.cajal, cajal_weights=cajal_weights),
+                                                cajal=args.cajal, cajal_weights=cajal_weights, easy_keep=args.easy_keep),
                                          batch_size=None, num_workers=args.workers,
                                          persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers else None)
