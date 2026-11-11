@@ -8,6 +8,11 @@
 OpenJTalk と v3 の読みが食い違う語は、続くものを 1 語にまとめて alt に v3 側の読みを入れる
 (v3 側の読みを切り出せないときは ""。その語はどの読み方でも例に入れない)。
 tools/train_werni.py --cajal {mecab,ojt,excl} がこの形式を読む。
+
+OpenJTalk の読みに、次の直しを重ねる(--no-fix で切る):
+- reading_policy.json: 人が判断した読みの方針のうち「Claude の読みだけ正しい」とした語は、その読みに置き換える。
+- word_fix.py: 方・行っ・所・家 は読み分けモデル(--word-reader 重み)で直す。筋 は規則で直し、決められない文は文脈だけに使う。
+- unify_pairs.json: 同じ読みで送りがな・かな書きが違うだけの組は、決めた書き方にそろえる(語の単位で、読みも一致するときだけ)。
 """
 import gzip, json, sys, difflib, os, argparse, random
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -19,8 +24,9 @@ _HALF = {c: c - 0xFEE0 for r in ((0xFF10, 0xFF1A), (0xFF21, 0xFF3B), (0xFF41, 0x
 HALF_ON = True
 def half(s): return s.translate(_HALF) if HALF_ON else s
 
-def convert(text, v3_reading):
-    w = ojt_words(text, chain=True)
+def convert(text, v3_reading, w=None):
+    """w は ojt_words(text, chain=True) の結果(読みや表記を直したものでもよい)。無ければここで作る。"""
+    if w is None: w = ojt_words(text, chain=True)
     if not w: return None
     o, v = "".join(r for _, r, _ in w), norm(v3_reading)
     n = len(o)
@@ -73,6 +79,7 @@ def load(path, limit=1 << 60):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("files", nargs="+"); ap.add_argument("--max-sents", type=int, default=0)
     ap.add_argument("--part", default=""); ap.add_argument("--calibrate", action="store_true"); ap.add_argument("--no-notation", action="store_true"); ap.add_argument("--no-half", action="store_true"); ap.add_argument("--keep-unread", action="store_true")
+    ap.add_argument("--no-fix", action="store_true", help="読みの直しと組の寄せをしない"); ap.add_argument("--word-reader", default="", help="方・行っ・所・家 の読み分けモデルの重み(word_reader.pt)。無ければモデルの直しだけ省く"); ap.add_argument("--threads", type=int, default=1)
     a = ap.parse_args()
     if a.calibrate:
         sents = []
@@ -86,20 +93,29 @@ if __name__ == "__main__":
         import notation; norm_nt = notation.Normalizer()
     k, n = (int(x) for x in a.part.split("/")) if a.part else (0, 1)
     ns = nd = fail = nalt = nw = nrev = 0
-    with gzip.open(src, "rt", encoding="utf-8") as f, gzip.open(dst, "wt", encoding="utf-8", compresslevel=5) as o:
-        for li, line in enumerate(f):
-            if li % n != k: continue
-            doc = json.loads(line); sents, cj = [], []
-            for s, r in doc["sents"]:
-                text = s.replace("|", "")
-                orig = text
-                if norm_nt: text = norm_nt.normalize(text)            # 表記の方針表でそろえる(読みは変わらない)
-                res = convert(text, r.replace("|", "")) if r else None
-                if res and text != orig and norm_nt.risky:
-                    # 漢字・カタカナに寄せたせいで読みが変わったら、元の文に戻す(ひらがなに寄せた場合は新しい読みのほうが確か)
-                    res0 = convert(orig, r.replace("|", ""))
-                    if res0 is None or res0[1].replace("|", "") != res[1].replace("|", ""): res, text = res0, orig; nrev += 1
-                if res and res[2].get("x") and not a.keep_unread: res = None     # 読みの無い語がある文(1 万文に数個)は文脈だけに使う。これで --cajal なし(旧い切り方)でもそのまま学習できる
+    def words_of(text):
+        try: return ojt_words(text, chain=True)
+        except Exception: return None
+    def flush(docs):
+        """docs = [(doc, [(半角前の文, v3 の読み or None, 語の列 or None), ...])]。読みの直しをまとめてかけて書き出す。"""
+        global ns, nd, fail, nalt, nw, nrev, nfix, ndrop, nuni
+        items = [(t, w) for _, ss in docs for t, r, w in ss if w]
+        fixes = fixer.fix_words(items) if fixer else [({}, False)] * len(items)
+        k = 0
+        for doc, ss in docs:
+            sents, cj = [], []
+            for text, r, w in ss:
+                res = None
+                if w:
+                    ov, drop = fixes[k]; k += 1
+                    w = [list(x) for x in w]
+                    for wi, x in enumerate(w):
+                        if wi in ov: x[1] = ov[wi]; nfix += 1
+                        elif (x[0], x[1]) in policy: x[1] = policy[(x[0], x[1])]; nfix += 1
+                        if (x[1], x[0]) in unify: x[0] = unify[(x[1], x[0])]; nuni += 1
+                    ndrop += drop
+                    res = None if drop else convert(text, r, w)
+                    if res and res[2].get("x") and not a.keep_unread: res = None     # 読みの無い語がある文(1 万文に数個)は文脈だけに使う
                 if res is None:
                     fail += bool(r); sents.append([half(text), None]); cj.append(None)    # 文脈にだけ使う文も半角にそろえる
                 else:
@@ -107,5 +123,36 @@ if __name__ == "__main__":
                     nalt += len(res[2].get("alt", {})); nw += sum(1 for x in res[1].split("|") if x)
             doc["sents"], doc["cj"] = sents, cj
             o.write(json.dumps(doc, ensure_ascii=False) + "\n"); nd += 1
+    nfix = ndrop = nuni = 0
+    policy, unify, fixer = {}, {}, None
+    if not a.no_fix:
+        here = os.path.dirname(os.path.abspath(__file__))
+        policy = {(x["surf"], x["ojt"]): x["claude"] for x in json.load(open(os.path.join(here, "reading_policy.json"), encoding="utf-8")) if x["human"] == "b"}
+        unify = {(x["read"], x["from"]): x["to"] for x in json.load(open(os.path.join(here, "unify_pairs.json"), encoding="utf-8"))}
+        if a.word_reader:
+            from word_fix import WordFixer
+            fixer = WordFixer(a.word_reader, threads=a.threads)
+    with gzip.open(src, "rt", encoding="utf-8") as f, gzip.open(dst, "wt", encoding="utf-8", compresslevel=5) as o:
+        buf = []
+        for li, line in enumerate(f):
+            if li % n != k: continue
+            doc = json.loads(line); ss = []
+            for s, r in doc["sents"]:
+                text = s.replace("|", "")
+                orig = text; w = None
+                if r:
+                    r = r.replace("|", "")
+                    if norm_nt: text = norm_nt.normalize(text)            # 表記の方針表でそろえる(読みは変わらない)
+                    w = words_of(text)
+                    if w and text != orig and norm_nt.risky:
+                        # 漢字・カタカナに寄せたせいで読みが変わったら、元の文に戻す(ひらがなに寄せた場合は新しい読みのほうが確か)
+                        w0 = words_of(orig)
+                        if not w0 or "".join(x[1] for x in w0) != "".join(x[1] for x in w): w, text = w0, orig; nrev += 1
+                elif norm_nt: text = norm_nt.normalize(text)
+                ss.append((text, r, w))
+            buf.append((doc, ss))
+            if len(buf) >= 200: flush(buf); buf = []
             if a.max_sents and ns >= a.max_sents: break
-    print(json.dumps({"docs": nd, "sents": ns, "failed": fail, "words": nw, "alt": nalt, "notation_reverted": nrev}), file=sys.stderr)
+        flush(buf)
+    print(json.dumps({"docs": nd, "sents": ns, "failed": fail, "words": nw, "alt": nalt, "notation_reverted": nrev,
+                      "reading_fixed": nfix, "dropped_by_rule": ndrop, "unified": nuni}), file=sys.stderr)
