@@ -72,7 +72,7 @@ def load(path, limit=1 << 60):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(); ap.add_argument("files", nargs="+"); ap.add_argument("--max-sents", type=int, default=0)
-    ap.add_argument("--part", default=""); ap.add_argument("--calibrate", action="store_true"); ap.add_argument("--no-notation", action="store_true"); ap.add_argument("--no-half", action="store_true")
+    ap.add_argument("--part", default=""); ap.add_argument("--calibrate", action="store_true"); ap.add_argument("--no-notation", action="store_true"); ap.add_argument("--no-half", action="store_true"); ap.add_argument("--keep-unread", action="store_true")
     a = ap.parse_args()
     if a.calibrate:
         sents = []
@@ -99,6 +99,7 @@ if __name__ == "__main__":
                     # 漢字・カタカナに寄せたせいで読みが変わったら、元の文に戻す(ひらがなに寄せた場合は新しい読みのほうが確か)
                     res0 = convert(orig, r.replace("|", ""))
                     if res0 is None or res0[1].replace("|", "") != res[1].replace("|", ""): res, text = res0, orig; nrev += 1
+                if res and res[2].get("x") and not a.keep_unread: res = None     # 読みの無い語がある文(1 万文に数個)は文脈だけに使う。これで --cajal なし(旧い切り方)でもそのまま学習できる
                 if res is None:
                     fail += bool(r); sents.append([half(text), None]); cj.append(None)    # 文脈にだけ使う文も半角にそろえる
                 else:
