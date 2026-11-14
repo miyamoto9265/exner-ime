@@ -25,6 +25,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import time
 
@@ -338,10 +339,15 @@ def cajal_examples(doc, i, rng, max_ctx, max_reading, mode, weights):
     return out
 
 
+# 十・数字の「じゅっ」を「じっ」でも打てるようにする読みの揺らし(--juu-var)。表記に十か数字がある例だけ
+NUM_TEN = re.compile(r"[十0-9０-９]")
+
+
 class Stream(torch.utils.data.IterableDataset):
     def __init__(self, paths, batch, seed, tok, noisy_draft, max_ctx=CTX_CHARS, ctx_tokens=MAX_CTX, resume=None,
-                 max_reading=MAX_READING, split_long=False, cajal="", cajal_weights=None, easy_keep=1.0):
+                 max_reading=MAX_READING, split_long=False, cajal="", cajal_weights=None, easy_keep=1.0, juu_var=0.0):
         self.cajal, self.cajal_weights = cajal, cajal_weights
+        self.juu_var = juu_var
         self.easy_keep = easy_keep
         self.paths, self.batch, self.seed, self.tok = paths, batch, seed, tok
         self.noisy_draft, self.max_ctx, self.ctx_tokens = noisy_draft, max_ctx, ctx_tokens
@@ -389,6 +395,9 @@ class Stream(torch.utils.data.IterableDataset):
                                     if hard is not None and not any(w in ex[2] and r in ex[1] for w, r in hard[i]) \
                                             and rng.random() >= self.easy_keep:
                                         continue
+                                    if self.juu_var and "じゅっ" in ex[1] and NUM_TEN.search(ex[2]) \
+                                            and rng.random() < self.juu_var:
+                                        ex = (ex[0], ex[1].replace("じゅっ", "じっ"), ex[2])
                                     ex = builder.example(*ex, rng=rng)
                                     if ex:
                                         buf.append(ex)
@@ -568,6 +577,8 @@ def main():
                     help="上限を超える読みを語の切れ目で分けて使う(前の部分は文脈へ)。推論でも同じ上限で分ける")
     ap.add_argument("--easy-keep", type=float, default=1.0,
                     help="難しい語(文書の hard)が変換範囲に入らない例を使う割合。1 で全部使う(選ばない)")
+    ap.add_argument("--juu-var", type=float, default=0.0,
+                    help="表記に十か数字がある例で、読みの「じゅっ」をこの割合で「じっ」に替える(40点 よんじってん 等)")
     ap.add_argument("--cajal", default="", choices=["", "mecab", "ojt", "excl"],
                     help="Cajal 形式のデータを Cajal の切り方で使う。値は読みの選び方(cajal_examples を参照)")
     ap.add_argument("--score-reg", type=float, default=0.0,
@@ -662,7 +673,8 @@ def main():
     loader = torch.utils.data.DataLoader(Stream(train, args.batch, args.seed, tok, args.noisy_draft,
                                                 max_ctx=args.ctx_chars, ctx_tokens=args.ctx_tokens, resume=resume,
                                                 max_reading=args.max_reading, split_long=args.split_long,
-                                                cajal=args.cajal, cajal_weights=cajal_weights, easy_keep=args.easy_keep),
+                                                cajal=args.cajal, cajal_weights=cajal_weights, easy_keep=args.easy_keep,
+                                                juu_var=args.juu_var),
                                          batch_size=None, num_workers=args.workers,
                                          persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers else None)
