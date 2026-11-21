@@ -38,7 +38,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 from exner import converter  # noqa: E402
-from lattice import FALLBACK_COST, LatticeBuilder, add_number_edges, gold_dag  # noqa: E402,F401
+from lattice import FALLBACK_COST, LatticeBuilder, add_number_edges, gold_dag, gold_path  # noqa: E402,F401
 from train_alpha import END_PUNCT, make_example  # noqa: E402
 from train_lattice import crf_loss, forward_logz, kbest, to_device, viterbi  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cajal"))
@@ -100,6 +100,44 @@ def load_hard_pairs(path):
         conf.setdefault((x["read"], x["a"]), set()).add(x["b"])
         conf.setdefault((x["read"], x["b"]), set()).add(x["a"])
     return conf
+
+
+def load_soft_pairs(path):
+    """取り違えの組の方針(pair_policy.json)のうち label が skip(好みの組、採用しない)のものを、
+    (読み, 語) → どちらを出しても正解にする相手の語の集合 で返す。"""
+    soft = {}
+    for x in json.load(open(path, encoding="utf-8")):
+        if x.get("label") != "skip":
+            continue
+        soft.setdefault((x["read"], x["a"]), set()).add(x["b"])
+        soft.setdefault((x["read"], x["b"]), set()).add(x["a"])
+    return soft
+
+
+def add_soft_gold(dag, edges, reading, soft, gold):
+    """正解の網の辺のうち、辺の数がいちばん少ない正解の道筋(語をいちばん長く取った区切り)の辺について、
+    同じ区間にある「好みの組」の相手の辺も正解として足す。熊本の「本」のように、語の一部になっている字には足さない。
+    状態(読みの位置, 正解の表記の位置)は変えず、同じ状態どうしを結ぶ辺を増やすだけなので、
+    損失の分子は「正解か、好みの組の相手に置き換えた表記」になる道筋すべての合計になる。"""
+    positions, trans = dag
+    whole = set(gold_path(edges, len(reading), gold) or ())
+    by_span = {}
+    for k, (s, e, _, _) in enumerate(edges):
+        by_span.setdefault((s, e), []).append(k)
+    have, extra = set(trans), []
+    for k, a, z in trans:
+        if k not in whole:
+            continue
+        s, e, w, _ = edges[k]
+        alts = soft.get((reading[s:e], w))
+        if not alts:
+            continue
+        for k2 in by_span[(s, e)]:
+            t = (k2, a, z)
+            if edges[k2][2] in alts and t not in have:
+                have.add(t)
+                extra.append(t)
+    return (positions, list(trans) + extra) if extra else dag
 
 
 class Collator:
@@ -289,16 +327,19 @@ class Model(torch.nn.Module):
 class Builder:
     """(文脈, 読み, 表記) から学習の例を作る。正解の道筋がラティスに無ければ None。"""
 
-    def __init__(self, noisy_draft=0.0):
+    def __init__(self, noisy_draft=0.0, soft_pairs=None):
         self.lattice = LatticeBuilder()
         self.drafter = Drafter()
         self.noisy_draft = noisy_draft
+        self.soft = soft_pairs or {}  # 好みの組(--soft-pairs)。学習の例だけに使い、dev の正解は変えない
 
     def example(self, ctx, reading, gold, rng=None):
         edges = add_number_edges(self.lattice.build(reading))
         dag = gold_dag(edges, len(reading), gold) if gold is not None else ([], [])
         if dag is None:
             return None
+        if self.soft and gold is not None:
+            dag = add_soft_gold(dag, edges, reading, self.soft, gold)
         if rng is not None and rng.random() < self.noisy_draft:
             draft = self.drafter.nth(reading, rng.randint(2, 5))
         else:
@@ -394,8 +435,9 @@ NUM_TEN = re.compile(r"[十0-9０-９]")
 class Stream(torch.utils.data.IterableDataset):
     def __init__(self, paths, batch, seed, tok, noisy_draft, max_ctx=CTX_CHARS, ctx_tokens=MAX_CTX, resume=None,
                  max_reading=MAX_READING, split_long=False, cajal="", cajal_weights=None, easy_keep=1.0, juu_var=0.0,
-                 examples=False, distill_temp=1.0, hard_pairs=None):
+                 examples=False, distill_temp=1.0, hard_pairs=None, soft_pairs=None):
         self.hard_pairs = hard_pairs
+        self.soft_pairs = soft_pairs
         self.examples, self.distill_temp = examples, distill_temp
         self.cajal, self.cajal_weights = cajal, cajal_weights
         self.juu_var = juu_var
@@ -414,7 +456,7 @@ class Stream(torch.utils.data.IterableDataset):
         stride = len(self.paths) < nw
         paths = list(self.paths) if stride else list(self.paths[wid::nw])
         rng = random.Random(self.seed * 1000 + wid)
-        builder, coll, buf = Builder(self.noisy_draft), Collator(self.tok, self.ctx_tokens, self.hard_pairs), []
+        builder, coll, buf = Builder(self.noisy_draft, self.soft_pairs), Collator(self.tok, self.ctx_tokens, self.hard_pairs), []
         # ファイルの順番は周回ごとに別の乱数で決める(例の作り方で乱数を使っても、再開時に同じ順番になるように)
         order_rng = random.Random(self.seed * 1000 + wid + 500)
         skip = tuple(self.resume.get(wid, (-1, -1, -1)))
@@ -704,12 +746,18 @@ def main():
                     help="バッチに出た紛らわしい組の語ベクトルの cos 類似度(0 より大きい分)をこの重みで罰する"
                          "(埋め込みを直接離す)。--hard-pairs が要る")
     ap.add_argument("--hard-pairs", default="", help="取り違えの組の方針 pair_policy.json(label hard の組を使う)")
+    ap.add_argument("--soft-pairs", default="",
+                    help="取り違えの組の方針 pair_policy.json。label skip(好みの組)は、学習でどちらの語を出しても正解にする。"
+                         "dev の正解率の数え方は変えない")
     ap.add_argument("--init", default="", help="前の学習の重み(model.pt)から始める。データの順を変えるため --seed も変える")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     tok = AutoTokenizer.from_pretrained(args.base)
     hard_pairs = load_hard_pairs(args.hard_pairs) if args.hard_pairs else None
+    soft_pairs = load_soft_pairs(args.soft_pairs) if args.soft_pairs else None
+    if soft_pairs:
+        print(f"好みの組: {len(soft_pairs)} 語(どちらでも正解にする組の両向き)", flush=True)
     if hard_pairs:
         print(f"紛らわしい組: {len(hard_pairs)} 語(書き分ける組の両向き)、余白 {args.hard_margin}", flush=True)
     coll = Collator(tok, args.ctx_tokens)
@@ -786,7 +834,7 @@ def main():
                                                 max_reading=args.max_reading, split_long=args.split_long,
                                                 cajal=args.cajal, cajal_weights=cajal_weights, easy_keep=args.easy_keep,
                                                 juu_var=args.juu_var, examples=args.examples,
-                                                distill_temp=args.distill_temp, hard_pairs=hard_pairs),
+                                                distill_temp=args.distill_temp, hard_pairs=hard_pairs, soft_pairs=soft_pairs),
                                          batch_size=None, num_workers=args.workers,
                                          persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers else None)
@@ -800,7 +848,8 @@ def main():
                    "nocost_loss": args.nocost_loss, "freeze_cost": args.freeze_cost,
                    "fixed_forced_edges": True, "max_reading": args.max_reading,
                    "split_long": args.split_long, "distill": args.distill, "distill_temp": args.distill_temp,
-                   "hard_margin": args.hard_margin, "hard_repel": args.hard_repel, "hard_pairs": os.path.basename(args.hard_pairs)}, f)
+                   "hard_margin": args.hard_margin, "hard_repel": args.hard_repel, "hard_pairs": os.path.basename(args.hard_pairs),
+                   "soft_pairs": os.path.basename(args.soft_pairs)}, f)
     for step, batch in enumerate(loader, start + 1):
         w, *where = batch.pop("_pos")
         pos[w] = tuple(where)
