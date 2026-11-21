@@ -76,6 +76,7 @@ def main():
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--juu-var", type=float, default=0.3)
     ap.add_argument("--batch", type=int, default=128)
+    ap.add_argument("--part", default="0/1", help="i/n: 文書の行番号 %% n == i の文書だけ扱う(複数プロセスで分けるとき)")
     args = ap.parse_args()
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     hard = load_hard(args.hard, args.hard_rate)
@@ -108,8 +109,11 @@ def main():
 
     with gzip.open(args.out, "wt", encoding="utf-8") as out:
         for p in paths:
+            pi, pn = map(int, args.part.split("/"))
             with gzip.open(p, "rt", encoding="utf-8") as f:
-                for line in f:
+                for li, line in enumerate(f):
+                    if li % pn != pi:
+                        continue
                     sents = json.loads(line)["sents"]
                     for i, (_, r) in enumerate(sents):
                         if not r:
