@@ -38,9 +38,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 from exner import converter  # noqa: E402
-from lattice import FALLBACK_COST, LatticeBuilder, add_number_edges, gold_dag  # noqa: E402
+from lattice import FALLBACK_COST, LatticeBuilder, add_number_edges, gold_dag  # noqa: E402,F401
 from train_alpha import END_PUNCT, make_example  # noqa: E402
-from train_lattice import crf_loss, kbest, to_device, viterbi  # noqa: E402
+from train_lattice import crf_loss, forward_logz, kbest, to_device, viterbi  # noqa: E402
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cajal"))
 import cut as cajal_cut  # noqa: E402
 
@@ -138,6 +138,8 @@ class Collator:
         eb, es, ee, ew, ec, ef, ed, src, dst, free = [], [], [], [], [], [], [], [], [], []
         node_base, nodes, edge_base = [], 0, 0
         g_base, g_states, g_edge, g_from, g_to, g_pos = [], 0, [], [], [], []
+        # 蒸留: 教師が点数を付けた候補ごとの網(作りは正解の網と同じ)と、教師の確率
+        c_base, c_states, c_edge, c_from, c_to, c_pos, c_ex, c_q = [], 0, [], [], [], [], [], []
         for b, ex in enumerate(exs):
             n = len(ex["reading"])
             node_base.append(nodes)
@@ -169,6 +171,15 @@ class Collator:
             g_from.extend(g_states + a for _, a, _ in trans)
             g_to.extend(g_states + z for _, _, z in trans)
             g_states += len(positions)
+            for (cpos, ctrans), q in zip(ex.get("cands", ()), ex.get("tq", ())):
+                c_base.append(c_states)
+                c_ex.append(b)
+                c_q.append(q)
+                c_pos.extend(nodes + p for p in cpos)
+                c_edge.extend(edge_base + k for k, _, _ in ctrans)
+                c_from.extend(c_states + a for _, a, _ in ctrans)
+                c_to.extend(c_states + z for _, _, z in ctrans)
+                c_states += len(cpos)
             edge_base += len(ex["edges"])
             nodes += n + 1
         wt = [self.ids(w)[:MAX_WORD_TOKENS] for w in words]
@@ -189,6 +200,9 @@ class Collator:
             "node_base": L(node_base), "n": L([len(ex["reading"]) for ex in exs]), "nodes": nodes,
             "g_pos": L(g_pos), "g_edge": L(g_edge), "g_from": L(g_from), "g_to": L(g_to),
             "g_states": g_states, "g_base": L(g_base),
+            "c_pos": L(c_pos), "c_edge": L(c_edge), "c_from": L(c_from), "c_to": L(c_to),
+            "c_states": c_states, "c_base": L(c_base), "c_ex": L(c_ex), "c_q": L(c_q, torch.float32),
+            "n_ex": len(exs),
         }
 
 
@@ -345,7 +359,9 @@ NUM_TEN = re.compile(r"[十0-9０-９]")
 
 class Stream(torch.utils.data.IterableDataset):
     def __init__(self, paths, batch, seed, tok, noisy_draft, max_ctx=CTX_CHARS, ctx_tokens=MAX_CTX, resume=None,
-                 max_reading=MAX_READING, split_long=False, cajal="", cajal_weights=None, easy_keep=1.0, juu_var=0.0):
+                 max_reading=MAX_READING, split_long=False, cajal="", cajal_weights=None, easy_keep=1.0, juu_var=0.0,
+                 examples=False, distill_temp=1.0):
+        self.examples, self.distill_temp = examples, distill_temp
         self.cajal, self.cajal_weights = cajal, cajal_weights
         self.juu_var = juu_var
         self.easy_keep = easy_keep
@@ -380,7 +396,13 @@ class Stream(torch.utils.data.IterableDataset):
                         if (epoch, pi, li) <= skip:
                             continue
                         doc = json.loads(line)
-                        sents = doc["sents"]
+                        if self.examples:  # 作り済みの例(tools/distill/make_distill.py)。並びも中身もそのまま使う
+                            ex = example_from_record(builder, doc, self.distill_temp)
+                            if ex:
+                                buf.append(ex)
+                            sents = ()
+                        else:
+                            sents = doc["sents"]
                         reps = doc.get("rep")       # 同音異義語の少ない側を含む文を多めに引く(tools/cajal/homophone.py)
                         hard = doc.get("hard") if self.easy_keep < 1 else None  # 文ごとの難しい語 [[表記, 読み]](tools/cajal/hard_mark.py)
                         for i, (_, r) in enumerate(sents):
@@ -409,6 +431,27 @@ class Stream(torch.utils.data.IterableDataset):
                                 out["_pos"] = (wid, epoch, pi, li)
                                 yield out
             epoch += 1
+
+
+def example_from_record(builder, rec, temp=1.0):
+    """make_distill.py の 1 行から学習の例を作る。教師の点数があれば、候補ごとの網と教師の確率(温度 temp)を付ける。
+    網が作れない候補は捨て、正解(cands[0])を含めて 2 本以上残ったときだけ付ける。"""
+    ex = builder.example(rec["ctx"], rec["reading"], rec["gold"])
+    if ex is None or "cands" not in rec:
+        return ex
+    dags, lps = [], []
+    for c, lp in zip(rec["cands"], rec["tlp"]):
+        d = gold_dag(ex["edges"], len(rec["reading"]), c)
+        if d is not None and d[1]:
+            dags.append(d)
+            lps.append(lp / temp)
+        elif not dags:
+            return ex  # 正解の網が無い(builder が作れたなら起きないはず)
+    if len(dags) >= 2:
+        m = max(lps)
+        z = sum(math.exp(x - m) for x in lps)
+        ex["cands"], ex["tq"] = dags, [math.exp(x - m) / z for x in lps]
+    return ex
 
 
 def examples_of(sents, i, rng, max_ctx, max_reading=MAX_READING, split_long=False):
@@ -482,6 +525,24 @@ def evaluate(model, coll, exs, dev):
                 draft_right += "".join(w for _, _, w in ex["draft"]) == ex["gold"]
     model.train()
     return right / len(exs), draft_right / len(exs)
+
+
+def distill_loss(batch, scores):
+    """教師の候補の分布 q と、生徒の候補の分布(候補の網の logZ を候補の中で正規化)の交差エントロピー。
+    バッチの例の数で割る(教師の点数が付いた例だけが効く)。候補が無いバッチでは 0。"""
+    if batch["c_states"] == 0:
+        return scores.sum() * 0.0
+    dev = scores.device
+    pos_of_to = batch["c_pos"][batch["c_to"]] - batch["node_base"][batch["edge_b"][batch["c_edge"]]]
+    calpha = forward_logz(scores[batch["c_edge"]], batch["c_from"], batch["c_to"], pos_of_to,
+                          batch["c_states"], batch["c_base"])
+    ends = torch.cat([batch["c_base"][1:], torch.tensor([batch["c_states"]], device=dev)]) - 1
+    lz = calpha[ends]                       # 候補ごとの logZ
+    ex = batch["c_ex"]
+    m = torch.full((batch["n_ex"],), -1e30, device=dev).scatter_reduce(0, ex, lz, "amax")
+    den = torch.zeros(batch["n_ex"], device=dev).index_add(0, ex, (lz - m[ex]).exp()).log() + m
+    logp = lz - den[ex]
+    return -(batch["c_q"] * logp).sum() / batch["n_ex"]
 
 
 class Converter:
@@ -596,6 +657,11 @@ def main():
                          "新しい終点に向かう直線につなぎ直す(基準の学習率を縮める)")
     ap.add_argument("--fresh-data", action="store_true",
                     help="再開時にデータの読み位置を引き継がない(ファイルを足したときなど。--seed も変えること)")
+    ap.add_argument("--examples", action="store_true",
+                    help="--data の train-*.jsonl.gz が作り済みの例(tools/distill/make_distill.py の出力)。dev は Cajal 形式のまま")
+    ap.add_argument("--distill", type=float, default=0.0,
+                    help="教師(genmai)の候補の分布との交差エントロピーをこの重みで足す(--examples で教師の点数がある例だけ)")
+    ap.add_argument("--distill-temp", type=float, default=1.0, help="教師の log p を割る温度(大きいほど分布がなだらか)")
     ap.add_argument("--init", default="", help="前の学習の重み(model.pt)から始める。データの順を変えるため --seed も変える")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
@@ -674,11 +740,12 @@ def main():
                                                 max_ctx=args.ctx_chars, ctx_tokens=args.ctx_tokens, resume=resume,
                                                 max_reading=args.max_reading, split_long=args.split_long,
                                                 cajal=args.cajal, cajal_weights=cajal_weights, easy_keep=args.easy_keep,
-                                                juu_var=args.juu_var),
+                                                juu_var=args.juu_var, examples=args.examples,
+                                                distill_temp=args.distill_temp),
                                          batch_size=None, num_workers=args.workers,
                                          persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers else None)
-    t0, loss_sum, pos = time.perf_counter(), 0.0, dict(resume or {})
+    t0, loss_sum, dl_sum, pos = time.perf_counter(), 0.0, 0.0, dict(resume or {})
     tok.save_pretrained(args.out)
     with open(os.path.join(args.out, "base.txt"), "w") as f:
         f.write(args.base)
@@ -686,7 +753,7 @@ def main():
         json.dump({"ctx_tokens": args.ctx_tokens, "ctx_chars": args.ctx_chars, "score_reg": args.score_reg,
                    "nocost_loss": args.nocost_loss, "freeze_cost": args.freeze_cost,
                    "fixed_forced_edges": True, "max_reading": args.max_reading,
-                   "split_long": args.split_long}, f)
+                   "split_long": args.split_long, "distill": args.distill, "distill_temp": args.distill_temp}, f)
     for step, batch in enumerate(loader, start + 1):
         w, *where = batch.pop("_pos")
         pos[w] = tuple(where)
@@ -698,6 +765,10 @@ def main():
             loss = loss + args.nocost_loss * crf_loss(batch, nocost.float())
         if args.score_reg:
             loss = loss + args.score_reg * raw.float().pow(2).mean()
+        if args.distill:
+            dl = distill_loss(batch, scores.float())
+            loss = loss + args.distill * dl
+            dl_sum += dl.item()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
@@ -708,8 +779,9 @@ def main():
                 torch._foreach_lerp_(ema, [p.detach().float() for p in params], 1.0 - args.ema)
         loss_sum += loss.item()
         if step % 100 == 0:
-            print(f"{step}/{args.steps} 損失 {loss_sum / 100:.4f} {time.perf_counter() - t0:.0f}s", flush=True)
-            loss_sum = 0.0
+            extra = f" 蒸留 {dl_sum / 100:.4f}" if args.distill else ""
+            print(f"{step}/{args.steps} 損失 {loss_sum / 100:.4f}{extra} {time.perf_counter() - t0:.0f}s", flush=True)
+            loss_sum = dl_sum = 0.0
         if step % args.eval_every == 0 or step == args.steps:
             acc, draft_acc = evaluate(model, coll, dev_exs, dev)
             print(f"  dev 文正解率 {acc:.1%}(下書きのまま {draft_acc:.1%})", flush=True)
