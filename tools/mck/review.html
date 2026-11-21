@@ -179,7 +179,8 @@ function sideHTML(it){
 }
 function cardHTML(u){
   const it=u[0],isPair=!!it.pair_id,isSet=!!it.set_id,r=reviews[it.id]||{};
-  const live=u.filter(i=>stOf(i)!=="dropped");const st=live.length?stOf(live[0]):"rejected";
+  const live=u.filter(i=>stOf(i)!=="dropped");const sts=live.map(stOf);
+  const st=!live.length?"rejected":sts.includes("edited")&&sts.every(x=>x==="edited"||x==="accepted")?"edited":sts[0]; // 大問はどれか1問でも直せば「修正して採用」
   const notes=[...new Set(u.flatMap(i=>i.notes||[]))];
   const rs=r.reasons||[];
   return `<article class="card ${isPair||isSet?"pair":""}" data-status="${st}" data-key="${esc(it.set_id||it.pair_id||it.id)}">
