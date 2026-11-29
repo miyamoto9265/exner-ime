@@ -2,8 +2,8 @@
 
 読みのまとまり(組の語の読み)ごとに、その読みの語は組に入っていない語やかなも含めて全部同じ割合で抜き出すので、
 読みの中の語の比率はシャードでの比率のまま(組の語だけを増やすと、感じ/幹事 の 感じ のような組の外の語の割合が下がる)。
-ただし組の語が読みの出現の --min-share 未満の読み(に・は・ない・とき など)は、読みごと増やすと助詞などばかり増えるので、
-組の語だけを抜き出し、量は手元の出現まで(シャードを読む分の高々 1.5 倍)にする。
+組の語が読みのごく一部の読み(に・は・ない・かんじ など)も読みごと抜く(組の語はほとんど増えないが比率は崩さない)。
+--min-share を与えると、組の語がその割合未満の読みだけは組の語だけを手元の出現まで抜く(比率は少しずれる)。
 読みのまとまりごとの量は同じ C(--per-group で指定、なければ合計が --target になる値)。出現が C に満たないまとまりは
 --max-rep 回まで同じ文を繰り返して使う(足りない分は Web から掘った文で足す)。
 一部のまとまりは増やさずに残し(--holdout)、増やしたまとまりとの取り違え率の変わり方で効き目を測る。
@@ -147,7 +147,7 @@ if __name__ == "__main__":
     c = sub.add_parser("count"); c.add_argument("out"); c.add_argument("files", nargs="+"); c.add_argument("--pairs", nargs="+", required=True)
     q = sub.add_parser("plan"); q.add_argument("counts"); q.add_argument("out")
     q.add_argument("--target", type=int, default=32_000_000); q.add_argument("--holdout", type=float, default=0.2); q.add_argument("--seed", type=int, default=1)
-    q.add_argument("--per-group", type=int, default=0); q.add_argument("--min-share", type=float, default=0.1); q.add_argument("--max-rep", type=float, default=2.0)
+    q.add_argument("--per-group", type=int, default=0); q.add_argument("--min-share", type=float, default=0.0); q.add_argument("--max-rep", type=float, default=2.0)
     b = sub.add_parser("build"); b.add_argument("plan"); b.add_argument("out"); b.add_argument("files_in", nargs="+"); b.add_argument("--files", type=int, default=30)
     a = ap.parse_args()
     {"count": count, "plan": plan, "build": build}[a.cmd](a)
