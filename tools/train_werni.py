@@ -482,13 +482,20 @@ class Stream(torch.utils.data.IterableDataset):
                             sents = doc["sents"]
                         reps = doc.get("rep")       # 同音異義語の少ない側を含む文を多めに引く(tools/cajal/homophone.py)
                         hard = doc.get("hard") if self.easy_keep < 1 else None  # 文ごとの難しい語 [[表記, 読み]](tools/cajal/hard_mark.py)
+                        must = doc.get("must")      # 組の文を足すファイル(tools/cajal/pair_boost.py): 組の語が変換範囲に入る例だけ使う
                         for i, (_, r) in enumerate(sents):
                             if not r:
                                 continue
                             k = reps[i] if reps else 1
                             for _ in range(int(k) + (rng.random() < k - int(k))):
-                                exs = (cajal_examples(doc, i, rng, self.max_ctx, self.max_reading, self.cajal, self.cajal_weights)
-                                       if self.cajal else examples_of(sents, i, rng, self.max_ctx, self.max_reading, self.split_long))
+                                # 組の文(must)は、組の語が変換範囲に入る例が出るまで切り方を 4 回まで引き直す
+                                for _try in range(4 if must is not None else 1):
+                                    exs = (cajal_examples(doc, i, rng, self.max_ctx, self.max_reading, self.cajal, self.cajal_weights)
+                                           if self.cajal else examples_of(sents, i, rng, self.max_ctx, self.max_reading, self.split_long))
+                                    if must is not None:
+                                        exs = [ex for ex in exs if any(w in ex[2] and r in ex[1] for w, r in must[i] or ())]
+                                        if exs:
+                                            break
                                 for ex in exs:
                                     # 難しい語が変換範囲に入る例は全部使い、入らない例は easy_keep の割合だけ使う
                                     if hard is not None and not any(w in ex[2] and r in ex[1] for w, r in hard[i]) \
