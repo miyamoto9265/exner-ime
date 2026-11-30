@@ -25,6 +25,7 @@ import json
 import math
 import os
 import random
+import re
 import sys
 import time
 
@@ -37,9 +38,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "src"))
 from exner import converter  # noqa: E402
-from lattice import FALLBACK_COST, LatticeBuilder, add_number_edges, gold_dag  # noqa: E402
+from lattice import FALLBACK_COST, LatticeBuilder, add_number_edges, gold_dag, gold_path  # noqa: E402,F401
 from train_alpha import END_PUNCT, make_example  # noqa: E402
-from train_lattice import crf_loss, kbest, to_device, viterbi  # noqa: E402
+from train_lattice import crf_loss, forward_logz, kbest, to_device, viterbi  # noqa: E402
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "cajal"))
+import cut as cajal_cut  # noqa: E402
 
 BASE = "sbintuitions/modernbert-ja-310m"
 MAX_CTX = 48          # 前の文脈のトークン数(既定。--ctx-tokens で変える)
@@ -87,11 +90,62 @@ class Drafter:
 
 # ---------------------------------------------------------------- 入力の組み立て
 
+def load_hard_pairs(path):
+    """取り違えの組の方針(/mnt/project-files/cajal/pairs/pair_policy.json の形)から、label が hard(書き分ける)の組を
+    {(読み, 表記): {紛らわしい相手の表記, ...}} にする(両向き)。"""
+    conf = {}
+    for x in json.load(open(path, encoding="utf-8")):
+        if x.get("label") != "hard":
+            continue
+        conf.setdefault((x["read"], x["a"]), set()).add(x["b"])
+        conf.setdefault((x["read"], x["b"]), set()).add(x["a"])
+    return conf
+
+
+def load_soft_pairs(path):
+    """取り違えの組の方針(pair_policy.json)のうち label が skip(好みの組、採用しない)のものを、
+    (読み, 語) → どちらを出しても正解にする相手の語の集合 で返す。"""
+    soft = {}
+    for x in json.load(open(path, encoding="utf-8")):
+        if x.get("label") != "skip":
+            continue
+        soft.setdefault((x["read"], x["a"]), set()).add(x["b"])
+        soft.setdefault((x["read"], x["b"]), set()).add(x["a"])
+    return soft
+
+
+def add_soft_gold(dag, edges, reading, soft, gold):
+    """正解の網の辺のうち、辺の数がいちばん少ない正解の道筋(語をいちばん長く取った区切り)の辺について、
+    同じ区間にある「好みの組」の相手の辺も正解として足す。熊本の「本」のように、語の一部になっている字には足さない。
+    状態(読みの位置, 正解の表記の位置)は変えず、同じ状態どうしを結ぶ辺を増やすだけなので、
+    損失の分子は「正解か、好みの組の相手に置き換えた表記」になる道筋すべての合計になる。"""
+    positions, trans = dag
+    whole = set(gold_path(edges, len(reading), gold) or ())
+    by_span = {}
+    for k, (s, e, _, _) in enumerate(edges):
+        by_span.setdefault((s, e), []).append(k)
+    have, extra = set(trans), []
+    for k, a, z in trans:
+        if k not in whole:
+            continue
+        s, e, w, _ = edges[k]
+        alts = soft.get((reading[s:e], w))
+        if not alts:
+            continue
+        for k2 in by_span[(s, e)]:
+            t = (k2, a, z)
+            if edges[k2][2] in alts and t not in have:
+                have.add(t)
+                extra.append(t)
+    return (positions, list(trans) + extra) if extra else dag
+
+
 class Collator:
-    def __init__(self, tok, max_ctx=MAX_CTX):
+    def __init__(self, tok, max_ctx=MAX_CTX, hard_pairs=None):
         self.tok = tok
         self.max_ctx = max_ctx
         self.cache = {}
+        self.conf = hard_pairs or {}
 
     def ids(self, s):
         v = self.cache.get(s)
@@ -133,8 +187,12 @@ class Collator:
             mask[i, :len(s)] = 1
         words, wid = [], {}
         eb, es, ee, ew, ec, ef, ed, src, dst, free = [], [], [], [], [], [], [], [], [], []
+        hn, hp = [], []  # hp: (正解の語, 紛らわしい語) の組(--hard-repel)
+        # 紛らわしい負例: 正解の道筋の辺と同じ区間にあり、その語と「書き分ける」組になる別の語の辺(--hard-margin)
         node_base, nodes, edge_base = [], 0, 0
         g_base, g_states, g_edge, g_from, g_to, g_pos = [], 0, [], [], [], []
+        # 蒸留: 教師が点数を付けた候補ごとの網(作りは正解の網と同じ)と、教師の確率
+        c_base, c_states, c_edge, c_from, c_to, c_pos, c_ex, c_q = [], 0, [], [], [], [], [], []
         for b, ex in enumerate(exs):
             n = len(ex["reading"])
             node_base.append(nodes)
@@ -145,7 +203,19 @@ class Collator:
             for s, e, _, _ in ex["edges"]:
                 for p in range(s, e):
                     cover[p] += 1
+            gold_at = {}
+            if self.conf:
+                positions, trans = ex["dag"]
+                for k, _, _ in trans:
+                    s, e, w, _ = ex["edges"][k]
+                    gold_at.setdefault((s, e), set()).add(w)
             for s, e, w, c in ex["edges"]:
+                g = gold_at.get((s, e))
+                r = ex["reading"][s:e] if g else ""
+                hit = [x for x in g if w not in g and w in self.conf.get((r, x), ())] if g else []
+                hn.append(1.0 if hit else 0.0)
+                if hit:
+                    hp.append((hit[0], w))
                 free.append(0.0 if all(cover[p] == 1 for p in range(s, e)) else 1.0)
                 if w not in wid:
                     wid[w] = len(words)
@@ -166,8 +236,23 @@ class Collator:
             g_from.extend(g_states + a for _, a, _ in trans)
             g_to.extend(g_states + z for _, _, z in trans)
             g_states += len(positions)
+            for (cpos, ctrans), q in zip(ex.get("cands", ()), ex.get("tq", ())):
+                c_base.append(c_states)
+                c_ex.append(b)
+                c_q.append(q)
+                c_pos.extend(nodes + p for p in cpos)
+                c_edge.extend(edge_base + k for k, _, _ in ctrans)
+                c_from.extend(c_states + a for _, a, _ in ctrans)
+                c_to.extend(c_states + z for _, _, z in ctrans)
+                c_states += len(cpos)
             edge_base += len(ex["edges"])
             nodes += n + 1
+        for a, z in hp:  # 正解の語が網の別の辺に無いことは無い(正解の道筋の辺)が、念のため語の表に足す
+            for x in (a, z):
+                if x not in wid:
+                    wid[x] = len(words)
+                    words.append(x)
+        hp = sorted({(wid[a], wid[z]) for a, z in hp})
         wt = [self.ids(w)[:MAX_WORD_TOKENS] for w in words]
         wl = max(map(len, wt))
         word_ids = torch.full((len(wt), wl), tok.pad_token_id, dtype=torch.long)
@@ -181,11 +266,15 @@ class Collator:
             "word_ids": word_ids, "word_mask": word_mask,
             "edge_b": L(eb), "edge_s_tok": L(es), "edge_e_tok": L(ee), "edge_w": L(ew),
             "edge_cost": L(ec, torch.float32), "edge_fallback": L(ef, torch.float32),
-            "edge_draft": L(ed, torch.float32), "edge_free": L(free, torch.float32),
+            "edge_draft": L(ed, torch.float32), "edge_free": L(free, torch.float32), "edge_hard": L(hn, torch.float32),
+            "hard_pair": L(hp).reshape(-1, 2),
             "edge_src": L(src), "edge_dst": L(dst),
             "node_base": L(node_base), "n": L([len(ex["reading"]) for ex in exs]), "nodes": nodes,
             "g_pos": L(g_pos), "g_edge": L(g_edge), "g_from": L(g_from), "g_to": L(g_to),
             "g_states": g_states, "g_base": L(g_base),
+            "c_pos": L(c_pos), "c_edge": L(c_edge), "c_from": L(c_from), "c_to": L(c_to),
+            "c_states": c_states, "c_base": L(c_base), "c_ex": L(c_ex), "c_q": L(c_q, torch.float32),
+            "n_ex": len(exs),
         }
 
 
@@ -238,16 +327,19 @@ class Model(torch.nn.Module):
 class Builder:
     """(文脈, 読み, 表記) から学習の例を作る。正解の道筋がラティスに無ければ None。"""
 
-    def __init__(self, noisy_draft=0.0):
+    def __init__(self, noisy_draft=0.0, soft_pairs=None):
         self.lattice = LatticeBuilder()
         self.drafter = Drafter()
         self.noisy_draft = noisy_draft
+        self.soft = soft_pairs or {}  # 好みの組(--soft-pairs)。学習の例だけに使い、dev の正解は変えない
 
     def example(self, ctx, reading, gold, rng=None):
         edges = add_number_edges(self.lattice.build(reading))
         dag = gold_dag(edges, len(reading), gold) if gold is not None else ([], [])
         if dag is None:
             return None
+        if self.soft and gold is not None:
+            dag = add_soft_gold(dag, edges, reading, self.soft, gold)
         if rng is not None and rng.random() < self.noisy_draft:
             draft = self.drafter.nth(reading, rng.randint(2, 5))
         else:
@@ -306,9 +398,50 @@ def split_examples(sents, i, rng, max_ctx, max_reading):
     return out
 
 
+def cajal_examples(doc, i, rng, max_ctx, max_reading, mode, weights):
+    """Cajal 形式の文書(tools/cajal/build_data.py の出力)の i 番目の文から (文脈, 読み, 表記) を作る。
+    切り方は tools/cajal/cut.py(実入力の長さに合わせ、文節の切れ目で切る)。mode で読みだけを変える:
+      mecab = 食い違う語は v3(MeCab) の読み / ojt = OpenJTalk の読み / excl = OpenJTalk の読みで、食い違う語は例に入れない。
+    文脈の付け方は split_examples と同じ(12% は文の中の前の部分だけ、それ以外は前の文も足して長さを揺らす)。"""
+    sents = doc["sents"]
+    surf, read = sents[i][0].split("|"), sents[i][1].split("|")
+    cj = doc["cj"][i]
+    if len(surf) != len(read):
+        return []
+    bad = set(cj.get("x", ()))                      # 読みの無い記号など。どの mode でも例に入れない
+    if mode == "excl":
+        bad |= {int(k) for k in cj.get("alt", {})}
+    elif mode == "mecab":
+        for k, r in cj.get("alt", {}).items():
+            if r:
+                read[int(k)] = r
+            else:
+                bad.add(int(k))
+    starts = [c == "1" for c in cj["s"]]
+    no_prev = rng.random() < 0.12
+    prev = "" if no_prev else "".join(s[0].replace("|", "") for s in sents[max(0, i - 8):i])
+    n_ctx = max_ctx if rng.random() < 0.6 else rng.randrange(0, max_ctx + 1)
+    out = []
+    for head, reading, surface in cajal_cut.cut_sentence(surf, read, rng, weights, max_reading, bad=bad, starts=starts):
+        ctx = head if no_prev else (prev + head)[-n_ctx:] if n_ctx else ""
+        out.append((ctx, reading, surface))
+    return out
+
+
+# 十・数字の「じゅっ」を「じっ」でも打てるようにする読みの揺らし(--juu-var)。表記に十か数字がある例だけ
+NUM_TEN = re.compile(r"[十0-9０-９]")
+
+
 class Stream(torch.utils.data.IterableDataset):
     def __init__(self, paths, batch, seed, tok, noisy_draft, max_ctx=CTX_CHARS, ctx_tokens=MAX_CTX, resume=None,
-                 max_reading=MAX_READING, split_long=False):
+                 max_reading=MAX_READING, split_long=False, cajal="", cajal_weights=None, easy_keep=1.0, juu_var=0.0,
+                 examples=False, distill_temp=1.0, hard_pairs=None, soft_pairs=None):
+        self.hard_pairs = hard_pairs
+        self.soft_pairs = soft_pairs
+        self.examples, self.distill_temp = examples, distill_temp
+        self.cajal, self.cajal_weights = cajal, cajal_weights
+        self.juu_var = juu_var
+        self.easy_keep = easy_keep
         self.paths, self.batch, self.seed, self.tok = paths, batch, seed, tok
         self.noisy_draft, self.max_ctx, self.ctx_tokens = noisy_draft, max_ctx, ctx_tokens
         self.max_reading, self.split_long = max_reading, split_long
@@ -323,7 +456,7 @@ class Stream(torch.utils.data.IterableDataset):
         stride = len(self.paths) < nw
         paths = list(self.paths) if stride else list(self.paths[wid::nw])
         rng = random.Random(self.seed * 1000 + wid)
-        builder, coll, buf = Builder(self.noisy_draft), Collator(self.tok, self.ctx_tokens), []
+        builder, coll, buf = Builder(self.noisy_draft, self.soft_pairs), Collator(self.tok, self.ctx_tokens, self.hard_pairs), []
         # ファイルの順番は周回ごとに別の乱数で決める(例の作り方で乱数を使っても、再開時に同じ順番になるように)
         order_rng = random.Random(self.seed * 1000 + wid + 500)
         skip = tuple(self.resume.get(wid, (-1, -1, -1)))
@@ -339,14 +472,41 @@ class Stream(torch.utils.data.IterableDataset):
                             continue
                         if (epoch, pi, li) <= skip:
                             continue
-                        sents = json.loads(line)["sents"]
+                        doc = json.loads(line)
+                        if self.examples:  # 作り済みの例(tools/distill/make_distill.py)。並びも中身もそのまま使う
+                            ex = example_from_record(builder, doc, self.distill_temp)
+                            if ex:
+                                buf.append(ex)
+                            sents = ()
+                        else:
+                            sents = doc["sents"]
+                        reps = doc.get("rep")       # 同音異義語の少ない側を含む文を多めに引く(tools/cajal/homophone.py)
+                        hard = doc.get("hard") if self.easy_keep < 1 else None  # 文ごとの難しい語 [[表記, 読み]](tools/cajal/hard_mark.py)
+                        must = doc.get("must")      # 組の文を足すファイル(tools/cajal/pair_boost.py): 組の語が変換範囲に入る例だけ使う
                         for i, (_, r) in enumerate(sents):
                             if not r:
                                 continue
-                            for ex in examples_of(sents, i, rng, self.max_ctx, self.max_reading, self.split_long):
-                                ex = builder.example(*ex, rng=rng)
-                                if ex:
-                                    buf.append(ex)
+                            k = reps[i] if reps else 1
+                            for _ in range(int(k) + (rng.random() < k - int(k))):
+                                # 組の文(must)は、組の語が変換範囲に入る例が出るまで切り方を 4 回まで引き直す
+                                for _try in range(4 if must is not None else 1):
+                                    exs = (cajal_examples(doc, i, rng, self.max_ctx, self.max_reading, self.cajal, self.cajal_weights)
+                                           if self.cajal else examples_of(sents, i, rng, self.max_ctx, self.max_reading, self.split_long))
+                                    if must is not None:
+                                        exs = [ex for ex in exs if any(w in ex[2] and r in ex[1] for w, r in must[i] or ())]
+                                        if exs:
+                                            break
+                                for ex in exs:
+                                    # 難しい語が変換範囲に入る例は全部使い、入らない例は easy_keep の割合だけ使う
+                                    if hard is not None and not any(w in ex[2] and r in ex[1] for w, r in hard[i]) \
+                                            and rng.random() >= self.easy_keep:
+                                        continue
+                                    if self.juu_var and "じゅっ" in ex[1] and NUM_TEN.search(ex[2]) \
+                                            and rng.random() < self.juu_var:
+                                        ex = (ex[0], ex[1].replace("じゅっ", "じっ"), ex[2])
+                                    ex = builder.example(*ex, rng=rng)
+                                    if ex:
+                                        buf.append(ex)
                         if len(buf) >= self.batch * 32:
                             rng.shuffle(buf)
                             while len(buf) >= self.batch:
@@ -355,6 +515,27 @@ class Stream(torch.utils.data.IterableDataset):
                                 out["_pos"] = (wid, epoch, pi, li)
                                 yield out
             epoch += 1
+
+
+def example_from_record(builder, rec, temp=1.0):
+    """make_distill.py の 1 行から学習の例を作る。教師の点数があれば、候補ごとの網と教師の確率(温度 temp)を付ける。
+    網が作れない候補は捨て、正解(cands[0])を含めて 2 本以上残ったときだけ付ける。"""
+    ex = builder.example(rec["ctx"], rec["reading"], rec["gold"])
+    if ex is None or "cands" not in rec:
+        return ex
+    dags, lps = [], []
+    for c, lp in zip(rec["cands"], rec["tlp"]):
+        d = gold_dag(ex["edges"], len(rec["reading"]), c)
+        if d is not None and d[1]:
+            dags.append(d)
+            lps.append(lp / temp)
+        elif not dags:
+            return ex  # 正解の網が無い(builder が作れたなら起きないはず)
+    if len(dags) >= 2:
+        m = max(lps)
+        z = sum(math.exp(x - m) for x in lps)
+        ex["cands"], ex["tq"] = dags, [math.exp(x - m) / z for x in lps]
+    return ex
 
 
 def examples_of(sents, i, rng, max_ctx, max_reading=MAX_READING, split_long=False):
@@ -428,6 +609,24 @@ def evaluate(model, coll, exs, dev):
                 draft_right += "".join(w for _, _, w in ex["draft"]) == ex["gold"]
     model.train()
     return right / len(exs), draft_right / len(exs)
+
+
+def distill_loss(batch, scores):
+    """教師の候補の分布 q と、生徒の候補の分布(候補の網の logZ を候補の中で正規化)の交差エントロピー。
+    バッチの例の数で割る(教師の点数が付いた例だけが効く)。候補が無いバッチでは 0。"""
+    if batch["c_states"] == 0:
+        return scores.sum() * 0.0
+    dev = scores.device
+    pos_of_to = batch["c_pos"][batch["c_to"]] - batch["node_base"][batch["edge_b"][batch["c_edge"]]]
+    calpha = forward_logz(scores[batch["c_edge"]], batch["c_from"], batch["c_to"], pos_of_to,
+                          batch["c_states"], batch["c_base"])
+    ends = torch.cat([batch["c_base"][1:], torch.tensor([batch["c_states"]], device=dev)]) - 1
+    lz = calpha[ends]                       # 候補ごとの logZ
+    ex = batch["c_ex"]
+    m = torch.full((batch["n_ex"],), -1e30, device=dev).scatter_reduce(0, ex, lz, "amax")
+    den = torch.zeros(batch["n_ex"], device=dev).index_add(0, ex, (lz - m[ex]).exp()).log() + m
+    logp = lz - den[ex]
+    return -(batch["c_q"] * logp).sum() / batch["n_ex"]
 
 
 class Converter:
@@ -521,6 +720,12 @@ def main():
     ap.add_argument("--max-reading", type=int, default=MAX_READING, help="学習の例の読みの文字数の上限")
     ap.add_argument("--split-long", action="store_true",
                     help="上限を超える読みを語の切れ目で分けて使う(前の部分は文脈へ)。推論でも同じ上限で分ける")
+    ap.add_argument("--easy-keep", type=float, default=1.0,
+                    help="難しい語(文書の hard)が変換範囲に入らない例を使う割合。1 で全部使う(選ばない)")
+    ap.add_argument("--juu-var", type=float, default=0.0,
+                    help="表記に十か数字がある例で、読みの「じゅっ」をこの割合で「じっ」に替える(40点 よんじってん 等)")
+    ap.add_argument("--cajal", default="", choices=["", "mecab", "ojt", "excl"],
+                    help="Cajal 形式のデータを Cajal の切り方で使う。値は読みの選び方(cajal_examples を参照)")
     ap.add_argument("--score-reg", type=float, default=0.0,
                     help="encoder 由来の辺の点数の 2 乗の平均に掛ける罰則(点数の膨らみを抑える。例 1e-4)")
     ap.add_argument("--nocost-loss", type=float, default=0.0,
@@ -536,11 +741,32 @@ def main():
                          "新しい終点に向かう直線につなぎ直す(基準の学習率を縮める)")
     ap.add_argument("--fresh-data", action="store_true",
                     help="再開時にデータの読み位置を引き継がない(ファイルを足したときなど。--seed も変えること)")
+    ap.add_argument("--examples", action="store_true",
+                    help="--data の train-*.jsonl.gz が作り済みの例(tools/distill/make_distill.py の出力)。dev は Cajal 形式のまま")
+    ap.add_argument("--distill", type=float, default=0.0,
+                    help="教師(genmai)の候補の分布との交差エントロピーをこの重みで足す(--examples で教師の点数がある例だけ)")
+    ap.add_argument("--distill-temp", type=float, default=1.0, help="教師の log p を割る温度(大きいほど分布がなだらか)")
+    ap.add_argument("--hard-margin", type=float, default=0.0,
+                    help="紛らわしい負例(正解の語と「書き分ける」組の同じ区間の別の語)の点数に、損失の計算でだけこの値を足す"
+                         "(softmax-margin。正解がその差以上で勝つよう学ばせる)。0 で使わない")
+    ap.add_argument("--hard-repel", type=float, default=0.0,
+                    help="バッチに出た紛らわしい組の語ベクトルの cos 類似度(0 より大きい分)をこの重みで罰する"
+                         "(埋め込みを直接離す)。--hard-pairs が要る")
+    ap.add_argument("--hard-pairs", default="", help="取り違えの組の方針 pair_policy.json(label hard の組を使う)")
+    ap.add_argument("--soft-pairs", default="",
+                    help="取り違えの組の方針 pair_policy.json。label skip(好みの組)は、学習でどちらの語を出しても正解にする。"
+                         "dev の正解率の数え方は変えない")
     ap.add_argument("--init", default="", help="前の学習の重み(model.pt)から始める。データの順を変えるため --seed も変える")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     tok = AutoTokenizer.from_pretrained(args.base)
+    hard_pairs = load_hard_pairs(args.hard_pairs) if args.hard_pairs else None
+    soft_pairs = load_soft_pairs(args.soft_pairs) if args.soft_pairs else None
+    if soft_pairs:
+        print(f"好みの組: {len(soft_pairs)} 語(どちらでも正解にする組の両向き)", flush=True)
+    if hard_pairs:
+        print(f"紛らわしい組: {len(hard_pairs)} 語(書き分ける組の両向き)、余白 {args.hard_margin}", flush=True)
     coll = Collator(tok, args.ctx_tokens)
     model = Model(args.base, args.draft_bias)
     if args.init:
@@ -605,13 +831,22 @@ def main():
         torch.save(sd, tmp)
         os.replace(tmp, os.path.join(args.out, name))
 
+    cajal_weights = None
+    if args.cajal:  # 長さの重みは build_data.py が較正してデータの横に置く。無ければ目標そのまま
+        wp = os.path.join(args.data, "cajal_weights.json")
+        cajal_weights = json.load(open(wp)) if os.path.exists(wp) else list(cajal_cut.TARGET)
+        print(f"Cajal の切り方: 読み={args.cajal} 重み={'較正済み' if os.path.exists(wp) else '目標そのまま'}", flush=True)
     loader = torch.utils.data.DataLoader(Stream(train, args.batch, args.seed, tok, args.noisy_draft,
                                                 max_ctx=args.ctx_chars, ctx_tokens=args.ctx_tokens, resume=resume,
-                                                max_reading=args.max_reading, split_long=args.split_long),
+                                                max_reading=args.max_reading, split_long=args.split_long,
+                                                cajal=args.cajal, cajal_weights=cajal_weights, easy_keep=args.easy_keep,
+                                                juu_var=args.juu_var, examples=args.examples,
+                                                distill_temp=args.distill_temp, hard_pairs=hard_pairs, soft_pairs=soft_pairs),
                                          batch_size=None, num_workers=args.workers,
                                          persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers else None)
-    t0, loss_sum, pos = time.perf_counter(), 0.0, dict(resume or {})
+    t0, loss_sum, dl_sum, pos = time.perf_counter(), 0.0, 0.0, dict(resume or {})
+    hn_sum, hn_ex, rl_sum = 0.0, 0.0, 0.0
     tok.save_pretrained(args.out)
     with open(os.path.join(args.out, "base.txt"), "w") as f:
         f.write(args.base)
@@ -619,18 +854,39 @@ def main():
         json.dump({"ctx_tokens": args.ctx_tokens, "ctx_chars": args.ctx_chars, "score_reg": args.score_reg,
                    "nocost_loss": args.nocost_loss, "freeze_cost": args.freeze_cost,
                    "fixed_forced_edges": True, "max_reading": args.max_reading,
-                   "split_long": args.split_long}, f)
+                   "split_long": args.split_long, "distill": args.distill, "distill_temp": args.distill_temp,
+                   "hard_margin": args.hard_margin, "hard_repel": args.hard_repel, "hard_pairs": os.path.basename(args.hard_pairs),
+                   "soft_pairs": os.path.basename(args.soft_pairs)}, f)
     for step, batch in enumerate(loader, start + 1):
         w, *where = batch.pop("_pos")
         pos[w] = tuple(where)
         batch = to_device(batch, dev)
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=dev == "cuda"):
             scores, raw, nocost = model.edge_scores(batch, with_raw=True)
-        loss = crf_loss(batch, scores.float())
+        hard = batch.get("edge_hard")
+        if args.hard_margin and hard is not None:
+            loss = crf_loss(batch, scores.float() + args.hard_margin * hard)
+        else:
+            loss = crf_loss(batch, scores.float())
+        if args.hard_repel and batch["hard_pair"].numel():
+            wv = model.word_vectors(batch["word_ids"], batch["word_mask"]).float()
+            hpair = batch["hard_pair"]
+            cos = torch.nn.functional.cosine_similarity(wv[hpair[:, 0]], wv[hpair[:, 1]], -1)
+            rl = cos.clamp(min=0).mean()
+            loss = loss + args.hard_repel * rl
+            rl_sum += rl.item()
+        if hard is not None and hard.sum() > 0:
+            with torch.no_grad():  # 紛らわしい負例の数と、それが一番強い区間での点の差(正解 - 負例)を記録する
+                hn_sum += hard.sum().item()
+                hn_ex += torch.zeros(batch["n_ex"], device=dev).index_add_(0, batch["edge_b"], hard).gt(0).float().mean().item()
         if args.nocost_loss:
             loss = loss + args.nocost_loss * crf_loss(batch, nocost.float())
         if args.score_reg:
             loss = loss + args.score_reg * raw.float().pow(2).mean()
+        if args.distill:
+            dl = distill_loss(batch, scores.float())
+            loss = loss + args.distill * dl
+            dl_sum += dl.item()
         loss.backward()
         torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0)
         opt.step()
@@ -641,8 +897,14 @@ def main():
                 torch._foreach_lerp_(ema, [p.detach().float() for p in params], 1.0 - args.ema)
         loss_sum += loss.item()
         if step % 100 == 0:
-            print(f"{step}/{args.steps} 損失 {loss_sum / 100:.4f} {time.perf_counter() - t0:.0f}s", flush=True)
-            loss_sum = 0.0
+            extra = f" 蒸留 {dl_sum / 100:.4f}" if args.distill else ""
+            if hard_pairs:
+                extra += f" 紛らわしい負例 {hn_sum / 100:.1f} 辺/バッチ・含む例 {hn_ex / 100:.1%}"
+                if args.hard_repel:
+                    extra += f" 組の cos {rl_sum / 100:.3f}"
+                hn_sum = hn_ex = rl_sum = 0.0
+            print(f"{step}/{args.steps} 損失 {loss_sum / 100:.4f}{extra} {time.perf_counter() - t0:.0f}s", flush=True)
+            loss_sum = dl_sum = 0.0
         if step % args.eval_every == 0 or step == args.steps:
             acc, draft_acc = evaluate(model, coll, dev_exs, dev)
             print(f"  dev 文正解率 {acc:.1%}(下書きのまま {draft_acc:.1%})", flush=True)

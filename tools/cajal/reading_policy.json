@@ -1,0 +1,2250 @@
+[
+{
+"surf": "方",
+"ojt": "ほう",
+"claude": "かた",
+"n": 197,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "行っ",
+"ojt": "いっ",
+"claude": "おこなっ",
+"n": 90,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "町",
+"ojt": "まち",
+"claude": "ちょう",
+"n": 69,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "等",
+"ojt": "とう",
+"claude": "など",
+"n": 28,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "所",
+"ojt": "しょ",
+"claude": "じょ",
+"n": 15,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "日本",
+"ojt": "にほん",
+"claude": "にっぽん",
+"n": 11,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "身体",
+"ojt": "しんたい",
+"claude": "からだ",
+"n": 11,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "良い",
+"ojt": "よい",
+"claude": "いい",
+"n": 10,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "間",
+"ojt": "あいだ",
+"claude": "ま",
+"n": 9,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "前",
+"ojt": "まえ",
+"claude": "ぜん",
+"n": 9,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "係",
+"ojt": "がかり",
+"claude": "かかり",
+"n": 8,
+"claude_label": "b_wrong",
+"human": "ctx"
+},
+{
+"surf": "色",
+"ojt": "いろ",
+"claude": "しょく",
+"n": 8,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "大",
+"ojt": "だい",
+"claude": "おお",
+"n": 8,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "年",
+"ojt": "とし",
+"claude": "ねん",
+"n": 8,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "本市",
+"ojt": "もといち",
+"claude": "ほんし",
+"n": 7,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "預け",
+"ojt": "あづけ",
+"claude": "あずけ",
+"n": 7,
+"claude_label": "a_wrong",
+"human": "b"
+},
+{
+"surf": "描い",
+"ojt": "えがい",
+"claude": "かい",
+"n": 7,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "手",
+"ojt": "しゅ",
+"claude": "て",
+"n": 7,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "今",
+"ojt": "いま",
+"claude": "こん",
+"n": 7,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "道",
+"ojt": "どう",
+"claude": "みち",
+"n": 6,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "有難う",
+"ojt": "ありがたう",
+"claude": "ありがとう",
+"n": 6,
+"claude_label": "a_wrong",
+"human": "b"
+},
+{
+"surf": "口腔",
+"ojt": "こうこう",
+"claude": "こうくう",
+"n": 6,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "次",
+"ojt": "じ",
+"claude": "つぎ",
+"n": 6,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "味",
+"ojt": "あじ",
+"claude": "み",
+"n": 6,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "市場",
+"ojt": "しじょう",
+"claude": "いちば",
+"n": 6,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "菓子",
+"ojt": "かし",
+"claude": "がし",
+"n": 6,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "風",
+"ojt": "ふう",
+"claude": "かぜ",
+"n": 5,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "下",
+"ojt": "か",
+"claude": "した",
+"n": 5,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "他",
+"ojt": "た",
+"claude": "ほか",
+"n": 5,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "後",
+"ojt": "あと",
+"claude": "のち",
+"n": 5,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "その他",
+"ojt": "そのた",
+"claude": "そのほか",
+"n": 5,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "何",
+"ojt": "なに",
+"claude": "なん",
+"n": 5,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "日本人",
+"ojt": "にっぽんじん",
+"claude": "にほんじん",
+"n": 5,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "既存",
+"ojt": "きそん",
+"claude": "きぞん",
+"n": 5,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "三田",
+"ojt": "みた",
+"claude": "さんだ",
+"n": 5,
+"claude_label": "context",
+"human": "a"
+},
+{
+"surf": "その後",
+"ojt": "そのご",
+"claude": "そのあと",
+"n": 5,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "本",
+"ojt": "ほん",
+"claude": "ぼん",
+"n": 5,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "村",
+"ojt": "むら",
+"claude": "そん",
+"n": 5,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "筋",
+"ojt": "すじ",
+"claude": "きん",
+"n": 5,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "何",
+"ojt": "なん",
+"claude": "なに",
+"n": 5,
+"claude_label": "b_wrong",
+"human": "ctx"
+},
+{
+"surf": "高",
+"ojt": "だか",
+"claude": "こう",
+"n": 5,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "家",
+"ojt": "か",
+"claude": "け",
+"n": 5,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "一",
+"ojt": "いち",
+"claude": "いっ",
+"n": 5,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "保育所",
+"ojt": "ほいくじょ",
+"claude": "ほいくしょ",
+"n": 5,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "牛",
+"ojt": "うし",
+"claude": "ぎゅう",
+"n": 5,
+"claude_label": "b_wrong",
+"human": "ctx"
+},
+{
+"surf": "山",
+"ojt": "さん",
+"claude": "やま",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "長",
+"ojt": "おさ",
+"claude": "ちょう",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "分",
+"ojt": "わけ",
+"claude": "ぶん",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "抱い",
+"ojt": "だい",
+"claude": "いだい",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "数",
+"ojt": "すう",
+"claude": "かず",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "この間",
+"ojt": "このあいだ",
+"claude": "このかん",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "御礼",
+"ojt": "おれい",
+"claude": "おんれい",
+"n": 4,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "正",
+"ojt": "ただし",
+"claude": "せい",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "瀬",
+"ojt": "せら",
+"claude": "せ",
+"n": 4,
+"claude_label": "a_wrong",
+"human": "b"
+},
+{
+"surf": "行き",
+"ojt": "いき",
+"claude": "ゆき",
+"n": 4,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "開け",
+"ojt": "あけ",
+"claude": "ひらけ",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "付け",
+"ojt": "づけ",
+"claude": "つけ",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "内",
+"ojt": "うち",
+"claude": "ない",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "止める",
+"ojt": "とめる",
+"claude": "やめる",
+"n": 4,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "骨",
+"ojt": "ほね",
+"claude": "こつ",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "場",
+"ojt": "じょう",
+"claude": "ば",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "中高",
+"ojt": "なかだか",
+"claude": "ちゅうこう",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "綿",
+"ojt": "わた",
+"claude": "めん",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "原",
+"ojt": "ばら",
+"claude": "はら",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "お手数",
+"ojt": "おてかず",
+"claude": "おてすう",
+"n": 4,
+"claude_label": "yure",
+"human": "b"
+},
+{
+"surf": "頃",
+"ojt": "ころ",
+"claude": "ごろ",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "会社",
+"ojt": "がいしゃ",
+"claude": "かいしゃ",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "表",
+"ojt": "ひょう",
+"claude": "おもて",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "深い",
+"ojt": "ふかい",
+"claude": "ぶかい",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "行く",
+"ojt": "いく",
+"claude": "ゆく",
+"n": 4,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "描く",
+"ojt": "えがく",
+"claude": "かく",
+"n": 4,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "方",
+"ojt": "かた",
+"claude": "ほう",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "中",
+"ojt": "ちゅう",
+"claude": "なか",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "研究所",
+"ojt": "けんきゅうじょ",
+"claude": "けんきゅうしょ",
+"n": 4,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "御",
+"ojt": "ご",
+"claude": "お",
+"n": 4,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "沢山",
+"ojt": "だくさん",
+"claude": "たくさん",
+"n": 4,
+"claude_label": "a_wrong",
+"human": "ctx"
+},
+{
+"surf": "墓所",
+"ojt": "はかしょ",
+"claude": "ぼしょ",
+"n": 4,
+"claude_label": "yure",
+"human": "b"
+},
+{
+"surf": "鶏",
+"ojt": "にわとり",
+"claude": "とり",
+"n": 4,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "試合",
+"ojt": "しあい",
+"claude": "じあい",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "私",
+"ojt": "わたし",
+"claude": "わたくし",
+"n": 3,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "松坂",
+"ojt": "まつさか",
+"claude": "まつざか",
+"n": 3,
+"claude_label": "context",
+"human": "both"
+},
+{
+"surf": "心",
+"ojt": "しん",
+"claude": "こころ",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "通",
+"ojt": "どおり",
+"claude": "つう",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "今日",
+"ojt": "きょう",
+"claude": "こんにち",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "島",
+"ojt": "とう",
+"claude": "じま",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "豊田",
+"ojt": "とよだ",
+"claude": "とよた",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "十",
+"ojt": "じゅっ",
+"claude": "じっ",
+"n": 3,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "星",
+"ojt": "ぼし",
+"claude": "せい",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "型",
+"ojt": "がた",
+"claude": "かた",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "醤油",
+"ojt": "しょうゆ",
+"claude": "じょうゆ",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "市",
+"ojt": "し",
+"claude": "いち",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "型",
+"ojt": "がた",
+"claude": "けい",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "止め",
+"ojt": "とめ",
+"claude": "やめ",
+"n": 3,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "薄膜",
+"ojt": "うすまく",
+"claude": "はくまく",
+"n": 3,
+"claude_label": "context",
+"human": "b"
+},
+{
+"surf": "魚",
+"ojt": "さかな",
+"claude": "うお",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "北上",
+"ojt": "ほくじょう",
+"claude": "きたかみ",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "基",
+"ojt": "もと",
+"claude": "き",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "物",
+"ojt": "ぶつ",
+"claude": "もの",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "長",
+"ojt": "ちょう",
+"claude": "なが",
+"n": 3,
+"claude_label": "b_wrong",
+"human": "ctx"
+},
+{
+"surf": "口",
+"ojt": "こう",
+"claude": "ぐち",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "麩",
+"ojt": "ふすま",
+"claude": "ふ",
+"n": 3,
+"claude_label": "context",
+"human": "b"
+},
+{
+"surf": "中",
+"ojt": "なか",
+"claude": "ちゅう",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "事",
+"ojt": "ごと",
+"claude": "じ",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "朝",
+"ojt": "あさ",
+"claude": "ちょう",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "強い",
+"ojt": "つよい",
+"claude": "づよい",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "共",
+"ojt": "ども",
+"claude": "とも",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "名",
+"ojt": "な",
+"claude": "めい",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "人",
+"ojt": "じん",
+"claude": "にん",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "描き",
+"ojt": "えがき",
+"claude": "かき",
+"n": 3,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "管",
+"ojt": "くだ",
+"claude": "かん",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "常",
+"ojt": "つね",
+"claude": "じょう",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "敏郎",
+"ojt": "としお",
+"claude": "としろう",
+"n": 3,
+"claude_label": "context",
+"human": "b"
+},
+{
+"surf": "一",
+"ojt": "いち",
+"claude": "ひと",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "入れ",
+"ojt": "いれ",
+"claude": "はいれ",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "時",
+"ojt": "じ",
+"claude": "どき",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "術",
+"ojt": "じゅつ",
+"claude": "すべ",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "弦",
+"ojt": "つる",
+"claude": "げん",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "微",
+"ojt": "ほろ",
+"claude": "び",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "畑",
+"ojt": "はたけ",
+"claude": "ばたけ",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "道",
+"ojt": "みち",
+"claude": "どう",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "主",
+"ojt": "ぬし",
+"claude": "しゅ",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "体",
+"ojt": "からだ",
+"claude": "たい",
+"n": 3,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "智子",
+"ojt": "さとこ",
+"claude": "ともこ",
+"n": 3,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "馬",
+"ojt": "うま",
+"claude": "ば",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "競売",
+"ojt": "きょうばい",
+"claude": "けいばい",
+"n": 3,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "音",
+"ojt": "おと",
+"claude": "おん",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "風",
+"ojt": "かぜ",
+"claude": "ふう",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "石",
+"ojt": "せき",
+"claude": "いし",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "彩",
+"ojt": "いろどり",
+"claude": "さい",
+"n": 3,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "張り",
+"ojt": "はり",
+"claude": "ばり",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "宿",
+"ojt": "やど",
+"claude": "しゅく",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "等",
+"ojt": "など",
+"claude": "とう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "木の実",
+"ojt": "このみ",
+"claude": "きのみ",
+"n": 2,
+"claude_label": "yure",
+"human": "b"
+},
+{
+"surf": "種",
+"ojt": "しゅ",
+"claude": "たね",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "体",
+"ojt": "たい",
+"claude": "からだ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "中",
+"ojt": "ちゅう",
+"claude": "じゅう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "和名",
+"ojt": "わみょう",
+"claude": "わめい",
+"n": 2,
+"claude_label": "yure",
+"human": "b"
+},
+{
+"surf": "金",
+"ojt": "きん",
+"claude": "かね",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "上坂",
+"ojt": "かみさか",
+"claude": "うえさか",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "立て",
+"ojt": "たて",
+"claude": "だて",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "行",
+"ojt": "いき",
+"claude": "ぎょう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "入り",
+"ojt": "はいり",
+"claude": "いり",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "初子",
+"ojt": "はつね",
+"claude": "はつこ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "河辺",
+"ojt": "かわべ",
+"claude": "かべ",
+"n": 2,
+"claude_label": "b_wrong",
+"human": "a"
+},
+{
+"surf": "山城",
+"ojt": "やましろ",
+"claude": "やまじょう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "園",
+"ojt": "その",
+"claude": "えん",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "広",
+"ojt": "こう",
+"claude": "ひろ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "小",
+"ojt": "しょう",
+"claude": "こ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "晴",
+"ojt": "はれ",
+"claude": "はる",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "筑紫",
+"ojt": "つくし",
+"claude": "ちくし",
+"n": 2,
+"claude_label": "context",
+"human": "both"
+},
+{
+"surf": "娘",
+"ojt": "むすめ",
+"claude": "こ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "その他",
+"ojt": "そのほか",
+"claude": "そのた",
+"n": 2,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "金光",
+"ojt": "かねみつ",
+"claude": "こんこう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "田",
+"ojt": "た",
+"claude": "でん",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "話",
+"ojt": "ばなし",
+"claude": "はなし",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "車",
+"ojt": "くるま",
+"claude": "しゃ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "酒",
+"ojt": "しゅ",
+"claude": "ざけ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "気",
+"ojt": "き",
+"claude": "げ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "等",
+"ojt": "とう",
+"claude": "ら",
+"n": 2,
+"claude_label": "yure",
+"human": "ctx"
+},
+{
+"surf": "春本",
+"ojt": "しゅんぽん",
+"claude": "はるもと",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "幸",
+"ojt": "こう",
+"claude": "さち",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "上",
+"ojt": "うえ",
+"claude": "かみ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "極",
+"ojt": "きょく",
+"claude": "ごく",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "時",
+"ojt": "とき",
+"claude": "じ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "否",
+"ojt": "ひ",
+"claude": "いな",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "施行",
+"ojt": "しこう",
+"claude": "せこう",
+"n": 2,
+"claude_label": "yure",
+"human": "ctx"
+},
+{
+"surf": "汚す",
+"ojt": "けがす",
+"claude": "よごす",
+"n": 2,
+"claude_label": "context",
+"human": "both"
+},
+{
+"surf": "画",
+"ojt": "が",
+"claude": "かく",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "相",
+"ojt": "そう",
+"claude": "あい",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "太鼓",
+"ojt": "たいこ",
+"claude": "だいこ",
+"n": 2,
+"claude_label": "yure",
+"human": "ctx"
+},
+{
+"surf": "蔓",
+"ojt": "づる",
+"claude": "つる",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "織",
+"ojt": "お",
+"claude": "おり",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "持込",
+"ojt": "もちこめ",
+"claude": "もちこみ",
+"n": 2,
+"claude_label": "a_wrong",
+"human": "b"
+},
+{
+"surf": "板",
+"ojt": "いた",
+"claude": "ばん",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "創り",
+"ojt": "つくり",
+"claude": "づくり",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "言う",
+"ojt": "ゆう",
+"claude": "いう",
+"n": 2,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "白色",
+"ojt": "はくしょく",
+"claude": "しろいろ",
+"n": 2,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "小尾",
+"ojt": "こび",
+"claude": "おび",
+"n": 2,
+"claude_label": "context",
+"human": "both"
+},
+{
+"surf": "二",
+"ojt": "に",
+"claude": "ふた",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "消",
+"ojt": "けし",
+"claude": "しょう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "実",
+"ojt": "じつ",
+"claude": "み",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "一見",
+"ojt": "いちげん",
+"claude": "いっけん",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "便",
+"ojt": "びん",
+"claude": "べん",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "日向",
+"ojt": "ひゅうが",
+"claude": "ひなた",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "会社",
+"ojt": "かいしゃ",
+"claude": "がいしゃ",
+"n": 2,
+"claude_label": "yure",
+"human": "ctx"
+},
+{
+"surf": "早急",
+"ojt": "そうきゅう",
+"claude": "さっきゅう",
+"n": 2,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "仙田",
+"ojt": "せんた",
+"claude": "せんだ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "泉",
+"ojt": "いずみ",
+"claude": "せん",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "昌",
+"ojt": "あきら",
+"claude": "まさ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "葉",
+"ojt": "は",
+"claude": "よう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "陽子",
+"ojt": "ようし",
+"claude": "ようこ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "業",
+"ojt": "ごう",
+"claude": "ぎょう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "有隣",
+"ojt": "うりん",
+"claude": "ゆうりん",
+"n": 2,
+"claude_label": "context",
+"human": "b"
+},
+{
+"surf": "博士",
+"ojt": "はくし",
+"claude": "はかせ",
+"n": 2,
+"claude_label": "yure",
+"human": "ctx"
+},
+{
+"surf": "良",
+"ojt": "よ",
+"claude": "りょう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "初",
+"ojt": "はつ",
+"claude": "しょ",
+"n": 2,
+"claude_label": "b_wrong",
+"human": "ctx"
+},
+{
+"surf": "生",
+"ojt": "せい",
+"claude": "なま",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "辛い",
+"ojt": "つらい",
+"claude": "からい",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "理由",
+"ojt": "りゆう",
+"claude": "わけ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "入",
+"ojt": "いれ",
+"claude": "にゅう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "力",
+"ojt": "ちから",
+"claude": "りょく",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "玩具",
+"ojt": "おもちゃ",
+"claude": "がんぐ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "肝",
+"ojt": "きも",
+"claude": "かん",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "者",
+"ojt": "しゃ",
+"claude": "もの",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "草",
+"ojt": "そう",
+"claude": "ぐさ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "敷き",
+"ojt": "しき",
+"claude": "じき",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "畳",
+"ojt": "たたみ",
+"claude": "だたみ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "間",
+"ojt": "かん",
+"claude": "ま",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "冷",
+"ojt": "ひや",
+"claude": "れい",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "閾値",
+"ojt": "しきいち",
+"claude": "いきち",
+"n": 2,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "殻",
+"ojt": "から",
+"claude": "かく",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "強",
+"ojt": "つよ",
+"claude": "きょう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "細やか",
+"ojt": "ささやか",
+"claude": "こまやか",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "音",
+"ojt": "おと",
+"claude": "ね",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "誘っ",
+"ojt": "さそっ",
+"claude": "いざなっ",
+"n": 2,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "東端",
+"ojt": "ひがしばた",
+"claude": "とうたん",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "行",
+"ojt": "ぎょう",
+"claude": "こう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "蹴り",
+"ojt": "けり",
+"claude": "げり",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "難い",
+"ojt": "がたい",
+"claude": "にくい",
+"n": 2,
+"claude_label": "yure",
+"human": "ctx"
+},
+{
+"surf": "厳原",
+"ojt": "ごんばら",
+"claude": "いづはら",
+"n": 2,
+"claude_label": "a_wrong",
+"human": "b"
+},
+{
+"surf": "毛",
+"ojt": "け",
+"claude": "げ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "和",
+"ojt": "かず",
+"claude": "わ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "本町",
+"ojt": "ほんまち",
+"claude": "ほんちょう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "皆",
+"ojt": "みな",
+"claude": "みんな",
+"n": 2,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "草",
+"ojt": "くさ",
+"claude": "そう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "解",
+"ojt": "げ",
+"claude": "かい",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "池",
+"ojt": "ち",
+"claude": "いけ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "室",
+"ojt": "しつ",
+"claude": "むろ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "開か",
+"ojt": "ひらか",
+"claude": "あか",
+"n": 2,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "研究家",
+"ojt": "けんきゅーか",
+"claude": "けんきゅうか",
+"n": 2,
+"claude_label": "a_wrong",
+"human": "b"
+},
+{
+"surf": "時",
+"ojt": "じ",
+"claude": "とき",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "須藤",
+"ojt": "すとう",
+"claude": "すどう",
+"n": 2,
+"claude_label": "context",
+"human": "both"
+},
+{
+"surf": "城",
+"ojt": "しろ",
+"claude": "じょう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "七",
+"ojt": "なな",
+"claude": "しち",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "恵美子",
+"ojt": "えびす",
+"claude": "えみこ",
+"n": 2,
+"claude_label": "a_wrong",
+"human": "b"
+},
+{
+"surf": "数",
+"ojt": "かず",
+"claude": "すう",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "命",
+"ojt": "いのち",
+"claude": "めい",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "細々",
+"ojt": "こまごま",
+"claude": "ほそぼそ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "香",
+"ojt": "が",
+"claude": "か",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "一目",
+"ojt": "いちもく",
+"claude": "ひとめ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "切れ",
+"ojt": "きれ",
+"claude": "ぎれ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "日本一",
+"ojt": "にっぽんいち",
+"claude": "にほんいち",
+"n": 2,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "仕立て",
+"ojt": "したて",
+"claude": "じたて",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "名倉",
+"ojt": "なくら",
+"claude": "なぐら",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "茨木",
+"ojt": "いばらぎ",
+"claude": "いばらき",
+"n": 2,
+"claude_label": "context",
+"human": "b"
+},
+{
+"surf": "陰",
+"ojt": "かげ",
+"claude": "いん",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "炭",
+"ojt": "ずみ",
+"claude": "たん",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "天海",
+"ojt": "あまみ",
+"claude": "てんかい",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "大黒",
+"ojt": "おおくろ",
+"claude": "だいこく",
+"n": 2,
+"claude_label": "context",
+"human": "b"
+},
+{
+"surf": "編集",
+"ojt": "へんしゅう",
+"claude": "ぺんしゅう",
+"n": 2,
+"claude_label": "context",
+"human": "a"
+},
+{
+"surf": "山城",
+"ojt": "やましろ",
+"claude": "やまじろ",
+"n": 2,
+"claude_label": "context",
+"human": "both"
+},
+{
+"surf": "政",
+"ojt": "せい",
+"claude": "まさ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "責め",
+"ojt": "せめ",
+"claude": "ぜめ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "空い",
+"ojt": "あい",
+"claude": "すい",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "八幡",
+"ojt": "やはた",
+"claude": "はちまん",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "平",
+"ojt": "たいら",
+"claude": "へい",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "色紙",
+"ojt": "いろがみ",
+"claude": "しきし",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "火",
+"ojt": "ひ",
+"claude": "か",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "船倉",
+"ojt": "ふなぐら",
+"claude": "せんそう",
+"n": 2,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "越",
+"ojt": "えつ",
+"claude": "ごえ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "裏面",
+"ojt": "りめん",
+"claude": "うらめん",
+"n": 2,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "進",
+"ojt": "すすむ",
+"claude": "しん",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "竹",
+"ojt": "たけ",
+"claude": "ちく",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "旨",
+"ojt": "むね",
+"claude": "うま",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "品",
+"ojt": "しな",
+"claude": "ひん",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "夜",
+"ojt": "よる",
+"claude": "よ",
+"n": 2,
+"claude_label": "b_wrong",
+"human": "ctx"
+},
+{
+"surf": "極",
+"ojt": "ごく",
+"claude": "きょく",
+"n": 2,
+"claude_label": "b_wrong",
+"human": "ctx"
+},
+{
+"surf": "値",
+"ojt": "ね",
+"claude": "あたい",
+"n": 2,
+"claude_label": "yure",
+"human": "ctx"
+},
+{
+"surf": "鐘楼",
+"ojt": "しゅろう",
+"claude": "しょうろう",
+"n": 2,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "替え",
+"ojt": "がえ",
+"claude": "かえ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "お家",
+"ojt": "おいえ",
+"claude": "おうち",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "今立",
+"ojt": "いまだち",
+"claude": "いまだて",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "生",
+"ojt": "なま",
+"claude": "せい",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "高",
+"ojt": "こう",
+"claude": "たか",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "松前",
+"ojt": "まさき",
+"claude": "まつまえ",
+"n": 2,
+"claude_label": "context",
+"human": "b"
+},
+{
+"surf": "姑",
+"ojt": "しゅうと",
+"claude": "しゅうとめ",
+"n": 2,
+"claude_label": "context",
+"human": "both"
+},
+{
+"surf": "光",
+"ojt": "こう",
+"claude": "ひかり",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "書き",
+"ojt": "がき",
+"claude": "かき",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "三",
+"ojt": "さん",
+"claude": "みつ",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+},
+{
+"surf": "戯言",
+"ojt": "たわごと",
+"claude": "ざれごと",
+"n": 2,
+"claude_label": "yure",
+"human": "both"
+},
+{
+"surf": "唯",
+"ojt": "ただ",
+"claude": "ゆい",
+"n": 2,
+"claude_label": "context",
+"human": "ctx"
+}
+]
