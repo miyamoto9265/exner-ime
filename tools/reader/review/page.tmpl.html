@@ -1,0 +1,174 @@
+<title>読みの人手確認</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+:root{--bg:#f6f5f1;--card:#fff;--ink:#1d2327;--sub:#5d686f;--line:#dcd9d0;--acc:#0f6e66;--acc-ink:#fff;--acc-soft:#dff0ed;--hl:#ffe08a;--hl-ink:#3a2a00;--ok:#1c7a43;--ng:#b3352b;--ng-soft:#fbe4e1;--ok-soft:#e0f2e6;--chip:#eceae3}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#15191b;--card:#1f2528;--ink:#e8ebec;--sub:#9aa6ad;--line:#343c41;--acc:#4fc2b6;--acc-ink:#06211e;--acc-soft:#17403c;--hl:#7a5a00;--hl-ink:#fff3c9;--ok:#66cf8f;--ng:#ff8d82;--ng-soft:#4a2320;--ok-soft:#1c3d29;--chip:#2a3135}}
+:root[data-theme="dark"]{--bg:#15191b;--card:#1f2528;--ink:#e8ebec;--sub:#9aa6ad;--line:#343c41;--acc:#4fc2b6;--acc-ink:#06211e;--acc-soft:#17403c;--hl:#7a5a00;--hl-ink:#fff3c9;--ok:#66cf8f;--ng:#ff8d82;--ng-soft:#4a2320;--ok-soft:#1c3d29;--chip:#2a3135}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.7 system-ui,-apple-system,"Hiragino Sans","Yu Gothic UI","Noto Sans JP",sans-serif}
+.wrap{max-width:860px;margin:0 auto;padding:24px max(16px,env(safe-area-inset-right)) 80px max(16px,env(safe-area-inset-left))}
+h1{font-size:26px;line-height:1.3;margin:0 0 6px;letter-spacing:.01em}
+.lead{color:var(--sub);margin:0 0 18px;font-size:15px}
+.bar{position:sticky;top:0;z-index:5;background:var(--bg);padding:8px 0 10px;border-bottom:1px solid var(--line);margin-bottom:16px}
+.tabs{display:flex;gap:6px;flex-wrap:wrap}
+.tab{flex:1 1 150px;text-align:left;border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:10px;padding:8px 12px;font:inherit;cursor:pointer;line-height:1.35}
+.tab b{display:block;font-size:15px}.tab span{font-size:12.5px;color:var(--sub)}
+.tab[aria-selected="true"]{border-color:var(--acc);background:var(--acc-soft)}
+.status{font-size:12.5px;color:var(--sub);margin-top:6px;min-height:1.4em}
+.status.bad{color:var(--ng)}
+.note{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;font-size:14.5px;margin:0 0 14px}
+.note p{margin:0 0 6px}.note p:last-child{margin:0}
+.filters{display:flex;gap:6px;flex-wrap:wrap;margin:0 0 12px}
+.chip{border:1px solid var(--line);background:var(--card);color:var(--ink);border-radius:999px;padding:4px 12px;font:inherit;font-size:13.5px;cursor:pointer}
+.chip[aria-pressed="true"]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:0 0 10px}
+.card.done{border-left:4px solid var(--acc)}
+.card.changed{border-left:4px solid var(--hl)}
+.word{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.surf{font-size:24px;font-weight:650}
+.rd{font-size:17px}.rd small{color:var(--sub);font-size:12px;margin-left:4px}
+.meta{font-size:12.5px;color:var(--sub)}
+details{margin:6px 0 8px;font-size:14px;color:var(--sub)}summary{cursor:pointer}
+details li{margin:2px 0}
+.seg{display:inline-flex;flex-wrap:wrap;border:1px solid var(--line);border-radius:9px;overflow:hidden}
+.seg button{border:0;border-right:1px solid var(--line);background:transparent;color:var(--ink);font:inherit;font-size:14px;padding:6px 12px;cursor:pointer;min-height:36px}
+.seg button:last-child{border-right:0}
+.seg button[aria-pressed="true"]{background:var(--acc);color:var(--acc-ink);font-weight:600}
+.seg button.ok[aria-pressed="true"]{background:var(--ok-soft);color:var(--ok)}
+.seg button.ng[aria-pressed="true"]{background:var(--ng-soft);color:var(--ng)}
+.sent{font-size:18px;line-height:1.9;margin:0 0 8px;overflow-wrap:anywhere}
+.sent.rb{line-height:2.5;font-size:19px}
+rt{font-size:.58em;color:var(--acc)}
+.cand{display:flex;gap:10px;align-items:flex-start;padding:8px 0;border-top:1px dashed var(--line)}
+.cand .k{flex:1;min-width:0;overflow-wrap:anywhere;font-size:15.5px;line-height:1.8}
+.cand .by{display:block;font-size:12px;color:var(--sub)}
+mark{background:var(--hl);color:var(--hl-ink);border-radius:3px;padding:0 2px;font-weight:650}
+.pre{opacity:.55}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px}
+.btn{border:1px solid var(--acc);background:transparent;color:var(--acc);border-radius:9px;padding:6px 14px;font:inherit;font-size:14px;cursor:pointer;min-height:36px}
+.btn.solid{background:var(--acc);color:var(--acc-ink)}
+input.memo{flex:1 1 220px;min-width:0;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--ink);font:inherit;font-size:14.5px;padding:6px 10px}
+.tag{display:inline-block;font-size:12px;background:var(--chip);border-radius:6px;padding:0 7px;margin-right:6px;color:var(--sub)}
+.sum{font-size:14px;color:var(--sub);margin:0 0 12px}
+button:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+</style>
+<div class="wrap">
+<h1>読みの人手確認</h1>
+<p class="lead">読みモデルの評価と、学習データの読みの質を、人の判断で確かめるページです。押した内容はその場で保存されます。途中でやめても続きから再開できます。</p>
+<div class="bar">
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" data-tab="words"><b>1 揺れの方針</b><span id="c-words"></span></button>
+    <button class="tab" role="tab" data-tab="eval"><b>2 評価の確認</b><span id="c-eval"></span></button>
+    <button class="tab" role="tab" data-tab="sample"><b>3 抜き取り検査</b><span id="c-sample"></span></button>
+  </div>
+  <div class="status" id="status">保存先に接続しています。</div>
+</div>
+<div id="view"></div>
+</div>
+<script type="application/json" id="data">__DATA__</script>
+<script>
+(function(){
+const D=JSON.parse(document.getElementById('data').textContent);
+const S={words:{},eval:{},sample:{}}, exists={}, chain={};
+let db=null, tab='words', f={words:'yure',eval:'all',sample:'all'}, todo={words:true,eval:true,sample:true},P={},hold={},R={};
+const $=s=>document.querySelector(s), view=$('#view'), st=$('#status');
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function status(t,bad){st.textContent=t;st.className='status'+(bad?' bad':'')}
+function lsGet(k){try{return JSON.parse(localStorage.getItem('rv-'+k)||'{}')}catch(e){return {}}}
+function lsSet(k){try{localStorage.setItem('rv-'+k,JSON.stringify(S[k]))}catch(e){}}
+function save(k,patch){
+  Object.assign(S[k],patch);lsSet(k);counts();
+  if(!db){return}
+  status('保存しています。');
+  chain[k]=(chain[k]||Promise.resolve()).then(async()=>{
+    const ref=db.doc('review/'+k);
+    if(exists[k]){await ref.update(patch)}else{await ref.set(Object.assign({},S[k]));exists[k]=true}
+  }).then(()=>status('保存しました。'),e=>{status('保存に失敗しました。このブラウザーには残っています。('+((e&&e.code)||'error')+')',true)});
+}
+async function init(){
+  for(const k in S)S[k]=lsGet(k);
+  render();
+  try{db=window.claude&&window.claude.use?await window.claude.use('db'):null}catch(e){db=null}
+  if(!db){status('保存先に接続できません。押した内容はこのブラウザーにだけ残ります。',true);return}
+  try{
+    const t=new Promise((_,rej)=>setTimeout(()=>rej({code:'timeout'}),10000));
+    await Promise.race([t,(async()=>{for(const k in S){const s=await db.doc('review/'+k).get();exists[k]=!!(s&&s.exists);if(exists[k])S[k]=Object.assign({},S[k],s.data()||{})}})()]);
+    status('保存先に接続しました。');render();
+  }catch(e){status('保存先の読み込みに失敗しました。再読み込みしてください。('+((e&&e.code)||'error')+')',true);db=null}
+}
+const WDEF={yure:'both',context:'ctx',a_wrong:'b',b_wrong:'a'};
+const wval=w=>S.words[w.id]||WDEF[w.l];
+function counts(){
+  const ch=D.words.filter(w=>S.words[w.id]&&S.words[w.id]!==WDEF[w.l]).length;
+  $('#c-words').textContent='揺れの候補 '+D.words.filter(w=>w.l==='yure').length+' 語、変更 '+ch+(S.words._done?'、確認済み':'');
+  $('#c-eval').textContent='確認 '+D.eval.filter(e=>S.eval[e.id]).length+' / '+D.eval.length+' 文';
+  const sd=D.sample.filter(e=>S.sample[e.id]);
+  $('#c-sample').textContent='確認 '+sd.length+' / '+D.sample.length+' 文、誤り '+sd.filter(e=>S.sample[e.id]==='ng').length;
+}
+function chips(k,opts){return '<div class="filters">'+opts.map(o=>'<button class="chip" data-f="'+o[0]+'" aria-pressed="'+(f[k]===o[0])+'">'+esc(o[1])+'</button>').join('')+(k in todo?'<button class="chip" data-todo="1" aria-pressed="'+!todo[k]+'">判断済みも表示</button>':'')+'</div>'}
+function segc(id,val,opts){return '<div class="seg" data-id="'+id+'">'+opts.map(o=>'<button data-v="'+o[0]+'" class="'+(o[2]||'')+'" aria-pressed="'+(val===o[0])+'">'+esc(o[1])+'</button>').join('')+'</div>'}
+function rWords(){
+  const n=l=>D.words.filter(w=>w.l===l).length;
+  let h='<div class="note"><p>同じ語を OpenJTalk と Claude が別の読みで読んだ組のうち、2 回以上出たものです。「両方許す」にした組は、評価でどちらの読みも正解として数え、学習データでも食い違いを理由に捨てないようにします。</p><p>はじめは Claude の下分けに沿って「揺れの候補」をすべて「両方許す」にしてあります。どれかを押すとその組は判断済みになり、一覧から消えます（「判断済みも表示」で戻せます）。押さずに残した組は、最後に「残りはこの初期値でよい」を押せば初期値のまま確定します。</p></div>';
+  h+=chips('words',[['yure','揺れの候補 '+n('yure')],['context','文脈で決まる '+n('context')],['wrong','片方が誤り '+(n('a_wrong')+n('b_wrong'))],['changed','変更した組']]);
+  const L=D.words.filter(w=>f.words==='changed'?(S.words[w.id]&&S.words[w.id]!==WDEF[w.l]):(f.words==='wrong'?(w.l==='a_wrong'||w.l==='b_wrong'):w.l===f.words)&&(!todo.words||!S.words[w.id]));
+  if(!L.length)h+='<p class="sum">この絞り込みに当てはまる組はありません。</p>';
+  for(const w of L){const v=wval(w);
+    h+='<div class="card'+(v!==WDEF[w.l]?' changed':'')+'"><div class="word">'+(S.words[w.id]?'':'<span class="tag">初期値: '+esc(({both:'両方許す',a:w.a+' だけ',b:w.b+' だけ',ctx:'文脈で決まる'})[WDEF[w.l]])+'</span>')+'<span class="surf">'+esc(w.s)+'</span><span class="rd">'+esc(w.a)+'<small>OpenJTalk</small></span><span class="rd">'+esc(w.b)+'<small>Claude</small></span><span class="meta">食い違い '+w.n+' 回、この語の出現 '+w.tot+' 回</span></div>'
+    +'<details><summary>例文 '+w.ex.length+' 件</summary><ul>'+w.ex.map(x=>'<li>'+esc(x).split(esc(w.s)).join('<mark>'+esc(w.s)+'</mark>')+'</li>').join('')+'</ul></details>'
+    +segc(w.id,S.words[w.id]?v:'',[['both','両方許す'],['a',w.a+' だけ'],['b',w.b+' だけ'],['ctx','文脈で決まる']])+'</div>'}
+  h+='<div class="row"><button class="btn solid" data-done="1">'+(S.words._done?'残りは初期値で確定済みです（取り消す）':'残りはこの初期値でよい')+'</button></div>';
+  return h}
+const KN={gbad:'基準が誤りと判定',multi:'正解が複数と判定',sys:'モデルが誤りと判定'};
+function rEval(){
+  const n=k=>D.eval.filter(e=>e.k===k).length;
+  let h='<div class="note"><p>評価 1,979 文のうち、Claude の判定が結果を左右する '+D.eval.length+' 文です。色の付いた所が読みの分かれた所で、○×は Claude の判定をあらかじめ入れてあります（薄い表示）。</p><p>○×が合っていればそのまま、違っていれば押し直してから、確定のボタンを押してください。候補にない正しい読みがあるときは、入力欄に書いてから確定してください。候補の○×はそのまま生き、入力した読みが正解に加わります。読み方が決めようのない文は「評価から外す」で外せます。確定した文は一覧から消えます（「判断済みも表示」で戻せます）。確認が済んだ分は、人が確かめた評価セットとして以後の採点に使います。</p></div>';
+  h+=chips('eval',[['all','すべて '+D.eval.length],['gbad',KN.gbad+' '+n('gbad')],['multi',KN.multi+' '+n('multi')],['sys',KN.sys+' '+n('sys')]]);
+  const L=D.eval.filter(e=>(f.eval==='all'||e.k===f.eval)&&(!todo.eval||!S.eval[e.id]));
+  h+='<p class="sum">残り '+D.eval.filter(e=>(f.eval==='all'||e.k===f.eval)&&!S.eval[e.id]).length+' 文</p>';
+  if(!L.length)h+='<p class="sum">この絞り込みに当てはまる文はありません。</p>';
+  for(const e of L){const sv=S.eval[e.id];
+    h+='<div class="card'+(sv?' done':'')+'" data-e="'+e.id+'"><span class="tag">'+KN[e.k]+'</span><p class="sent">'+esc(e.t)+'</p>';
+    e.c.forEach((c,i)=>{const v=sv==='skip'?'':sv?sv[i]:(P[e.id]||'')[i]||String(c.j);
+      h+='<div class="cand"><div class="k">'+c.seg.map(s=>s[1]?'<mark>'+esc(s[0])+'</mark>':esc(s[0])).join('')+'<span class="by">'+esc(c.by.join('、'))+'</span></div><div class="seg'+(sv||P[e.id]?'':' pre')+'" data-ci="'+i+'"><button class="ok" data-v="1" aria-label="正しい" aria-pressed="'+(v==='1')+'">○</button><button class="ng" data-v="0" aria-label="誤り" aria-pressed="'+(v==='0')+'">×</button></div></div>'});
+    h+='<div class="row"><input class="memo" data-rd="'+e.id+'" placeholder="候補にない正しい読みを足す（複数は「、」で区切る）" value="'+esc(R[e.id]!==undefined?R[e.id]:(S.eval[e.id+'r']||''))+'">'+(sv?'<span class="meta">'+(sv==='skip'?'評価から外した':'確認済み')+'</span><button class="btn" data-undo="1">取り消す</button>':'<button class="btn solid" data-agree="1">'+(R[e.id]?'○×と足した読みで確定':P[e.id]?'この○×で確定':'○×はこのままで確定')+'</button><button class="btn" data-skip="1">評価から外す</button>')+'</div></div>'}
+  return h}
+function rSample(){
+  const sd=D.sample.filter(e=>S.sample[e.id]),ng=sd.filter(e=>S.sample[e.id]==='ng').length;
+  let h='<div class="note"><p>今の現実的な路線（OpenJTalk と MeCab の読みが一致した文だけを残す）で残った 18 万文から、無作為に '+D.sample.length+' 文を抜きました。ふりがなは OpenJTalk が語ごとに付けた読みです。</p><p>読みに 1 か所でも誤りがあれば「誤りあり」を押してください。どこが違うかをメモに書いてもらえると、原因の分類に使えます。判断した文は一覧から消えます（「判断済みも表示」で戻せます）。誤りの割合が、この路線で作るデータの読みの誤り率の見積もりになります。</p></div>';
+  h+='<p class="sum">確認 '+sd.length+' 文のうち誤りあり '+ng+' 文'+(sd.length?'（'+(100*ng/sd.length).toFixed(1)+'%）':'')+'</p>';
+  h+=chips('sample',[['all','すべて'],['ng','誤りあり']]);
+  const L=D.sample.filter(e=>(f.sample==='all'||S.sample[e.id]==='ng')&&(!todo.sample||!S.sample[e.id]||hold[e.id]));
+  if(!L.length)h+='<p class="sum">この絞り込みに当てはまる文はありません。</p>';
+  for(const e of L){const v=S.sample[e.id];
+    h+='<div class="card'+(v?' done':'')+'"><p class="sent rb">'+e.seg.map(s=>typeof s==='string'?esc(s):'<ruby>'+esc(s[0])+'<rt>'+esc(s[1])+'</rt></ruby>').join('')+'</p><div class="row">'
+    +segc(e.id,v,[['ok','正しい','ok'],['ng','誤りあり','ng'],['un','どちらとも言えない']])
+    +(v==='ng'||v==='un'?'<input class="memo" data-memo="'+e.id+'" placeholder="メモ（例: 生物 は なまもの）" value="'+esc(S.sample[e.id+'m']||'')+'">'+(hold[e.id]?'<button class="btn solid" data-close="'+e.id+'">確定</button>':''):'')+'</div></div>'}
+  return h}
+function render(){
+  document.querySelectorAll('.tab').forEach(b=>b.setAttribute('aria-selected',b.dataset.tab===tab));
+  view.innerHTML=tab==='words'?rWords():tab==='eval'?rEval():rSample();counts()}
+function keep(fn){const y=window.scrollY;fn();render();window.scrollTo(0,y)}
+document.querySelector('.tabs').addEventListener('click',e=>{const b=e.target.closest('.tab');if(!b)return;tab=b.dataset.tab;try{localStorage.setItem('rv-tab',tab)}catch(x){}render();window.scrollTo(0,0)});
+view.addEventListener('click',e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(b.dataset.f){f[tab]=b.dataset.f;render();return}
+  if(b.dataset.todo){todo[tab]=!todo[tab];render();return}
+  if(b.dataset.done){keep(()=>save('words',{_done:!S.words._done}));return}
+  const card=b.closest('.card');
+  if(tab==='words'&&b.dataset.v){const id=b.parentNode.dataset.id;keep(()=>save('words',{[id]:b.dataset.v}));return}
+  if(b.dataset.close){const m=card.querySelector('.memo');keep(()=>{delete hold[b.dataset.close];if(m)save('sample',{[b.dataset.close+'m']:m.value.slice(0,200)})});return}
+  if(tab==='sample'&&b.dataset.v){const id=b.parentNode.dataset.id;keep(()=>{if(b.dataset.v==='ok')delete hold[id];else hold[id]=1;save('sample',{[id]:b.dataset.v})});return}
+  if(tab==='eval'&&card){const id=card.dataset.e,it=D.eval.find(x=>x.id===id);let cur=(S.eval[id]!=='skip'&&S.eval[id])||P[id]||it.c.map(c=>c.j).join('');const rd=card.querySelector('[data-rd]'),rv=rd?rd.value.replace(/\s/g,'').slice(0,300):'';
+    if(b.dataset.agree){keep(()=>{delete P[id];save('eval',{[id]:cur,[id+'r']:rv})})}
+    else if(b.dataset.skip){keep(()=>{delete P[id];save('eval',{[id]:'skip',[id+'r']:rv})})}
+    else if(b.dataset.undo){keep(()=>save('eval',{[id]:''}))}
+    else if(b.dataset.v){const i=+b.parentNode.dataset.ci;cur=cur.slice(0,i)+b.dataset.v+cur.slice(i+1);keep(()=>{if(S.eval[id])save('eval',{[id]:cur});else P[id]=cur})}}
+});
+view.addEventListener('input',e=>{const r=e.target.dataset&&e.target.dataset.rd;if(r){R[r]=e.target.value;const b=e.target.closest('.card').querySelector('[data-agree]');if(b)b.textContent=R[r]?'○×と足した読みで確定':P[r]?'この○×で確定':'○×はこのままで確定'}});
+view.addEventListener('change',e=>{const r=e.target.dataset&&e.target.dataset.rd;if(r&&S.eval[r]){save('eval',{[r+'r']:e.target.value.replace(/\s/g,'').slice(0,300)});return}
+const m=e.target.dataset&&e.target.dataset.memo;if(m)save('sample',{[m+'m']:e.target.value.slice(0,200)})});
+try{const t=localStorage.getItem('rv-tab');if(t&&S[t])tab=t}catch(x){}
+init();
+})();
+</script>
