@@ -87,13 +87,13 @@ def _reached_end(o, steps):
     return f"{steps}/{steps} " in log or "\nwrote " in log
 
 
-def _sync_hf(o, run, token, state=False):
+def _sync_hf(o, run, token, state=False, skip=()):
     """出力を HF runs/<run>/ に上げる。train_state.pt（約 5GB）は state=True のときだけ。
     Modal の外向き通信は 0.04 USD/GB で、5GB を毎回上げると 1 回 0.2 USD かかるため。"""
     from huggingface_hub import HfApi
     try:
         HfApi(token=token).upload_folder(folder_path=o, path_in_repo=f"runs/{run}", repo_id=REPO,
-                                         repo_type="dataset", ignore_patterns=["*.tmp"] + ([] if state else ["train_state.pt"]),
+                                         repo_type="dataset", ignore_patterns=["*.tmp"] + list(skip) + ([] if state else ["train_state.pt"]),
                                          commit_message=f"{run} sync (modal)")
         return True
     except Exception as e:  # 上げ損ねても学習は続ける
@@ -136,7 +136,7 @@ def segment(cfg: dict, seg_no: int = 1):
         if not os.path.exists(f"{V}/hf/{cfg['code']}"):
             pats.append(cfg["code"])
         if not (os.path.isdir(f"{V}/hf/{data}") and os.listdir(f"{V}/hf/{data}")):
-            pats += [f"{data}/train-*.jsonl.gz", f"{data}/dev-*.jsonl.gz"]
+            pats += [f"{data}/train-*.jsonl.gz", f"{data}/dev-*.jsonl.gz", f"{data}/*.json"]
         if init and not os.path.exists(f"{V}/hf/{init}"):
             pats.append(init)
         if pats:
@@ -159,7 +159,8 @@ def segment(cfg: dict, seg_no: int = 1):
     open(f"{code}/nul", "w").close()
     dd = "/root/data"
     os.makedirs(dd, exist_ok=True)
-    shards = sorted(f for f in os.listdir(f"{V}/hf/{data}") if f.endswith(".jsonl.gz"))
+    # .json は Cajal の長さの重み(cajal_weights.json)など、データの横に置く設定
+    shards = sorted(f for f in os.listdir(f"{V}/hf/{data}") if f.endswith(".jsonl.gz") or (f.endswith(".json") and not f.startswith("stats-")))
     for f in shards:
         if not os.path.exists(f"{dd}/{f}"):
             os.symlink(f"{V}/hf/{data}/{f}", f"{dd}/{f}")
@@ -169,7 +170,7 @@ def segment(cfg: dict, seg_no: int = 1):
     nw = cfg["workers"]
     args = ["python", "tools/train_werni.py", "--data", dd, "--out", o, "--steps", str(cfg["steps"]),
             "--batch", str(cfg["batch"]), "--seed", str(cfg["seed"]), "--lr", str(cfg["lr"]),
-            "--head-lr", "1e-3", "--draft-bias", "10", "--noisy-draft", "0.3", "--workers", str(nw),
+            "--head-lr", str(cfg.get("head_lr", 1e-3)), "--draft-bias", "10", "--noisy-draft", "0.3", "--workers", str(nw),
             "--ema", "0.9998", "--eval-every", str(cfg["eval_every"]), "--save-every", str(cfg["save_every"]),
             "--resume", "--ctx-tokens", str(cfg["ctx_tokens"]), "--ctx-chars", str(cfg["ctx_chars"]),
             "--score-reg", "1e-4", "--max-reading", str(cfg["max_reading"])]
@@ -179,6 +180,8 @@ def segment(cfg: dict, seg_no: int = 1):
         args += ["--keep-at", cfg["keep_at"]]
     if cfg.get("split_long", True):
         args.append("--split-long")
+    if cfg.get("cajal"):
+        args += ["--cajal", cfg["cajal"]]
     if init:
         args += ["--init", f"{V}/hf/{init}"]
     gpu = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"],
@@ -222,7 +225,7 @@ def segment(cfg: dict, seg_no: int = 1):
                 terminated = True
                 break
             if token and time.time() - last_sync > cfg["sync_min"] * 60:
-                _sync_hf(o, run, token)
+                _sync_hf(o, run, token, skip=cfg.get("hf_skip", ()))
                 last_sync = time.time()
         if not wind_down and (time.time() - t0 > segment_h * 3600 or ctl.get(run, False)):
             wind_down = True
@@ -239,7 +242,7 @@ def segment(cfg: dict, seg_no: int = 1):
         shutil.copy(f"{o}/EXIT", f"{o}/DONE")
     vol.commit()
     if token and (finished or terminated):
-        _sync_hf(o, run, token, state=terminated)  # 区間の切れ目では再開用に train_state も上げる
+        _sync_hf(o, run, token, state=terminated, skip=cfg.get("hf_skip", ()))  # 区間の切れ目では再開用に train_state も上げる
     _log(o, f"区間 {seg_no} 終了 rc={code_rc} finished={finished} {(time.time() - t0) / 3600:.2f} 時間")
     vol.commit()
     if finished:
@@ -309,13 +312,16 @@ def start(run: str, steps: int = 1000000, batch: int = 64, lr: float = 5e-5, ini
           data: str = "dejerine-v3-alpha", workers: int = 0, seed: int = 1, ctx_tokens: int = 48,
           ctx_chars: int = 64, max_reading: int = 20, split_long: bool = True, eval_every: int = 5000,
           save_every: int = 5000, dev_size: int = 0, keep_at: str = "", sync_min: int = 120,
-          code: str = "code/werni/werni-v3-code.tar.gz", reset: bool = False, segment_h: float = 23.0):
+          code: str = "code/werni/werni-v3-code.tar.gz", reset: bool = False, segment_h: float = 23.0,
+          cajal: str = "", head_lr: float = 1e-3, hf_skip: str = ""):
+    """cajal は train_werni.py --cajal の値。hf_skip は HF に上げないファイル(カンマ区切り、例 model.pt,last.pt)。"""
     cfg = {"run": run, "steps": steps, "batch": batch, "lr": lr, "init": init, "data": data,
            "workers": workers or max(4, int(CPU) - 2), "seed": seed, "ctx_tokens": ctx_tokens,
            "ctx_chars": ctx_chars, "max_reading": max_reading, "split_long": split_long,
            "eval_every": eval_every, "save_every": save_every, "dev_size": dev_size, "keep_at": keep_at,
            "sync_min": sync_min, "code": code, "reset": reset, "gpu": ",".join(GPU),
-           "segment_h": segment_h, "nonce": time.time()}
+           "segment_h": segment_h, "nonce": time.time(),
+           "cajal": cajal, "head_lr": head_lr, "hf_skip": [x for x in hf_skip.split(",") if x]}
     ctl.pop(run, None)  # 前の stop の合図を消す
     fc = modal.Function.from_name(APP, "segment").spawn(cfg, 1)
     print(f"spawn した: {fc.object_id}  設定 {json.dumps(cfg, ensure_ascii=False)}")

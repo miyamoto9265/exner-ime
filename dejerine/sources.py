@@ -7,6 +7,7 @@ import ast
 import gzip
 import json
 import re
+import zipfile
 
 import pyarrow.parquet as pq
 
@@ -75,7 +76,32 @@ def read_wiki(path, rel):
             }
 
 
-READERS = {"llmjp": read_llmjp, "aozora": read_aozora, "wiki": read_wiki}
+def read_realpersonachat(path, rel):
+    """RealPersonaChat(名大、CC BY-SA 4.0)の GitHub の zip。1 対話を 1 文書にし、発話を 1 行ずつ並べる。"""
+    with zipfile.ZipFile(path) as z:
+        names = sorted(n for n in z.namelist() if "/dialogues/" in n and n.endswith(".json"))
+        for n in names:
+            x = json.loads(z.read(n).decode("utf-8"))
+            utts = [u.get("text") or "" for u in x.get("utterances", [])]
+            did = x.get("dialogue_id") or n.rsplit("/", 1)[-1][:-5]
+            yield {"id": str(did), "text": "\n".join(u.strip() for u in utts if u.strip()), "url": None,
+                   "date": None, "meta": {"interlocutors": x.get("interlocutors")}}
+
+
+def read_jmultiwoz(path, rel):
+    """JMultiWOZ(名大、CC BY-SA 4.0)の zip。1 対話を 1 文書にし、発話を 1 行ずつ並べる(train・dev・test 全部)。"""
+    with zipfile.ZipFile(path) as z:
+        name = next(n for n in z.namelist() if n.endswith("dialogues.json"))
+        dialogues = json.loads(z.read(name).decode("utf-8"))
+        for key in sorted(dialogues):
+            d = dialogues[key]
+            utts = [t.get("utterance") or "" for t in d.get("turns", [])]
+            yield {"id": str(d.get("dialogue_name") or key), "text": "\n".join(u.strip() for u in utts if u.strip()),
+                   "url": None, "date": None, "meta": {"dialogue_id": d.get("dialogue_id")}}
+
+
+READERS = {"llmjp": read_llmjp, "aozora": read_aozora, "wiki": read_wiki,
+           "realpersonachat": read_realpersonachat, "jmultiwoz": read_jmultiwoz}
 
 # --- 出典に固有の掃除 -------------------------------------------------------
 
