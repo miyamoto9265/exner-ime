@@ -12,6 +12,13 @@ make_gen_data.py との違い:
 使い方: python tools/make_alpha_data.py --source fineweb2 'data/ext/fineweb2-train/*.parquet' --source aozora <parquet>
           --source kokkai <parquet>
           [--docs 0] [--workers 18] [--out data/alpha]
+        出典名を auto にすると、Parquet の source 列(Dejerine)を行ごとの出典にする。
+  Dejerine v3 から作るとき(v3 の読み付け):
+        python tools/make_alpha_data.py --source auto 'data/dejerine/v3/train/*.parquet' --split train --no-decontam
+          --mozc-dir <Mozc の辞書> --kana-aux [--p-alt 0.3] --out data/dejerine-v3-alpha
+        (dev は --source auto data/dejerine/v3/dev.parquet --split dev で別に作る)
+    v3 の読み付けは tools/readings.py: MeCab の読みに加え、Mozc 辞書の同じ表記の別の読み(描き → かき、私 → わたし)を
+    確率で選ぶ。補助動詞と「出来る」はかな書きにする(MCK-Bench の表記の規則)。
 出力: <out>/<分け方>-<番号>.jsonl.gz。1行1文書:
   {"src", "doc", "sents": [[表記, 読み], ...]}
   表記・読みは語ごとに "|" で区切る(「地域|の|暮らし」「ちいき|の|くらし」)。数字を含む文は区切らない(1語)。
@@ -23,6 +30,8 @@ import gzip
 import hashlib
 import json
 import os
+import random
+import re
 import sys
 from multiprocessing import Pool
 
@@ -32,6 +41,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import make_gen_data  # noqa: E402
 from lattice import LatticeBuilder, gold_path  # noqa: E402
 from make_homophone_data import SENTENCE, split_of  # noqa: E402
+import readings as rd  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHARD = 200_000  # 1 ファイルの文書の数
@@ -46,6 +56,10 @@ EVAL_SETS = [
 
 _lat = None
 _banned = None
+# v3: 文末の「。！？」が無い行の終わり(会話・SNS の書き方)も文の区切りにする。続く「！！」「？！」も文に含める
+SENTENCE_V3 = re.compile(r"[^。！？\n]+(?:[。！？]+|$)", re.M)
+_readings = None  # v3: rd.Readings(Mozc の辞書の読みも使う)。None なら MeCab の読みだけ(v2 まで)
+_opts = {}
 
 
 def eval_texts():
@@ -72,18 +86,23 @@ def ngrams(text):
     return {text[i:i + NGRAM] for i in range(len(text) - NGRAM + 1)}
 
 
-def _init(banned):
-    global _lat, _banned
+def _init(banned, opts=None):
+    global _lat, _banned, _readings, _opts
     make_gen_data._init()
-    _lat, _banned = LatticeBuilder(), banned
+    _lat, _banned, _opts = LatticeBuilder(), banned, opts or {}
+    if _opts.get("mozc_dir"):
+        _readings = rd.Readings(_opts["mozc_dir"])
 
 
 def reachable(reading, surface):
     return gold_path(_lat.build(reading), len(reading), surface) is not None
 
 
-def sentence(text):
-    """[表記, 読み]。正解にできない文は読みを None に。返り値の 2 つめは捨てた理由(使えたら None)。"""
+def sentence(text, rng=None):
+    """[表記, 読み]。正解にできない文は読みを None に。返り値の 2 つめは捨てた理由(使えたら None、
+    v3 で Mozc の別の読みを使えたら "alt")。"""
+    if _readings is not None and _opts.get("kana_aux"):
+        text, _ = rd.kana_aux(_readings.tagger, text)
     if not 2 <= len(text) <= MAX_SENTENCE or not make_gen_data.ALLOWED.match(text):
         return [text, None], "chars"
     if make_gen_data.DIGITS.search(text):
@@ -104,6 +123,8 @@ def sentence(text):
         if not reachable(reading, analysed):
             return [text, None], "lattice"
         return [text, reading], None
+    if _readings is not None:
+        return sentence_v3(text, rng or random.Random(text))
     toks = make_gen_data.tokens(text)
     if not toks or any("|" in s for s, _ in toks):
         return [text, None], "reading"
@@ -113,24 +134,46 @@ def sentence(text):
     return ["|".join(s for s, _ in toks), "|".join(r for _, r in toks)], None
 
 
+def sentence_v3(text, rng):
+    """v3 の読み付け: 語ごとに MeCab の読みか Mozc の別の読みを確率で選ぶ(tools/readings.py)。
+    選んだ読みでラティスに道が無ければ MeCab の読みに戻す。"""
+    toks = _readings.tokens(text)
+    if not toks or any("|" in s for s, _, _ in toks):
+        return [text, None], "reading"
+    p_alt = _opts.get("p_alt", 0.3)
+    mecab = [k for _, k, _ in toks]
+    picked = [rd.sample(rd.mix(s, k, alt, p_alt), rng) for s, k, alt in toks]
+    surface = "|".join(s for s, _, _ in toks)
+    if picked != mecab and reachable("".join(picked), text):
+        return [surface, "|".join(picked)], "alt"
+    if not reachable("".join(mecab), text):
+        return [text, None], "lattice"
+    return [surface, "|".join(mecab)], None
+
+
 def work(args):
     src, doc, text = args
-    stats = {"docs": 1, "sents": 0, "ok": 0, "chars": 0, "reading": 0, "lattice": 0, "banned": 0}
+    stats = {"docs": 1, "sents": 0, "ok": 0, "alt": 0, "chars": 0, "reading": 0, "lattice": 0, "banned": 0}
     sents = []
-    for s in SENTENCE.findall(text):
+    rng = random.Random(f"{_opts.get('seed', 0)}:{doc}")
+    for s in (SENTENCE_V3 if _readings is not None else SENTENCE).findall(text):
         s = s.strip()
         if not s:
             continue
-        if any(g in _banned for g in ngrams(s)):
+        if _banned and any(g in _banned for g in ngrams(s)):
             stats["banned"] += 1
             continue
-        pair, why = sentence(s)
+        pair, why = sentence(s, rng)
         sents.append(pair)
         stats["sents"] += 1
+        if why == "alt":
+            stats["alt"] += 1
+            why = None
         stats[why or "ok"] += 1
     if not stats["ok"]:
         return None, stats
-    return (split_of(doc), {"src": src, "doc": doc, "sents": sents}), stats
+    split = _opts.get("split", "hash")
+    return (split_of(doc) if split == "hash" else split, {"src": src, "doc": doc, "sents": sents}), stats
 
 
 class Writer:
@@ -159,11 +202,17 @@ def docs(sources):
             names = pf.schema_arrow.names
             text_col = next(c for c in ("text", "speech") if c in names)
             id_col = next((c for c in ("url", "speechURL", "id") if c in names), None)
-            for batch in pf.iter_batches(batch_size=1024, columns=[c for c in (text_col, id_col) if c]):
+            src_col = "source" if src == "auto" and "source" in names else None  # Dejerine: 行ごとの出典
+            if src_col and "id" in names:  # Dejerine は url が空のことが多いので、文書 id で分ける
+                id_col = "id"
+            cols = [c for c in (text_col, id_col, src_col) if c]
+            for batch in pf.iter_batches(batch_size=1024, columns=cols):
                 d = batch.to_pydict()
-                for text, doc in zip(d[text_col], d[id_col] if id_col else [None] * len(d[text_col])):
+                n = len(d[text_col])
+                for text, doc, s in zip(d[text_col], d[id_col] if id_col else [None] * n,
+                                        d[src_col] if src_col else [src] * n):
                     if text:
-                        yield src, doc or hashlib.md5(text.encode()).hexdigest(), text
+                        yield s, doc or hashlib.md5(text.encode()).hexdigest(), text
 
 
 def main():
@@ -172,18 +221,33 @@ def main():
     ap.add_argument("--docs", type=int, default=0, help="読む文書の数の上限(0 で全部)")
     ap.add_argument("--workers", type=int, default=os.cpu_count())
     ap.add_argument("--out", default=os.path.join(ROOT, "data", "alpha"))
+    # v3(Dejerine v3 から作るとき)
+    ap.add_argument("--mozc-dir", help="Mozc の辞書(dictionary*.txt と id.def)。付けると Mozc の別の読みも使う(v3)")
+    ap.add_argument("--p-alt", type=float, default=0.3, help="Mozc の別の読みの分布から選ぶ確率(v3)")
+    ap.add_argument("--kana-aux", action="store_true", help="補助動詞と「出来る」をかな書きにする(v3、--mozc-dir と一緒に)")
+    ap.add_argument("--split", default="hash", choices=("hash", "train", "dev", "test"),
+                    help="hash は文書の名前で train/dev/test に分ける(v2 まで)。ほかは全部をその分け方に入れる"
+                         "(Dejerine は dev・test を分けてあるので、train/ は train、dev.parquet は dev にする)")
+    ap.add_argument("--no-decontam", action="store_true",
+                    help="評価データとの重なりを消さない(Dejerine v3 は作る段階で消してある)")
+    ap.add_argument("--seed", type=int, default=0, help="読みを選ぶ乱数の種(文書の名前と合わせて使う)")
     args = ap.parse_args()
+    if args.kana_aux and not args.mozc_dir:
+        ap.error("--kana-aux は --mozc-dir と一緒に使う")
+    opts = {"mozc_dir": args.mozc_dir, "p_alt": args.p_alt, "kana_aux": args.kana_aux, "split": args.split,
+            "seed": args.seed}
     sources = [(name, sorted(glob.glob(pattern))) for name, pattern in args.source]
     for name, files in sources:
         print(name, len(files), "ファイル", flush=True)
     banned = set()
-    for t in eval_texts():
-        banned |= ngrams(t)
+    if not args.no_decontam:
+        for t in eval_texts():
+            banned |= ngrams(t)
     print("評価データの 13 文字の並び:", len(banned), flush=True)
     os.makedirs(args.out, exist_ok=True)
     writers = {s: Writer(args.out, s) for s in ("train", "dev", "test")}
     total = {}
-    pool = Pool(args.workers, initializer=_init, initargs=(banned,))
+    pool = Pool(args.workers, initializer=_init, initargs=(banned, opts))
     try:
         for i, (rec, stats) in enumerate(pool.imap_unordered(work, docs(sources), chunksize=32)):
             for k, v in stats.items():
@@ -200,7 +264,8 @@ def main():
             w.close()
         print("合計", total, {s: w.n for s, w in writers.items()}, flush=True)
         with open(os.path.join(args.out, "stats.json"), "w", encoding="utf-8") as f:
-            json.dump({"total": total, "docs": {s: w.n for s, w in writers.items()}}, f, ensure_ascii=False)
+            json.dump({"total": total, "docs": {s: w.n for s, w in writers.items()},
+                       "options": {k: v for k, v in vars(args).items() if k != "source"}}, f, ensure_ascii=False)
 
 
 if __name__ == "__main__":
