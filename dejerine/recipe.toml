@@ -1,9 +1,12 @@
-# Dejerine v2 のレシピ(v1 から nwc2010 と WARP の PDF(e0)を全部取るように変えた)。出典・比率・掃除の閾値をすべてここで決める。
+# Dejerine v3 のレシピ。出典・比率・掃除の閾値をすべてここで決める。
+# v3 で変えたこと(v2 から): 話し言葉の出典(web_casual: Web 系から話し言葉らしい文書を選ぶ、会話コーパス 2 つ)を足した。
+# 評価データとの重なりの除去で、文脈にだけ出る決まり文句(decontam_common_docs 以上の文書に出る並び)を使わないようにした。
+# MCK-Bench を除外に足した。
 # 変えたら version を上げる(同じ version の出力は同じレシピから作られたものだけにする)。
 # パスはすべて data/ からの相対パス。
 
 name = "Dejerine"
-version = "2"
+version = "3"
 seed = 20261102
 
 # 混ぜ方
@@ -19,6 +22,7 @@ min_hiragana = 0.05          # ひらがなの割合の下限(商品一覧・名
 max_dup_lines = 0.3          # 文書の中で同じ行(10 字以上)が占める割合の上限
 boiler_min_docs = 30         # Web 系の出典で、これだけの文書に出てくる行は定型文として消す
 decontam_ngram = 13          # 評価データと、空白を除いて 13 文字続けて同じ文は消す
+decontam_common_docs = 50    # 評価データの文脈にだけ出る並びで、これだけの文書に出るもの(決まり文句)は除外に使わない
 
 [llmjp]
 repo = "https://gitlab.llm-jp.nii.ac.jp/datasets/llm-jp-corpus-v4"
@@ -39,6 +43,17 @@ kind = "segments"
 [[decontam]]
 path = "fineweb2-test/all.jsonl"
 kind = "segments"
+# MCK-Bench(作成中)。p1 は人手確認済みの 232 文、phase2 は確認前の 602 文(どちらも文脈ごと除く)
+[[decontam]]
+path = "mck/MCK-p1/items.jsonl"
+kind = "jsonl"
+fields = ["answers"]
+context_fields = ["context"]
+[[decontam]]
+path = "mck/phase2/items.jsonl"
+kind = "jsonl"
+fields = ["text", "answers"]
+context_fields = ["context"]
 
 # 出典。ratio は文字数での割合(合計 1)。priority は重複したときにどちらを残すか(小さいほど優先)。
 # sample_files は LLM-jp から何ファイルを無作為に取るか(省くと全部)。量の多い出典は一部だけ取るので、
@@ -48,7 +63,7 @@ kind = "segments"
 
 [[source]]
 name = "fineweb2"
-ratio = 0.25
+ratio = 0.20
 priority = 9
 license = "ODC-BY-1.0"
 license_note = "Common Crawl の利用規約にも従う"
@@ -59,7 +74,7 @@ boilerplate = true
 
 [[source]]
 name = "ja_cc"
-ratio = 0.20
+ratio = 0.17
 priority = 8
 license = "ODC-BY-1.0"
 license_note = "Common Crawl の利用規約にも従う"
@@ -70,7 +85,7 @@ boilerplate = true
 
 [[source]]
 name = "nwc2010"
-ratio = 0.17
+ratio = 0.15
 priority = 7
 license = "CC-BY-4.0"
 kind = "llmjp"
@@ -135,10 +150,46 @@ max_dup_lines = 1.0          # 法令は附則などの同じ行が正当に繰�
 
 [[source]]
 name = "patent"
-ratio = 0.04
+ratio = 0.037
 priority = 6
 license = "CC-BY-4.0"
 kind = "llmjp"
 paths = [{ path = "ja/ja_patent", sample_files = 5 }]
 max_dup_lines = 1.0          # 特許は請求項の言い回しが正当に繰り返す
 max_epochs = 1
+
+# 話し言葉(v3)。kind = "casual" は自分の入力を持たず、from の出典の文書(重複除去の後)のうち話し言葉らしさ
+# (dejerine/casual.py)が min_casual 以上のものを親から外して集める。ライセンスは文書ごとに親のもの。
+[[source]]
+name = "web_casual"
+ratio = 0.10
+priority = 9
+license = "CC-BY-4.0 / ODC-BY-1.0"
+license_note = "文書ごとに親の出典(nwc2010 は CC BY 4.0、fineweb2・ja_cc は ODC-BY と Common Crawl の利用規約)"
+kind = "casual"
+from = ["nwc2010", "ja_cc", "fineweb2"]
+min_casual = 0.25
+
+# 会話コーパス(v3)。人どうしの雑談と用件の対話。小さいので繰り返す(max_epochs まで)。
+# best_effort: 全体の量を決めない(足りなければ繰り返しの上限まで使い、比率を下回る)
+[[source]]
+name = "realpersonachat"
+ratio = 0.002
+priority = 2
+license = "CC-BY-SA-4.0"
+license_note = "名古屋大学 RealPersonaChat v1.0.0。これを含めて学習した重みは CC BY-SA として扱う"
+kind = "realpersonachat"
+best_effort = true
+urls = ["https://github.com/nu-dialogue/real-persona-chat/archive/refs/tags/v1.0.0.zip"]
+local_files = ["src/real-persona-chat-1.0.0.zip"]
+
+[[source]]
+name = "jmultiwoz"
+ratio = 0.001
+priority = 2
+license = "CC-BY-SA-4.0"
+license_note = "名古屋大学 JMultiWOZ 1.0。これを含めて学習した重みは CC BY-SA として扱う"
+kind = "jmultiwoz"
+best_effort = true
+urls = ["https://github.com/nu-dialogue/jmultiwoz/raw/master/dataset/JMultiWOZ_1.0.zip"]
+local_files = ["src/JMultiWOZ_1.0.zip"]
