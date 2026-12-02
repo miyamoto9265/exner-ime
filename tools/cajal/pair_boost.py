@@ -21,11 +21,14 @@ import argparse, collections, gzip, hashlib, json, os, sys
 CTX_SENTS = 8   # train_werni.cajal_examples が前の文を文脈に使う数
 
 
-def load_groups(paths):
+def load_groups(paths, keep=None):
+    """読み → 組の語の集合。keep を渡すと、取り違え以外の出どころ(src が errors 以外、東京堂など)の組を含む読みを入れる。"""
     g = collections.defaultdict(set)
     for p in paths:
         for x in json.load(open(p, encoding="utf-8")):
             g[x["read"]] |= {x["a"], x["b"]}
+            if keep is not None and x.get("src", "errors") != "errors":
+                keep.add(x["read"])
     return g
 
 
@@ -43,7 +46,8 @@ def hits(doc, groups, whole=()):
 
 
 def count(a):
-    groups = load_groups(a.pairs)
+    keep = set()
+    groups = load_groups(a.pairs, keep)
     cnt = collections.defaultdict(collections.Counter)
     for p in a.files:
         with gzip.open(p, "rt", encoding="utf-8") as f:
@@ -53,7 +57,8 @@ def count(a):
                         cnt[r][w] += 1
         print(p, sum(sum(c.values()) for c in cnt.values()), file=sys.stderr, flush=True)
     json.dump({"pairs": [os.path.basename(p) for p in a.pairs], "files": len(a.files),
-               "groups": {r: sorted(ws) for r, ws in groups.items()}, "counts": cnt},
+               "groups": {r: sorted(ws) for r, ws in groups.items()}, "counts": cnt,
+               "no_holdout": sorted(keep)},
               open(a.out, "w", encoding="utf-8"), ensure_ascii=False)
 
 
@@ -67,7 +72,8 @@ def plan(a):
     allr = {r: sum(c.values()) for r, c in d["counts"].items()}
     whole = sorted(r for r in allr if allr[r] and pair[r] / allr[r] >= a.min_share)
     n = {r: (allr[r] if r in set(whole) else pair[r]) for r in allr if pair[r]}
-    hold = sorted(r for r in n if held(r, a.seed, a.holdout))
+    # 東京堂などの組を含む読みは全部学習用(残さない)。残すのは取り違えだけから来た読み
+    hold = sorted(r for r in n if r not in set(d.get("no_holdout", ())) and held(r, a.seed, a.holdout))
     use = {r: v for r, v in n.items() if r not in set(hold)}
     ws = set(whole)
     mx = {r: (a.max_rep if r in ws else 1.0) for r in use}
