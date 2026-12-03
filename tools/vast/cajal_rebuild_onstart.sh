@@ -23,7 +23,7 @@ pip install -q -U "huggingface_hub[hf_xet]"
 pip install -q --extra-index-url https://download.pytorch.org/whl/cpu torch==2.12.0 || exit 1
 pip install -q pyopenjtalk-plus==0.4.1.post10 transformers==5.9.0 tokenizers==0.22.2 mecab==0.996.15 unidic-lite==1.0.8 \
   numpy==2.3.4 sentencepiece==0.2.1 safetensors==0.7.0 || exit 1
-[ "$ONNX" = 1 ] && pip install -q onnxruntime
+[ "$ONNX" = 1 ] && { pip install -q onnxruntime==1.20.1 || exit 1; }
 python -c "import torch, transformers, pyopenjtalk, MeCab; print('[onstart] torch', torch.__version__, 'transformers', transformers.__version__)" || exit 1
 python -c "import onnxruntime; print('[onstart] onnxruntime', onnxruntime.__version__)" 2>/dev/null || echo "[onstart] no onnxruntime"
 hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "$CODE" -q || exit 1
