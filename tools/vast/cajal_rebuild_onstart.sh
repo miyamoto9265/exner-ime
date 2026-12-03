@@ -35,8 +35,7 @@ from huggingface_hub import HfApi
 print(' '.join(f.split('/')[-1][6:10] for f in HfApi().list_repo_files('$REPO', repo_type='dataset') if f.startswith('cajal-v1fix/train-')))")
 todo=""; for s in $SHARDS; do case " $done_list " in *" $s "*) ;; *) todo="$todo $s";; esac; done
 echo "[onstart] already done: $done_list"; echo "[onstart] to do:$todo"
-inc=""; for s in $todo; do inc="$inc --include cajal-v1fix-in/train-$s.jsonl.gz"; done
-for s in $CHECK; do inc="$inc --include cajal-v1fix-ref/train-$s.jsonl.gz"; done
+inc=""; for s in $CHECK; do inc="$inc --include cajal-v1fix-ref/train-$s.jsonl.gz"; done
 [ -n "$inc" ] && { hf download "$REPO" --repo-type dataset --local-dir $W/hf $inc -q || exit 1; }
 mkdir -p $W/out
 cores=$(nproc); mem=$(free -g | awk '/Mem/{print $2}')
@@ -47,12 +46,23 @@ logup() { cp $W/onstart.log $W/up.log; hf upload "$REPO" $W/up.log "cajal-v1fix-
 one() {
   s=$1; o=$W/out/train-$s.jsonl.gz
   [ -f $W/STOP ] && return 0
+  # 入力は PC から順に上がってくるので、無ければ 1 分おきに最大 3 時間待つ
+  i=$W/hf/cajal-v1fix-in/train-$s.jsonl.gz
+  for t in $(seq 180); do
+    [ -f $i ] && break
+    hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "cajal-v1fix-in/train-$s.jsonl.gz" -q >/dev/null 2>&1
+    [ -f $i ] || sleep 60
+  done
+  [ -f $i ] || { echo "[onstart] $(date -u) NO INPUT $s"; return 0; }
   python $C/cajal_shard.py $W/hf/cajal-v1fix-in/train-$s.jsonl.gz $o > $W/out/log-$s.txt 2>&1 || { echo "[onstart] $(date -u) FAILED $s"; tail -5 $W/out/log-$s.txt; return 0; }
   case " $CHECK " in *" $s "*)
+    # 文書ごとに比べ、違う文書が 0.1% を超えたら止める(CPU の違いで読み分けモデルの境目の判定がまれに変わりうる)
     if python -c "
 import gzip,sys
-a=gzip.open('$o','rb').read(); b=gzip.open('$W/hf/cajal-v1fix-ref/train-$s.jsonl.gz','rb').read()
-sys.exit(0 if a==b else 1)"; then echo "[onstart] $(date -u) CHECK $s identical to the PC output"
+a=gzip.open('$o','rt').read().splitlines(); b=gzip.open('$W/hf/cajal-v1fix-ref/train-$s.jsonl.gz','rt').read().splitlines()
+d=sum(x!=y for x,y in zip(a,b))+abs(len(a)-len(b))
+print('[onstart] CHECK $s docs', len(a), len(b), 'differing', d)
+sys.exit(0 if d <= len(b)*0.001 else 1)"; then echo "[onstart] $(date -u) CHECK $s matches the PC output"
     else
       echo "[onstart] $(date -u) CHECK $s DIFFERS from the PC output; stopping"; touch $W/STOP
       echo x > $W/mm; hf upload "$REPO" $W/mm "cajal-v1fix-logs/MISMATCH-$s" --repo-type dataset -q; pkill -f cajal_shard.py; pkill -f build_data.py
