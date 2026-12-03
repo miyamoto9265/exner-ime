@@ -46,6 +46,8 @@ logup() { cp $W/onstart.log $W/up.log; hf upload "$REPO" $W/up.log "cajal-v1fix-
 one() {
   s=$1; o=$W/out/train-$s.jsonl.gz
   [ -f $W/STOP ] && return 0
+  # 再起動で呼ばれたとき: 出力がもう出来ていれば作り直さず、アップロードだけやり直す
+  if [ -f $o ] && [ -f $W/out/stats-train-$s.json ] && gzip -t $o 2>/dev/null; then echo "[onstart] $(date -u) reuse $s"; up $s; return 0; fi
   # 入力は PC から順に上がってくるので、無ければ 1 分おきに最大 3 時間待つ
   i=$W/hf/cajal-v1fix-in/train-$s.jsonl.gz
   for t in $(seq 180); do
@@ -69,14 +71,19 @@ sys.exit(0 if d <= len(b)*0.001 else 1)"; then echo "[onstart] $(date -u) CHECK 
       return 0
     fi;;
   esac
-  for t in 1 2 3 4 5; do
-    hf upload "$REPO" $o "cajal-v1fix/train-$s.jsonl.gz" --repo-type dataset -q >/dev/null 2>&1 && \
-    hf upload "$REPO" $W/out/stats-train-$s.json "cajal-v1fix/stats-train-$s.json" --repo-type dataset -q >/dev/null 2>&1 && break
-    sleep $((t * 30))
-  done
-  echo "[onstart] $(date -u) done $s ($(du -h $o | cut -f1))"
+  up $s
 }
-export -f one; export W C REPO CHECK
+# 出力と stats を 1 コミットで上げる（HF のコミット数の上限に当たりにくくする）。失敗したら最大約 2 時間待ちながらやり直す
+up() {
+  s=$1; o=$W/out/train-$s.jsonl.gz; d=$W/up-$s; rm -rf $d; mkdir -p $d
+  ln $o $d/train-$s.jsonl.gz; ln $W/out/stats-train-$s.json $d/stats-train-$s.json
+  for t in 1 2 3 4 5 6 7 8; do
+    hf upload "$REPO" $d cajal-v1fix --repo-type dataset -q >/dev/null 2>&1 && { rm -rf $d; echo "[onstart] $(date -u) done $s ($(du -h $o | cut -f1))"; return 0; }
+    sleep $((t * 120))
+  done
+  echo "[onstart] $(date -u) UPLOAD FAILED $s"
+}
+export -f one up; export W C REPO CHECK
 printf "%s\n" $todo | xargs -P $NP -I{} bash -c 'one {}'
 kill $HB
 if [ -f $W/STOP ]; then echo "[onstart] $(date -u) stopped"; else echo "[onstart] $(date -u) ALL DONE"; echo ok > $W/ok; hf upload "$REPO" $W/ok "cajal-v1fix-logs/DONE-$TAG" --repo-type dataset -q; fi
