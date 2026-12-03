@@ -432,10 +432,42 @@ def cajal_examples(doc, i, rng, max_ctx, max_reading, mode, weights):
 NUM_TEN = re.compile(r"[十0-9０-９]")
 
 
+def load_read_var(path):
+    """どちらの読みもある語の表(tools/cajal/read_var.json: [{"surf", "a", "b", "p"}])を 表記 → {読み: (別の読み, 割合)} に。"""
+    t = {}
+    for x in json.load(open(path, encoding="utf-8")):
+        t.setdefault(x["surf"], {})[x["a"]] = (x["b"], x["p"])
+        t[x["surf"]][x["b"]] = (x["a"], x["p"])
+    return t
+
+
+def vary_readings(sents, i, rng, table):
+    """sents[i] と sents[i+1](split_examples が続けて使うことがある)で、表の語の読みを語の位置ごとに割合で別の読みに替える。
+    読みの文字列の部分置換ではなく、表記と読みが両方一致する語だけを替える。替えるものが無ければ sents をそのまま返す。"""
+    out = None
+    for j in (i, i + 1):
+        if j >= len(sents) or not sents[j][1]:
+            continue
+        sw, rw = sents[j][0].split("|"), sents[j][1].split("|")
+        if len(sw) != len(rw):
+            continue
+        ch = False
+        for k, (w, r) in enumerate(zip(sw, rw)):
+            alt = table.get(w, {}).get(r)
+            if alt and rng.random() < alt[1]:
+                rw[k], ch = alt[0], True
+        if ch:
+            if out is None:
+                out = list(sents)
+            out[j] = [sents[j][0], "|".join(rw)]
+    return out or sents
+
+
 class Stream(torch.utils.data.IterableDataset):
     def __init__(self, paths, batch, seed, tok, noisy_draft, max_ctx=CTX_CHARS, ctx_tokens=MAX_CTX, resume=None,
                  max_reading=MAX_READING, split_long=False, cajal="", cajal_weights=None, easy_keep=1.0, juu_var=0.0,
-                 examples=False, distill_temp=1.0, hard_pairs=None, soft_pairs=None):
+                 examples=False, distill_temp=1.0, hard_pairs=None, soft_pairs=None, read_var=None):
+        self.read_var = read_var
         self.hard_pairs = hard_pairs
         self.soft_pairs = soft_pairs
         self.examples, self.distill_temp = examples, distill_temp
@@ -490,8 +522,11 @@ class Stream(torch.utils.data.IterableDataset):
                             for _ in range(int(k) + (rng.random() < k - int(k))):
                                 # 組の文(must)は、組の語が変換範囲に入る例が出るまで切り方を 4 回まで引き直す
                                 for _try in range(4 if must is not None else 1):
-                                    exs = (cajal_examples(doc, i, rng, self.max_ctx, self.max_reading, self.cajal, self.cajal_weights)
-                                           if self.cajal else examples_of(sents, i, rng, self.max_ctx, self.max_reading, self.split_long))
+                                    # どちらの読みもある語(--read-var)は、例を作るたびに語の位置ごとに読みを割合で替える
+                                    sv = vary_readings(sents, i, rng, self.read_var) if self.read_var else sents
+                                    exs = (cajal_examples(doc if sv is sents else dict(doc, sents=sv), i, rng, self.max_ctx,
+                                                          self.max_reading, self.cajal, self.cajal_weights)
+                                           if self.cajal else examples_of(sv, i, rng, self.max_ctx, self.max_reading, self.split_long))
                                     if must is not None:
                                         exs = [ex for ex in exs if any(w in ex[2] and r in ex[1] for w, r in must[i] or ())]
                                         if exs:
@@ -724,6 +759,8 @@ def main():
                     help="難しい語(文書の hard)が変換範囲に入らない例を使う割合。1 で全部使う(選ばない)")
     ap.add_argument("--juu-var", type=float, default=0.0,
                     help="表記に十か数字がある例で、読みの「じゅっ」をこの割合で「じっ」に替える(40点 よんじってん 等)")
+    ap.add_argument("--read-var", default="",
+                    help="どちらの読みもある語の表(tools/cajal/read_var.json)。学習の例で、語ごとの割合で読みをもう一方に替える")
     ap.add_argument("--cajal", default="", choices=["", "mecab", "ojt", "excl"],
                     help="Cajal 形式のデータを Cajal の切り方で使う。値は読みの選び方(cajal_examples を参照)")
     ap.add_argument("--score-reg", type=float, default=0.0,
@@ -841,7 +878,8 @@ def main():
                                                 max_reading=args.max_reading, split_long=args.split_long,
                                                 cajal=args.cajal, cajal_weights=cajal_weights, easy_keep=args.easy_keep,
                                                 juu_var=args.juu_var, examples=args.examples,
-                                                distill_temp=args.distill_temp, hard_pairs=hard_pairs, soft_pairs=soft_pairs),
+                                                distill_temp=args.distill_temp, hard_pairs=hard_pairs, soft_pairs=soft_pairs,
+                                                read_var=load_read_var(args.read_var) if args.read_var else None),
                                          batch_size=None, num_workers=args.workers,
                                          persistent_workers=args.workers > 0,
                                          prefetch_factor=4 if args.workers else None)
