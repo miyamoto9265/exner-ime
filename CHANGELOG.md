@@ -15,7 +15,7 @@
   - 記号のキーは、前面のアプリのキーボード配列（JIS・US）で文字にする。テンキーはこれまでどおりそのままアプリに渡す
 - z と組み合わせる記号を足した（zh ←、zj ↓、zk ↑、zl →、z- 〜、z. …、z, ‥、z/ ・、z[ 『、z] 』。Google 日本語入力と同じ）
 - 日付・時刻の候補も、記号と同じく 3 番目あたりに出すようにした（これまでは後ろ）
-- アプリのアイコンを、旧名 Sakiyomi の「さ」から Exner の「E」にした
+- アプリのアイコンを、前の名前の頭文字「さ」から Exner の「E」にした
 - 記号の辞書は `python tools/make_symbols.py` で Mozc（BSD 3-Clause License）のデータから作る（`assets/symbols.json`）
 
 ## 0.4.0 — 2026-11-10
@@ -71,7 +71,7 @@
 
 ## 0.3.0 — 2026-10-28
 
-名前を **Exner IME** に変えました（由来は脳の書字中枢「Exner's area」）。旧名 Sakiyomi の設定・学習データは引き継ぎません。
+名前を **Exner IME** に変えました（由来は脳の書字中枢「Exner's area」）。前の名前のときの設定・学習データは引き継ぎません。
 
 - AI による並べ替えを、この PC の中だけで行うようにした。OpenAI Decisions API は使わなくなり、API キーの設定もなくなった。入力した文章を外部に送ることはない
 - 並べ替えには、言語モデル **exner-rerank-gpt2-small-ja-int8** を使う。rinna/japanese-gpt2-small（MIT License）を変換候補の比較でファインチューニングし、int8 にしたもの。rinna 社の公式モデルではない。インストーラに同梱した（約 160MB）
