@@ -46,7 +46,7 @@ W=${WORKDIR:-/workspace}; mkdir -p $W && cd $W
 exec > >(tee -a $W/onstart.log) 2>&1
 echo "[onstart] $(date -u) start $RUN ($STEPS steps); $(nproc) cores; $(free -g | awk '/Mem/{print $2}') GB RAM"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
-pip install -q -U "huggingface_hub[hf_xet]"
+pip install -q -U "huggingface_hub[hf_xet]>=1.5,<2.0"  # transformers 5.9 needs <2.0 (a restart would otherwise keep 2.x)
 # 進み具合: 10 分ごとに小さな JSON を HF runs/$RUN/progress.json に置く(準備中から。ページはこれを写して表示する)
 hf download "$REPO" code/werni/progress.py --repo-type dataset --local-dir $W/boot -q
 mkdir -p $W/out/$RUN
@@ -89,7 +89,8 @@ sync_up() {
 }
 ulimit -n 1048576 2>/dev/null || ulimit -n $(ulimit -Hn)
 echo "[onstart] $(date -u) training with $NW workers"
-( cd $W/code && PYTHONIOENCODING=utf-8 python tools/train_werni.py --data $W/hf/$DATA --out $O \
+# the base model (sbintuitions/modernbert-ja-310m) is fetched from HF at start: without xet too (EU hosts)
+( cd $W/code && HF_HUB_DISABLE_XET=${DL_NO_XET:-1} PYTHONIOENCODING=utf-8 python tools/train_werni.py --data $W/hf/$DATA --out $O \
     --steps $STEPS --batch $BATCH --seed $SEED --lr $LR --init $W/hf/$INIT --head-lr $HEAD_LR --draft-bias 10 --noisy-draft 0.3 \
     --workers $NW --ema 0.9998 --eval-every 5000 --save-every 5000 ${KEEP_AT:+--keep-at $KEEP_AT} ${KEEP_STATE_AT:+--keep-state-at $KEEP_STATE_AT} --resume \
     --ctx-tokens 48 --ctx-chars 64 --score-reg 1e-4 --max-reading 20 --split-long --juu-var $JUU_VAR \
