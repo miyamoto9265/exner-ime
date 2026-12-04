@@ -29,8 +29,8 @@ def save(name, char, bg):
 
 if __name__ == "__main__":
     os.makedirs(OUT, exist_ok=True)
-    save("app.ico", "さ", ACCENT)
+    save("app.ico", "E", ACCENT)  # Exner の E
     save("tray_on.ico", "あ", ACCENT)
     save("tray_off.ico", "A", GREY)
-    tile(256, "さ", ACCENT).save(os.path.join(OUT, "app.png"))
+    tile(256, "E", ACCENT).save(os.path.join(OUT, "app.png"))
     print("icons written to", OUT)
