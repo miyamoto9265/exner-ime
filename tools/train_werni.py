@@ -794,6 +794,14 @@ def main():
                     help="取り違えの組の方針 pair_policy.json。label skip(好みの組)は、学習でどちらの語を出しても正解にする。"
                          "dev の正解率の数え方は変えない")
     ap.add_argument("--warmup", type=int, default=-1, help="学習率を 0 から上げる歩数。負なら --steps の 5%%")
+    ap.add_argument("--schedule", choices=("linear", "wsd"), default="linear",
+                    help="学習率の形。linear: ウォームアップの後 0 まで直線。wsd: ウォームアップ → 一定 → --decay-start から 0 まで(--decay-shape)")
+    ap.add_argument("--decay-start", type=int, default=-1,
+                    help="wsd で下げ始める歩数。負なら --steps の 9 割。再開のときに変えてもその値で計算し直す")
+    ap.add_argument("--decay-shape", choices=("sqrt", "linear"), default="sqrt",
+                    help="wsd の下げる区間の形。sqrt: 頂点 ×(1 − √進んだ割合)(Hägele ら 2024)。linear: 直線")
+    ap.add_argument("--keep-state-at", default="",
+                    help="この歩数(カンマ区切り)の再開用の状態を step<N>-train_state.pt として残す(そこから枝を回すため)")
     ap.add_argument("--init", default="", help="前の学習の重み(model.pt)から始める。データの順を変えるため --seed も変える")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
@@ -821,7 +829,22 @@ def main():
     opt = torch.optim.AdamW([{"params": enc_params, "lr": args.lr}, {"params": head_params, "lr": args.head_lr}],
                             weight_decay=0.01)
     warmup = lambda steps: args.warmup if args.warmup >= 0 else int(steps * 0.05)
-    sched = get_linear_schedule_with_warmup(opt, warmup(args.steps), args.steps)
+    if args.schedule == "wsd":
+        # 倍率は引数だけから決まる(状態には歩数と基準の学習率だけが入る)ので、再開で --steps・--decay-start を変えてよい
+        w_n, total = warmup(args.steps), args.steps
+        d0 = args.decay_start if args.decay_start >= 0 else int(total * 0.9)
+
+        def wsd(step):
+            if step < w_n:
+                return step / max(1, w_n)
+            if step < d0:
+                return 1.0
+            frac = min(1.0, (step - d0) / max(1, total - d0))
+            return 1.0 - math.sqrt(frac) if args.decay_shape == "sqrt" else 1.0 - frac
+        sched = torch.optim.lr_scheduler.LambdaLR(opt, wsd)
+        print(f"学習率: WSD(ウォームアップ {w_n} 歩、{d0} 歩から {total} 歩で 0 まで {args.decay_shape} で下げる)", flush=True)
+    else:
+        sched = get_linear_schedule_with_warmup(opt, warmup(args.steps), args.steps)
     os.makedirs(args.out, exist_ok=True)
     state_path = os.path.join(args.out, "train_state.pt")
     ema = [p.detach().float().clone() for p in model.parameters()] if args.ema else None
@@ -838,7 +861,11 @@ def main():
         print(f"{start} 歩目から再開(dev 最高 {best:.1%}、読んだ位置 {resume})", flush=True)
         # 保存時の --steps(古い状態には無いので --steps-was を使う)。すでに新しい終点でつないだ状態からの再開なら何もしない
         steps_was = st.get("steps", args.steps_was or args.steps)
-        if steps_was != args.steps:
+        if args.schedule == "wsd":
+            for g, b in zip(opt.param_groups, sched.base_lrs):  # 今の引数の形で今の学習率を計算し直す(歩数は進めない)
+                g["lr"] = b * sched.lr_lambdas[0](sched.last_epoch)
+            print(f"今の学習率 {[g['lr'] for g in opt.param_groups]}", flush=True)
+        elif steps_was != args.steps:
             # 元の直線での今の学習率 / 新しい直線での今の学習率 の比で基準を縮め、学習率を連続にする
             warm_old, warm_new = warmup(steps_was), warmup(args.steps)
             f_old = max(0.0, (steps_was - start) / max(1, steps_was - warm_old))
@@ -857,6 +884,7 @@ def main():
         acc, draft_acc = evaluate(model, coll, dev_exs[:200], dev)
         print(f"学習前 dev {acc:.1%}(下書きのまま {draft_acc:.1%}、{len(dev_exs)} 文中 200 文)", flush=True)
     keep_at = {int(x) for x in args.keep_at.split(",") if x}
+    keep_state_at = {int(x) for x in args.keep_state_at.split(",") if x}
     params = list(model.parameters())
 
     names = [n for n, _ in model.named_parameters()]
@@ -959,9 +987,13 @@ def main():
             save(f"step{step}-last.pt", model.state_dict())
             if ema is not None:
                 save(f"step{step}-ema.pt", ema_state())
-        if args.save_every and (step % args.save_every == 0 or step == args.steps):
-            save("train_state.pt", {"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "steps": args.steps,
-                                    "ema": ema, "step": step, "best": best, "pos": pos})
+        if args.save_every and (step % args.save_every == 0 or step == args.steps) or step in keep_state_at:
+            state = {"model": model.state_dict(), "opt": opt.state_dict(), "sched": sched.state_dict(), "steps": args.steps,
+                     "ema": ema, "step": step, "best": best, "pos": pos}
+            if args.save_every and (step % args.save_every == 0 or step == args.steps):
+                save("train_state.pt", state)
+            if step in keep_state_at:
+                save(f"step{step}-train_state.pt", state)
         if step >= args.steps:
             break
     if ema is not None:
