@@ -74,6 +74,7 @@ Werni のモデルはインストーラーに入れず、`%LOCALAPPDATA%\Exner I
 |---|---|
 | `tip/` | TSF の DLL（C++） |
 | `src/exner/` | IME の本体（Python）。変換、Werni の実行部（`werni.py`、numpy ＋ ONNX Runtime）、候補ウィンドウ、設定、変換の記録 |
+| `assets/symbols.json`、`tools/make_symbols.py` | 記号・絵文字・顔文字・単漢字の候補（Mozc のデータから作る。BSD 3-Clause） |
 | `packaging/`、`build.ps1` | PyInstaller と Inno Setup でインストーラーを作る |
 | `tests/` | 単体テスト |
 | `dejerine/` | 事前学習用データセット Dejerine を作るコード（[README](dejerine/README.md)） |
