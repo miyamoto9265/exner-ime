@@ -16,7 +16,7 @@ pair_boost.py plan の "short"(8,000 文に足りない読み)の読みを、MeC
   python tools/cajal/mine_select.py plan.json counts.json out_dir 000_00000.parquet --source-name fineweb2hf
       --license ODC-BY-1.0 --ban eval-13grams-v3.txt.gz
 """
-import argparse, collections, glob, gzip, json, os, re, sys, unicodedata
+import argparse, collections, glob, gzip, json, os, re, sys, time, unicodedata
 from multiprocessing import Pool
 
 import pyarrow as pa
@@ -124,6 +124,7 @@ def main():
     surfaces = sorted({w for r in short for w in counts.get(r, {})})
     print(f"足りない読み {len(short)}、表記 {len(surfaces)}", file=sys.stderr, flush=True)
     os.makedirs(a.out, exist_ok=True)
+    t0 = time.time()
     jobs = []
     for f in a.files:
         b = os.path.basename(f).rsplit(".", 1)[0]
@@ -135,12 +136,13 @@ def main():
             f = f2
         for rg in range(pq.ParquetFile(f).metadata.num_row_groups):
             jobs.append((f, rg, os.path.join(a.out, f"{b}-rg{rg:04d}.parquet")))
+    print(f"jobs {len(jobs)} ready {time.time() - t0:.0f}s", file=sys.stderr, flush=True)
     tot, hit = collections.Counter(), collections.Counter()
     with Pool(a.workers, initializer=_init, initargs=(short, surfaces, a.ctx, a.ban, (a.source_name, a.license))) as p:
         for k, (st, h) in enumerate(p.imap_unordered(_job, jobs)):
             tot.update(st); hit.update(h)
-            if k % 50 == 0:
-                print(k, "/", len(jobs), dict(tot), file=sys.stderr, flush=True)
+            if k % 50 == 0 or k + 1 == len(jobs):
+                print(f"{k + 1} / {len(jobs)} {time.time() - t0:.0f}s load {os.getloadavg()[0]:.1f}", dict(tot), file=sys.stderr, flush=True)
     for f in glob.glob(os.path.join(a.out, "_split-*.parquet")):
         os.remove(f)
     json.dump({"total": tot, "hit": hit, "short": len(short), "surfaces": len(surfaces), "ctx": a.ctx,

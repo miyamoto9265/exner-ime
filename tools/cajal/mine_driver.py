@@ -35,6 +35,12 @@ def main():
         from huggingface_hub import HfApi, hf_hub_download
         hf = sorted(f.path for f in HfApi().list_repo_tree(a.hf_repo, a.hf_dir, repo_type="dataset") if f.path.endswith(".parquet"))
         jobs += [("hf", f) for f in hf[:a.hf_max or None]]
+    try:
+        quota = open("/sys/fs/cgroup/cpu.max").read().strip()
+    except OSError:
+        quota = "?"
+    print(f"[driver] cpus {os.cpu_count()} affinity {len(os.sched_getaffinity(0))} cgroup cpu.max {quota}; "
+          f"{len(jobs)} files, {len(st['done'])} done", flush=True)
     dl_dir = os.path.join(a.out, "dl")
     fetched = {}
 
@@ -78,9 +84,9 @@ def main():
         if a.ban:
             cmd += ["--ban", a.ban]
         t0 = time.time()
-        r = subprocess.run(cmd, stderr=subprocess.PIPE, text=True)
+        r = subprocess.run(cmd)  # mine_select の途中経過(標準エラー)はそのままログへ
         if r.returncode:
-            print(r.stderr[-2000:], file=sys.stderr); sys.exit(f"mine_select failed on {name}")
+            sys.exit(f"mine_select failed on {name}")
         m = json.load(open(os.path.join(sub, "MINE.json"), encoding="utf-8"))
         for rd, n in m["hit"].items():
             st["need"][rd] = st["need"].get(rd, 0) - n
