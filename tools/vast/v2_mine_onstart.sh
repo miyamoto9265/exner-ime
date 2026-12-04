@@ -42,8 +42,24 @@ M=$W/v2-mine; CB=$W/cajal-build-v1fix/cajal-build-v1fix
 f=$(find $W/mozc-dict-v3 -name "dictionary*.txt" | head -1); [ -n "$f" ] || fail "no mozc dictionary"; MOZC=$(dirname "$f")
 echo "[mine] mozc dictionary: $MOZC ($(ls $MOZC | wc -l) files)"
 export PYTHONUTF8=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false
-# 0. 読み付けが PC と同じになるか
+# CPU が本当に使えるか(1 プロセスと全コアで同じ計算をして速さを比べる)
+python - <<'PYEOF'
+import os, time
+from multiprocessing import Pool
+def burn(_):
+    t = time.time(); x = 0
+    for i in range(20_000_000): x += i * i
+    return time.time() - t
+one = burn(0); n = os.cpu_count(); t = time.time()
+with Pool(n) as p: ts = p.map(burn, range(n * 2))
+print(f"[mine] cpu check: 1 proc {one:.2f}s/job; {n} procs {2 * n} jobs in {time.time() - t:.2f}s "
+      f"(ideal {2 * one:.2f}s), load {os.getloadavg()}", flush=True)
+try: print("[mine] cgroup cpu.max", open("/sys/fs/cgroup/cpu.max").read().strip(), flush=True)
+except OSError: pass
+PYEOF
+# 0. 読み付けが PC と同じになるか(再起動のときは済んでいれば飛ばす)
 mkdir -p $W/chk
+if [ ! -f $W/chk/ok ]; then
 python - $W/hf/dejerine-v3-raw $W/chk/raw.parquet $CHECK_DOCS <<'EOF' || fail check-input
 import glob, sys, pyarrow.parquet as pq
 f = sorted(glob.glob(sys.argv[1] + "/*.parquet"))[0]
@@ -62,9 +78,10 @@ diff = [k for k in a if a[k] != b.get(k)]
 print("[mine] check: docs", len(a), "found on PC", len(b), "differing", len(diff), diff[:3])
 sys.exit(0 if len(b) >= 0.99 * len(a) and len(diff) <= 0.001 * len(a) else 1)
 EOF
+echo ok > $W/chk/ok; fi
 echo "[mine] $(date -u) reading step matches the PC"; logup
 # 1. 抜き出す
-( while sleep 1200; do logup; done ) & HB=$!
+( while sleep 600; do logup; done ) & HB=$!
 python $M/tools/cajal/mine_driver.py $W/hf/$OUT/plan.json $W/hf/$OUT/counts.json $W/sel --local $W/hf/dejerine-v3-pool-rest/*.parquet \
   --hf-repo HuggingFaceFW/fineweb-2 --hf-dir data/jpn_Jpan/train --hf-max $HF_MAX --ban $W/hf/code/eval-13grams-v3.txt.gz \
   --need-factor $NEED_FACTOR --workers $(nproc) || fail select
