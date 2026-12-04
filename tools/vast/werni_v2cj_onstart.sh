@@ -47,6 +47,12 @@ exec > >(tee -a $W/onstart.log) 2>&1
 echo "[onstart] $(date -u) start $RUN ($STEPS steps); $(nproc) cores; $(free -g | awk '/Mem/{print $2}') GB RAM"
 nvidia-smi --query-gpu=name,memory.total --format=csv,noheader
 pip install -q -U "huggingface_hub[hf_xet]"
+# 進み具合: 10 分ごとに小さな JSON を HF runs/$RUN/progress.json に置く(準備中から。ページはこれを写して表示する)
+hf download "$REPO" code/werni/progress.py --repo-type dataset --local-dir $W/boot -q
+mkdir -p $W/out/$RUN
+( while true; do python $W/boot/code/werni/progress.py $RUN $W/out/$RUN $W/onstart.log $W/progress.json 2>>$W/progress.err \
+    && hf upload "$REPO" $W/progress.json "runs/$RUN/progress.json" --repo-type dataset -q >/dev/null 2>&1; sleep 600; done ) &
+PROG_PID=$!
 pip uninstall -y -q torchvision torchaudio  # built for the image torch; transformers fails to import them with the newer torch
 pip install -q --extra-index-url https://download.pytorch.org/whl/cu126 torch==2.12.0 transformers==5.9.0 tokenizers==0.22.2 mecab-python3 unidic-lite mozcpy==0.3.0 numpy==2.3.4
 python -c "import torch, transformers; print('[onstart] torch', torch.__version__, 'transformers', transformers.__version__)" || exit 1
@@ -104,3 +110,5 @@ else  # a crash leaves no DONE, so a restart resumes
   hf upload "$REPO" $O/EXIT "runs/$RUN/FAILED" --repo-type dataset -q
 fi
 echo "[onstart] $(date -u) $RUN $(cat $O/EXIT) ALL DONE"
+kill $PROG_PID 2>/dev/null; python $W/boot/code/werni/progress.py $RUN $O $W/onstart.log $W/progress.json \
+  && hf upload "$REPO" $W/progress.json "runs/$RUN/progress.json" --repo-type dataset -q
