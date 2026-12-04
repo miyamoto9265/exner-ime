@@ -60,12 +60,13 @@ EOF
 python3 $P plan $D/counts.json $D/plan.json --per-group $PER_GROUP --holdout 0.2 --seed 1 || fail plan
 # 3. 組の文のファイルを 30 個（ワーカー w は Cajal の w, w+30, w+60 番目と boost の w 番目を読む。入力も同じ組で作る）
 mkdir -p $W/b
-shards=($(ls $D/train-*.jsonl.gz))
+shards=($(ls $D/train-*.jsonl.gz)); pids=""
 for k in $(seq 0 $((NB - 1))); do
   ( python3 $P build $D/plan.json $W/b/$k ${shards[$k]} ${shards[$((k + 30))]} ${shards[$((k + 60))]} --files 1 2> $W/st/build-$k.log \
     && mv $W/b/$k/boost-0000.jsonl.gz $D/train-b$(printf %03d $k).jsonl.gz && mv $W/b/$k/BOOST.json $D/BOOST-b$(printf %03d $k).json ) &
+  pids="$pids $!"
 done
-wait
+wait $pids  # 引数なしの wait は exec > >(tee) も待って止まる
 nb=$(ls $D/train-b*.jsonl.gz | wc -l); [ "$nb" = $NB ] || fail "built $nb boost files"
 python3 - $D <<'EOF'
 import json, glob, sys, collections
