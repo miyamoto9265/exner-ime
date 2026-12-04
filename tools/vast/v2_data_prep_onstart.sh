@@ -28,7 +28,7 @@ n=$(ls $W/hf/cajal-v1fix/train-*.jsonl.gz | wc -l); echo "[prep] $(date -u) down
 [ "$n" = 90 ] || fail "expected 90 shards, got $n"
 rm -rf $W/code && mkdir -p $W/code && tar -xzf $W/hf/$CODE -C $W/code || fail untar
 C=$W/code
-D=$W/out/$OUT; mkdir -p $D $W/st
+D=$W/out/$OUT; rm -rf $W/out $W/st $W/b; mkdir -p $D $W/st  # 再起動のときは前の途中の出力を消して作り直す
 # 1. 誤用の修正（修正一覧を 1 つにまとめ、シャードごとに並列で当てる）
 cat $W/hf/$FIXES/*.jsonl.gz > $W/fixes.jsonl.gz
 ls $W/hf/cajal-v1fix/train-*.jsonl.gz | xargs -P $(nproc) -I{} sh -c \
