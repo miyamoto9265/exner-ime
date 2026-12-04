@@ -8,7 +8,7 @@
   python tools/cajal/mine_driver.py plan.json counts.json out_dir --local pool-rest-*.parquet
       --hf-repo HuggingFaceFW/fineweb-2 --hf-dir data/jpn_Jpan/train --ban eval-13grams.txt.gz [--need-factor 1.5]
 """
-import argparse, glob, json, os, subprocess, sys, threading, time
+import argparse, glob, json, os, shutil, subprocess, sys, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -70,6 +70,7 @@ def main():
         need_path = os.path.join(a.out, "need-now.json")
         json.dump(st["need"], open(need_path, "w", encoding="utf-8"), ensure_ascii=False)
         sub = os.path.join(a.out, f"sel-{k:04d}")
+        shutil.rmtree(sub, ignore_errors=True)  # 途中で止まった前回の出力を残さない
         cmd = [sys.executable, os.path.join(HERE, "mine_select.py"), a.plan, a.counts, sub, path, "--need", need_path,
                "--workers", str(a.workers)]
         if kind == "hf":

@@ -16,7 +16,7 @@ pair_boost.py plan の "short"(8,000 文に足りない読み)の読みを、MeC
   python tools/cajal/mine_select.py plan.json counts.json out_dir 000_00000.parquet --source-name fineweb2hf
       --license ODC-BY-1.0 --ban eval-13grams-v3.txt.gz
 """
-import argparse, collections, gzip, json, os, re, sys, unicodedata
+import argparse, collections, glob, gzip, json, os, re, sys, unicodedata
 from multiprocessing import Pool
 
 import pyarrow as pa
@@ -127,6 +127,12 @@ def main():
     jobs = []
     for f in a.files:
         b = os.path.basename(f).rsplit(".", 1)[0]
+        md = pq.ParquetFile(f).metadata
+        if md.num_row_groups < 4 * a.workers and md.num_rows > 20000:
+            # 行グループが少ないと並列にならないので、細かい行グループに書き直してから掘る
+            f2 = os.path.join(a.out, f"_split-{b}.parquet")
+            pq.write_table(pq.read_table(f), f2, row_group_size=max(1000, -(-md.num_rows // (4 * a.workers))))
+            f = f2
         for rg in range(pq.ParquetFile(f).metadata.num_row_groups):
             jobs.append((f, rg, os.path.join(a.out, f"{b}-rg{rg:04d}.parquet")))
     tot, hit = collections.Counter(), collections.Counter()
@@ -135,6 +141,8 @@ def main():
             tot.update(st); hit.update(h)
             if k % 50 == 0:
                 print(k, "/", len(jobs), dict(tot), file=sys.stderr, flush=True)
+    for f in glob.glob(os.path.join(a.out, "_split-*.parquet")):
+        os.remove(f)
     json.dump({"total": tot, "hit": hit, "short": len(short), "surfaces": len(surfaces), "ctx": a.ctx,
                "files": [os.path.basename(f) for f in a.files], "ban": os.path.basename(a.ban)},
               open(os.path.join(a.out, "MINE.json"), "w", encoding="utf-8"), ensure_ascii=False)
