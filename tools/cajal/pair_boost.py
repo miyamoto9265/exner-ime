@@ -11,6 +11,7 @@
   1) 数える:  python pair_boost.py count  counts.json  shard1.jsonl.gz [...]  --pairs hard_pairs_r1.json [more.json ...]
   2) 決める:  python pair_boost.py plan   counts.json  plan.json  --per-group 8000 --holdout 0.2 --seed 1
   3) 作る:    python pair_boost.py build  plan.json  out_dir  shard1.jsonl.gz [...]  --files 30
+  掘った文で足りない読みを埋める: python pair_boost.py topup plan.json mined-counts.json plan-m.json → build plan-m.json ...
 
 出力の文書は Cajal の形(src, doc, sents, cj)に rep と must を足したもの。rep[i] > 0 の文だけから rep[i] 回ずつ例を作り(他は 0)、
 must[i] = [[表記, 読み], ...] の語が変換範囲に入る例だけを使う(train_werni.py の Stream)。文脈に要らない文は ["", None] にして小さくする。
@@ -89,7 +90,7 @@ def plan(a):
             else:
                 hi = c
     rate = {r: min(mx[r], lo / v) for r, v in use.items()}
-    short = {r: lo - v * rate[r] for r, v in use.items() if v * rate[r] < lo}
+    short = {r: lo - v * rate[r] for r, v in use.items() if v * rate[r] < lo - 0.5}   # 浮動小数の誤差で足りない扱いにしない
     plan = {"cap": lo, "target": a.target, "expected": got(lo), "min_share": a.min_share, "max_rep": a.max_rep,
             "whole": [r for r in whole if r in use], "short": short,
             "holdout": hold, "holdout_frac": a.holdout, "seed": a.seed, "rate": rate,
@@ -98,6 +99,24 @@ def plan(a):
     print(json.dumps({k: plan[k] for k in ("cap", "expected")} | {"use": len(use), "holdout": len(hold),
                       "whole": len(plan["whole"]), "short_groups": len(short), "shortfall": sum(short.values())}),
           file=sys.stderr)
+
+
+def topup(a):
+    """掘った文書(mine_select.py → 読み付け → Cajal 段)で、本体の plan の足りない読みを埋める plan を作る。
+    足りない読みだけを、掘った文書での出現の割合 min(max_rep, 足りない量 / 出現) で読みごと抜く(読みの中の比率はそのまま)。"""
+    p = json.load(open(a.plan, encoding="utf-8"))
+    d = json.load(open(a.counts, encoding="utf-8"))
+    short = {r: v for r, v in p["short"].items() if v >= 1}
+    m = {r: sum(d["counts"].get(r, {}).values()) for r in short}
+    rate = {r: min(a.max_rep, short[r] / m[r]) for r in short if m[r]}
+    got = {r: m[r] * rate[r] for r in rate}
+    left = {r: short[r] - got.get(r, 0) for r in short if short[r] - got.get(r, 0) >= 1}
+    out = {"cap": p["cap"], "max_rep": a.max_rep, "whole": sorted(rate), "short": left, "holdout": p["holdout"],
+           "seed": p["seed"], "rate": rate, "groups": {r: p["groups"][r] for r in rate}, "pairs": p["pairs"],
+           "topup_of": os.path.basename(a.plan), "mined": m}
+    json.dump(out, open(a.out, "w", encoding="utf-8"), ensure_ascii=False)
+    print(json.dumps({"short_groups": len(short), "shortfall": sum(short.values()), "filled": sum(got.values()),
+                      "full": sum(1 for r in short if r not in left), "still_short": len(left)}), file=sys.stderr)
 
 
 def build(a):
@@ -154,6 +173,8 @@ if __name__ == "__main__":
     q = sub.add_parser("plan"); q.add_argument("counts"); q.add_argument("out")
     q.add_argument("--target", type=int, default=32_000_000); q.add_argument("--holdout", type=float, default=0.2); q.add_argument("--seed", type=int, default=1)
     q.add_argument("--per-group", type=int, default=0); q.add_argument("--min-share", type=float, default=0.0); q.add_argument("--max-rep", type=float, default=2.0)
+    t = sub.add_parser("topup"); t.add_argument("plan"); t.add_argument("counts"); t.add_argument("out")
+    t.add_argument("--max-rep", type=float, default=2.0)
     b = sub.add_parser("build"); b.add_argument("plan"); b.add_argument("out"); b.add_argument("files_in", nargs="+"); b.add_argument("--files", type=int, default=30)
     a = ap.parse_args()
-    {"count": count, "plan": plan, "build": build}[a.cmd](a)
+    {"count": count, "plan": plan, "topup": topup, "build": build}[a.cmd](a)
