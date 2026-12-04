@@ -165,6 +165,26 @@ def main():
         json.dump(state, f, ensure_ascii=False, indent=1)
     os.replace(state_path + ".tmp", state_path)
     print("完了:", len(todo), "ファイル")
+    fetch_urls(recipe, args.data)
+
+
+def fetch_urls(recipe, data):
+    """LLM-jp 以外で、レシピに url を書いた出典(会話コーパスの zip など)を local_files に取る。
+    取ったものは data/src/URLS.json に URL・バイト数・SHA-256・取得日時を残す。"""
+    state_path = os.path.join(data, "src", "URLS.json")
+    state = json.load(open(state_path, encoding="utf-8")) if os.path.exists(state_path) else {}
+    for src in recipe["source"]:
+        for url, rel in zip(src.get("urls", []), src.get("local_files", [])):
+            dest = os.path.join(data, rel)
+            if not os.path.exists(dest):
+                print(f"{src['name']}: {url}", flush=True)
+                download(url, dest)
+            state[rel] = {"url": url, "bytes": os.path.getsize(dest), "sha256": sha256(dest),
+                          "fetched_at": state.get(rel, {}).get("fetched_at") or
+                          datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S")}
+    os.makedirs(os.path.dirname(state_path), exist_ok=True)
+    with open(state_path, "w", encoding="utf-8") as f:
+        json.dump(state, f, ensure_ascii=False, indent=1)
 
 
 if __name__ == "__main__":
