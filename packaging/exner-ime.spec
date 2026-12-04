@@ -29,6 +29,7 @@ a = Analysis(
            (os.path.join(ROOT, "assets", "app.ico"), "assets"),
            (os.path.join(ROOT, "assets", "tray_on.ico"), "assets"),
            (os.path.join(ROOT, "assets", "tray_off.ico"), "assets"),
+           (os.path.join(ROOT, "assets", "symbols.json"), "assets"),
            (os.path.join(ROOT, "models", "lm"), os.path.join("models", "lm"))] + licenses,
     hiddenimports=["MeCab"],
     excludes=["mozcpy", "medie", "unittest", "pydoc", "xmlrpc", "lib2to3", "distutils", "setuptools"],
