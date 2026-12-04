@@ -56,7 +56,8 @@ PROG_PID=$!
 pip uninstall -y -q torchvision torchaudio  # built for the image torch; transformers fails to import them with the newer torch
 pip install -q --extra-index-url https://download.pytorch.org/whl/cu126 torch==2.12.0 transformers==5.9.0 tokenizers==0.22.2 mecab-python3 unidic-lite mozcpy==0.3.0 numpy==2.3.4
 python -c "import torch, transformers; print('[onstart] torch', torch.__version__, 'transformers', transformers.__version__)" || exit 1
-hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "$CODE" --include "code/werni/hf_prune.py" \
+# xet 経由だと欧州の機で毎秒数 MB に落ちた(ロシア・オランダ)。データの取得だけ従来の HTTP で、並列を増やして取る
+HF_HUB_DISABLE_XET=${DL_NO_XET:-1} hf download "$REPO" --repo-type dataset --local-dir $W/hf --max-workers 16 --include "$CODE" --include "code/werni/hf_prune.py" \
   --include "$DATA/train-*.jsonl.gz" --include "$DATA/dev-*.jsonl.gz" --include "$INIT" || exit 1
 echo "[onstart] $(ls $W/hf/$DATA | wc -l) data files, $(du -sh $W/hf/$DATA | cut -f1)"
 rm -rf $W/code; mkdir -p $W/code && tar -xzf $W/hf/$CODE -C $W/code || exit 1
