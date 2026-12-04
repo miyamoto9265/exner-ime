@@ -15,7 +15,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from . import local_lm, werni
+from . import local_lm, symbols, werni, win32
 from .config import DICT_PATH
 from .history import segment_record, window_title
 from .romaji import Romaji, to_katakana
@@ -27,9 +27,16 @@ VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_F6, VK_F7, VK_F9 = 0x25, 0x26, 0x27, 0x28,
 VK_OEM_3 = 0xC0
 VK_HANKAKU = {0x19, 0xF3, 0xF4}  # 半角/全角キー(キーボードや状態で届くコードが違う)
 SHIFT, CTRL, ALT, WIN, CAPS = 1, 2, 4, 8, 16
-OEM_CHARS = {0xBD: "-", 0xBC: ",", 0xBE: ".", 0xBF: "/", 0xDB: "[", 0xDD: "]"}
-SHIFT_CHARS = {0xBF: "?", 0x31: "!"}
 CONTEXT_CHARS = 200
+
+
+def key_char(vk, shift):
+    """記号のキーの文字。キーボードの配列(JIS・US)で違うので、前面のアプリの配列で決める(テストでは差し替える)。"""
+    return win32.key_char(vk, shift)
+
+
+def is_symbol_key(vk):
+    return 0xBA <= vk <= 0xC0 or 0xDB <= vk <= 0xDF or vk == 0xE2
 
 
 def escape(s):
@@ -54,15 +61,28 @@ PAGE_SIZE = 9  # 候補ウィンドウの 1 ページの候補の数(数字キ�
 
 
 class Segment:
-    def __init__(self, reading, cands):
-        self.reading, self.cands, self.idx = reading, list(cands), 0
-        self.probs, self.touched, self.base_top, self.ai_moved = None, False, cands[0], False
+    """1 つの文節。main は変換の候補(Mozc とモデルの順)、extras は差し込む記号・絵文字など(symbols.Extras)。
+    cands は画面に出す並び(main に extras を差し込み、覚えた変換を先頭にしたもの)。"""
+
+    def __init__(self, reading, cands, now=None):
+        self.reading, self.main, self.idx = reading, list(cands), 0
+        self.extras = symbols.extras(reading, now)
+        self.pinned = None  # 覚えた変換(いつも先頭)
+        self.cands = self.extras.arrange(self.main)
+        self.probs, self.touched, self.base_top, self.ai_moved = None, False, self.cands[0], False
         self.learned = False  # 選び直して覚えた変換がある
         self.mozc_top, self.picks = cands[0], 0  # 辞書の 1 位、候補を動かした回数(記録用)
 
     @property
     def text(self):
         return self.cands[self.idx]
+
+    def note(self, cand):
+        """候補の説明(記号の名前、[全]・[半]、絵文字など)。"""
+        return self.extras.notes.get(cand, "")
+
+    def layout(self):
+        self.cands = self.extras.arrange(self.main, self.pinned)
 
 
 class Engine:
@@ -170,7 +190,7 @@ class Engine:
                 return None
             seg = self.segments[self.focus]
             start = seg.idx // PAGE_SIZE * PAGE_SIZE  # 選んでいる候補のあるページを出す
-            cands = [(i - start + 1, c, i == seg.idx, seg.ai_moved and i == 0)
+            cands = [(i - start + 1, c, i == seg.idx, seg.ai_moved and i == 0, seg.note(c))
                      for i, c in enumerate(seg.cands) if start <= i < start + PAGE_SIZE]
             segs = [(s.text, i == self.focus) for i, s in enumerate(self.segments)] if len(self.segments) > 1 else []
             return {"segs": segs, "cands": cands, "note": self.ai_note, "rect": self.rect,
@@ -206,7 +226,7 @@ class Engine:
         if vk == VK_F9:
             return True
         ch = self.char_of(vk, mods)
-        return ch is not None and not ch.isdigit() and not ch.isupper()  # 数字・大文字はそのまま英数で
+        return ch is not None and not ch.isupper()  # 大文字はそのまま英数で
 
     def on_key(self, vk, mods):
         if not self.wants(vk, mods):
@@ -281,7 +301,8 @@ class Engine:
         elif vk in (VK_F6, VK_F7):
             target = seg.reading if vk == VK_F6 else to_katakana(seg.reading)
             if target not in seg.cands:
-                seg.cands.append(target)
+                seg.main.append(target)
+                seg.layout()
             seg.idx, seg.touched = seg.cands.index(target), True
         elif vk in (VK_RETURN, VK_TAB):
             self.commit()
@@ -297,16 +318,16 @@ class Engine:
 
     @staticmethod
     def char_of(vk, mods):
+        """打った文字(半角)。英字・数字・記号のキーのほかは None。テンキーはそのままアプリに渡す。"""
         shift = bool(mods & SHIFT)
-        if shift and vk in SHIFT_CHARS:
-            return SHIFT_CHARS[vk]
         if 0x41 <= vk <= 0x5A:
             upper = shift != bool(mods & CAPS)
             return chr(vk) if upper else chr(vk).lower()
         if 0x30 <= vk <= 0x39 and not shift:
             return chr(vk)
-        if vk in OEM_CHARS and not shift:
-            return OEM_CHARS[vk]
+        if 0x30 <= vk <= 0x39 or is_symbol_key(vk):
+            ch = key_char(vk, shift)
+            return ch if ch and ch.isascii() and ch.isprintable() and ch != " " else None
         return None
 
     # ---- 変換と AI (結果はキャッシュし、先読みと共有する)
@@ -429,18 +450,18 @@ class Engine:
             best = next(reversed(counts))  # 最後に選んだもの(選ぶたびに辞書の末尾へ移す)
             if best in seg.cands and counts[best] >= LEARN_MIN_PICKS:
                 seg.learned = True
-                seg.cands.remove(best)
-                seg.cands.insert(0, best)
+                seg.pinned = best
+                seg.layout()
         seg.base_top = seg.cands[0]
 
     @staticmethod
     def apply_ai(seg, p):
         current, base = seg.text, seg.base_top
-        seg.cands.sort(key=lambda c: -p.get(c, 0))
+        seg.main.sort(key=lambda c: -p.get(c, 0))
         seg.probs = p
-        if seg.learned:  # 覚えた変換はいつも先頭に残す
-            seg.cands.remove(base)
-            seg.cands.insert(0, base)
+        if seg.learned and seg.pinned is None:
+            seg.pinned = base
+        seg.layout()  # 記号・絵文字は決まった位置に、覚えた変換は先頭に残す
         seg.ai_moved = seg.cands[0] != base
         seg.idx = seg.cands.index(current) if seg.touched else 0
 

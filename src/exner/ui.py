@@ -34,7 +34,8 @@ class CandidateWindow:
             text = tk.Label(row, font=(FONT, 12), fg=INK, bg="#ffffff", anchor="w")
             text.pack(side="left", padx=(0, 4), pady=1)
             mark = tk.Label(row, text="•", font=(FONT, 9), fg=ACCENT, bg="#ffffff")
-            self.rows.append((row, bar, num, text, mark))
+            note = tk.Label(row, font=(FONT, 8), fg=SUBTLE, bg="#ffffff", anchor="e")  # 記号の説明など
+            self.rows.append((row, bar, num, text, mark, note))
         self.footer = tk.Frame(body, bg="#ffffff")
         self.note = tk.Label(self.footer, font=(FONT, 8), fg=SUBTLE, bg="#ffffff", anchor="w")
         self.note.pack(side="left", padx=(9, 6))
@@ -71,12 +72,17 @@ class CandidateWindow:
         else:
             self.segs.pack_forget()
 
-        for i, (row, bar, num, text, mark) in enumerate(self.rows):
+        for i, (row, bar, num, text, mark, note) in enumerate(self.rows):
             if i < len(view["cands"]):
-                n, cand, selected, ai_pick = view["cands"][i]
+                n, cand, selected, ai_pick, desc = view["cands"][i]
                 bg = SELECT_BG if selected else "#ffffff"
-                for w in (row, num, text, mark):
+                for w in (row, num, text, mark, note):
                     w.config(bg=bg)
+                if desc:
+                    note.config(text=desc)
+                    note.pack(side="right", padx=(12, 8))
+                else:
+                    note.pack_forget()
                 bar.config(bg=ACCENT if selected else bg)
                 num.config(text=str(n), fg=ACCENT if selected else SUBTLE)
                 text.config(text=cand)
