@@ -18,12 +18,19 @@ from ctypes import wintypes
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TIPCTL = os.environ.get("E2E_TIPCTL", os.path.join(ROOT, "build", "tip", "tipctl.exe"))
-# (打つキー, 期待する文字)。"^" は半角/全角キー
+# (打つキー, 期待する文字[, Space を押す回数(既定 1)])。"^" は半角/全角キー。記号のキーは JIS 配列
 CASES = [("tesutochuu", "テスト中"),
          ("asitaekimaedetanakasantoau", "明日駅前で田中さんと会う"),
          ("kinoutanakasankaradenwagaatte,", "昨日田中さんから電話があって、"),
-         ("^abc^", "abc")]
+         ("^abc^", "abc"),
+         ("10~20", "10～20", 0),           # 数字と全角の ～ をそのまま確定
+         ("123", "１２３", 2),              # 2 番目が全角の数字
+         ("hidari", "←", 2),               # 「左」の次が ←
+         ("yajirusi", "→", 4),             # 矢印 ← ↑ →
+         ("sushi", "🍣", 6)]               # 絵文字(サロゲートペア)も確定できる
 VK_HANKAKU = 0xF3
+VK_SHIFT = 0x10
+JIS_KEYS = {",": (0xBC,), "~": (VK_SHIFT, 0xDE), ":": (0xBA,), ";": (0xBB,), "-": (0xBD,), ".": (0xBE,)}
 user32 = ctypes.WinDLL("user32")
 try:
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -122,15 +129,17 @@ def main():
         pump(6)
         tipctl("activate")
         pump(10)
-        for i, (keys, want) in enumerate(CASES):
+        for i, (keys, want, *rest) in enumerate(CASES):
+            spaces = rest[0] if rest else 1
             before = text.get("1.0", "end-1c")
             for c in keys:
-                tap(VK_HANKAKU if c == "^" else 0xBC if c == "," else ord(c.upper()))
+                tap(*((VK_HANKAKU,) if c == "^" else JIS_KEYS.get(c) or (ord(c.upper()),)))
                 time.sleep(0.05)
             if "^" not in keys:
                 pump(6)
-                tap(0x20)
-                pump(30)
+                for k in range(spaces):
+                    tap(0x20)
+                    pump(30 if k == 0 else 4)
                 shot(f"candidates_{i}.png")
                 tap(0x0D)
             pump(8)

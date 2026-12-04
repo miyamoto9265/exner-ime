@@ -14,7 +14,8 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from exner import engine as engine_mod, local_lm, werni, win32  # noqa: E402
 from exner.history import History  # noqa: E402
 from exner.config import Settings  # noqa: E402
-from exner.converter import Converter, extra_candidates, is_extra  # noqa: E402
+from exner import symbols  # noqa: E402
+from exner.converter import Converter, is_extra  # noqa: E402
 from exner.romaji import Romaji, to_katakana  # noqa: E402
 
 
@@ -31,7 +32,10 @@ class RomajiTest(unittest.TestCase):
                           ("shinbun", "しんぶん"), ("ryokou", "りょこう"), ("tsukue", "つくえ"), ("chotto-", "ちょっとー"),
                           ("nyuugaku", "にゅうがく"), ("kanzi", "かんじ"), ("tesutochuu", "てすとちゅう"),
                           ("kyouha,iitenki.", "きょうは、いいてんき。"), ("n", "ん"), ("who", "うぉ"),
-                          ("wo", "を"), ("whisuki-", "うぃすきー"), ("kwa", "くぁ"), ("wan", "わん")]:
+                          ("wo", "を"), ("whisuki-", "うぃすきー"), ("kwa", "くぁ"), ("wan", "わん"),
+                          ("10~20", "10～20"), ("a:b;", "あ：ｂ；".replace("ｂ", "b")), ("(kakko)", "（かっこ）"),
+                          ("1.5", "1.5"), ("1,000", "1,000"), ("090-1234", "090-1234"), ("10:30", "10:30"),
+                          ("12/4", "12/4"), ("a.", "あ。"), ("zhzjzkzl", "←↓↑→"), ("z.", "…")]:
             self.assertEqual(kana(src), want, src)
 
     def test_backspace(self):
@@ -71,33 +75,92 @@ class ConverterTest(unittest.TestCase):
         self.assertNotIn(" ", path)
         self.assertTrue(os.path.exists(os.path.join(path, "sys.dic")))
 
-    def test_symbols_offered_after_words(self):
-        for reading, symbol in [("みぎ", "→"), ("あるふぁ", "α"), ("おめが", "Ω")]:
-            cands = self.c.candidates(reading)
-            self.assertIn(symbol, cands)
-            self.assertLess(cands.index(to_katakana(reading)), cands.index(symbol))
-
-    def test_date_and_time_candidates(self):
-        now = datetime.datetime(2026, 10, 30, 22, 5)
-        self.assertEqual(extra_candidates("きょう", now)[0], "2026年10月30日(金)")
-        self.assertIn("令和8年10月30日", extra_candidates("きょう", now))
-        self.assertEqual(extra_candidates("あした", now)[0], "2026年10月31日(土)")
-        self.assertEqual(extra_candidates("きのう", now)[1], "2026/10/29")
-        self.assertEqual(extra_candidates("いま", now), ["22:05", "午後10時5分"])
-        self.assertEqual(extra_candidates("いま", datetime.datetime(2026, 1, 1, 0, 0))[1], "午前0時0分")
-        self.assertEqual(extra_candidates("てすと", now), [])
-
-    def test_extras_are_not_first(self):
-        cands = self.c.candidates("きょう")
-        self.assertIn("今日", cands)
-        self.assertLess(cands.index("今日"), cands.index(extra_candidates("きょう")[0]))
-        self.assertTrue(is_extra("きょう", extra_candidates("きょう")[0]))
+    def test_extras_are_not_in_dictionary_candidates(self):
+        # 記号・絵文字・日付は engine が差し込む(Mozc とモデルの候補には入れない)
+        self.assertNotIn("←", self.c.candidates("ひだり"))
+        self.assertTrue(is_extra("ひだり", "←"))
+        self.assertTrue(is_extra("きょう", symbols.date_time_candidates("きょう")[0][0]))
         self.assertFalse(is_extra("きょう", "今日"))
 
     def test_kana_always_offered(self):
         cands = self.c.candidates("きのう")
         self.assertIn("きのう", cands)
         self.assertIn("キノウ", cands)
+
+
+class SymbolsTest(unittest.TestCase):
+    def arrange(self, reading, main):
+        return symbols.extras(reading).arrange(main)
+
+    def test_arrows_come_early(self):
+        cands = self.arrange("ひだり", ["左", "ひだり", "ヒダリ", "日だり"])
+        self.assertEqual(cands[:2], ["左", "←"])  # 1 位の「左」が「矢印(左)」の説明にある: 2 番目
+        cands = self.arrange("やじるし", ["矢印", "やじるし", "ヤジルシ"])
+        self.assertEqual(cands[:7], ["矢印", "←", "↑", "→", "↓", "⇒", "⇔"])
+        self.assertEqual(symbols.extras("やじるし").notes["⇒"], "ならば")
+
+    def test_symbols_third_for_ordinary_words(self):
+        cands = self.arrange("した", ["した", "下", "舌", "シタ"])
+        self.assertEqual(cands[:3], ["した", "下", "↓"])
+
+    def test_brackets_with_width(self):
+        e = symbols.extras("かっこ")
+        cands = e.arrange(["括弧", "カッコ", "かっこ"])
+        self.assertEqual(cands[:4], ["括弧", "（）", "()", "「」"])
+        self.assertEqual((e.notes["（）"], e.notes["()"]), ("[全] 丸括弧", "[半] 丸括弧"))
+        self.assertIn("カッコ", cands)
+
+    def test_typed_symbols_offer_both_widths(self):
+        for typed, want in [("～", ["～", "~", "〜"]), ("：", ["：", ":"]), ("；", ["；", ";"])]:
+            cands = self.arrange(typed, [typed])
+            self.assertEqual(cands[:len(want)], want, typed)
+
+    def test_numbers(self):
+        cands = self.arrange("123", ["123"])
+        self.assertEqual(cands[:4], ["123", "１２３", "百二十三", "一二三"])
+        self.assertIn("①", self.arrange("1", ["1"]))
+        self.assertIn("1,234", self.arrange("1234", ["1234"]))
+        self.assertEqual(symbols.kanji_number(120034), "十二万三十四")
+
+    def test_ascii_width(self):
+        self.assertEqual(self.arrange("ABC", ["ABC"])[:2], ["ABC", "ＡＢＣ"])
+
+    def test_emoji_in_the_middle(self):
+        main = ["猫", "ねこ", "ネコ", "根子", "ね子", "眠子", "根古"]
+        cands = self.arrange("ねこ", main)
+        self.assertEqual(cands[5], "🐱")
+        self.assertEqual(cands[:5], main[:5])
+        self.assertTrue(symbols.extras("ねこ").notes["🐱"].startswith("絵文字"))
+
+    def test_single_kanji_at_the_end(self):
+        main = ["はい", "ハイ", "履い", "杯", "肺"]
+        cands = self.arrange("はい", main)
+        self.assertIn("牌", cands)
+        self.assertEqual(cands[:5], main)  # 辞書にもある単漢字(杯・肺)は辞書の位置のまま
+        self.assertGreater(cands.index("牌"), 4)
+
+    def test_pinned_first(self):
+        self.assertEqual(symbols.extras("ひだり").arrange(["左", "ひだり"], pinned="←")[:2], ["←", "左"])
+
+    def test_date_and_time_candidates(self):
+        now = datetime.datetime(2026, 10, 30, 22, 5)
+        dt = lambda r, n=now: [t for t, _ in symbols.date_time_candidates(r, n)]  # noqa: E731
+        self.assertEqual(dt("きょう")[0], "2026年10月30日(金)")
+        self.assertIn("令和8年10月30日", dt("きょう"))
+        self.assertEqual(dt("あした")[0], "2026年10月31日(土)")
+        self.assertEqual(dt("きのう")[1], "2026/10/29")
+        self.assertEqual(dt("いま"), ["22:05", "午後10時5分"])
+        self.assertEqual(dt("いま", datetime.datetime(2026, 1, 1, 0, 0))[1], "午前0時0分")
+        self.assertEqual(dt("てすと"), [])
+        cands = symbols.extras("きょう", now).arrange(["今日", "京", "きょう"])
+        self.assertEqual(cands[:3], ["今日", "京", "2026年10月30日(金)"])
+
+
+# JIS 配列の記号のキー(テストはこの配列で行う)
+JIS = {(0xBA, False): ":", (0xBA, True): "*", (0xBB, False): ";", (0xBB, True): "+", (0xBC, False): ",",
+       (0xBD, False): "-", (0xBE, False): ".", (0xBF, False): "/", (0xBF, True): "?", (0xDE, True): "~",
+       (0x31, True): "!", (0x38, True): "(", (0x39, True): ")", (0xDB, False): "[", (0xDD, False): "]"}
+KEYS = {c: k for k, c in JIS.items()}
 
 
 class FakeSettings(Settings):
@@ -126,7 +189,11 @@ class FakeApp:
 
     def type(self, s):
         for c in s:
-            self.key({" ": 0x20, ",": 0xBC, ".": 0xBE, "-": 0xBD}.get(c, ord(c.upper())))
+            if c in KEYS:
+                vk, shift = KEYS[c]
+                self.key(vk, engine_mod.SHIFT if shift else 0)
+            else:
+                self.key(0x20 if c == " " else ord(c.upper()))
 
     def wait(self):
         for _ in range(200):
@@ -141,9 +208,10 @@ class EngineTest(unittest.TestCase):
         cls.converter = Converter()
 
     def setUp(self):
-        self.saved = local_lm.rerank, local_lm.loading
+        self.saved = local_lm.rerank, local_lm.loading, engine_mod.key_char
         local_lm.rerank = lambda ctx, segs: [None] * len(segs)
         local_lm.loading = lambda: False
+        engine_mod.key_char = lambda vk, shift: JIS.get((vk, shift))
         engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
         settings = FakeSettings()
         settings["ai_enabled"] = False
@@ -152,7 +220,7 @@ class EngineTest(unittest.TestCase):
         self.app = FakeApp(self.e)
 
     def tearDown(self):
-        local_lm.rerank, local_lm.loading = self.saved
+        local_lm.rerank, local_lm.loading, engine_mod.key_char = self.saved
 
     def test_composition_and_commit(self):
         self.app.type("tesuto")
@@ -183,10 +251,34 @@ class EngineTest(unittest.TestCase):
         self.app.key(0xF3)
         self.assertEqual((self.app.doc, self.app.comp), ("か", ""))
 
-    def test_ctrl_and_digits_pass_through(self):
+    def test_ctrl_and_capitals_pass_through(self):
         self.assertFalse(self.app.key(ord("C"), engine_mod.CTRL))
-        self.assertFalse(self.app.key(0x31))
         self.assertFalse(self.app.key(ord("A"), engine_mod.SHIFT))  # 大文字はそのまま
+        self.assertFalse(self.app.key(0x61))  # テンキーの 1 もそのまま
+
+    def test_digits_and_symbols_are_composed(self):
+        self.app.type("10~20")
+        self.assertEqual(self.app.comp, "10～20")
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "10～20")
+        self.app.type(":")
+        self.assertEqual(self.app.comp, "：")
+
+    def test_fullwidth_digits_are_offered(self):
+        self.app.type("123 ")
+        self.app.wait()
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        self.assertEqual(self.app.comp, "123")
+        self.app.key(0x20)
+        self.assertEqual(self.app.comp, "１２３")
+        view = self.e.view()
+        self.assertEqual(view["cands"][1][4], "[全] 数字")
+
+    def test_learned_symbol_comes_first(self):
+        self.e.learned = {"ひだり": {"←": 2}}
+        seg = engine_mod.Segment("ひだり", ["左", "ひだり"])
+        self.e.apply_learning(seg)
+        self.assertEqual(seg.text, "←")
 
     def test_next_candidate_and_learning(self):
         self.app.type("au ")
@@ -223,9 +315,9 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.e.learned, {"に": {"ニ": 5}})  # 数も増やさない
 
     def test_candidates_are_paged(self):
-        seg = engine_mod.Segment("て", [f"候補{i}" for i in range(12)])
+        seg = engine_mod.Segment("てすとよう", [f"候補{i}" for i in range(12)])
         self.e.segments, self.e.focus = [seg], 0
-        self.e.romaji.kana = "て"
+        self.e.romaji.kana = "てすとよう"
         seg.idx = 10
         cands = self.e.view()["cands"]
         self.assertEqual([c[1] for c in cands], ["候補9", "候補10", "候補11"])

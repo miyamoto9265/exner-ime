@@ -440,3 +440,35 @@ class TrayIcon(threading.Thread):
         user32.DestroyMenu(menu)
         if cid:
             self.on_command(cid)
+
+
+# ---- キーと文字(キーボードの配列で違う記号のキーを、前面のアプリの配列で文字にする)
+_layout_cache = {}
+user32.GetKeyboardLayout.restype = ctypes.c_void_p
+user32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+user32.MapVirtualKeyExW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p]
+user32.ToUnicodeEx.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.POINTER(ctypes.c_ubyte), wintypes.LPWSTR,
+                               ctypes.c_int, wintypes.UINT, ctypes.c_void_p]
+
+
+def key_char(vk, shift):
+    """仮想キーを、前面のウィンドウのキーボード配列で文字にする(JIS なら Shift+^ は ~、US なら Shift+` は ~)。
+    文字にならない・デッドキーなら None。"""
+    try:
+        thread = user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), None)
+        hkl = user32.GetKeyboardLayout(thread)
+    except OSError:
+        return None
+    key = (hkl, vk, bool(shift))
+    if key in _layout_cache:
+        return _layout_cache[key]
+    state = (ctypes.c_ubyte * 256)()
+    if shift:
+        state[0x10] = state[0xA0] = 0x80
+    buf = ctypes.create_unicode_buffer(8)
+    scan = user32.MapVirtualKeyExW(vk, 0, hkl)  # MAPVK_VK_TO_VSC
+    # flags 4: キーボードの状態(デッドキー)を変えない(Windows 10 1607 から)
+    n = user32.ToUnicodeEx(vk, scan, state, buf, 8, 4, hkl)
+    ch = buf.value[:n] if n == 1 and buf.value[:1].isprintable() else None
+    _layout_cache[key] = ch
+    return ch
