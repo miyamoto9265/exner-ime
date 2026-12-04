@@ -78,8 +78,14 @@ class Segment:
         return self.cands[self.idx]
 
     def note(self, cand):
-        """候補の説明(記号の名前、[全]・[半]、絵文字など)。"""
-        return self.extras.notes.get(cand, "")
+        """候補の説明(記号の名前、[全]・[半]、絵文字、ひらがな・カタカナなど)。"""
+        note = self.extras.notes.get(cand, "")
+        if not note and cand != self.cands[0]:
+            if cand == self.reading:
+                note = "ひらがな"
+            elif cand == to_katakana(self.reading):
+                note = "カタカナ"
+        return note
 
     def layout(self):
         self.cands = self.extras.arrange(self.main, self.pinned)
