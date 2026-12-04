@@ -1,6 +1,5 @@
 """端末内のかな漢字変換 (Mozc の辞書を MeCab で引く。mozcpy 同梱の辞書を使う)。"""
 import ctypes
-import datetime
 import importlib.util
 import os
 import shutil
@@ -11,6 +10,8 @@ import MeCab
 
 from .config import LOCAL
 from .romaji import to_katakana
+# 辞書の外から足す候補(記号・絵文字・単漢字・数字・日付)は symbols.py。変換の候補とは別に、engine が差し込む
+from .symbols import is_extra  # noqa: F401  (werni・local_lm が使う)
 
 # 前の文節にくっつく語(助詞・助動詞・活用語尾など)。文節の区切りを決めるのに使う
 FUNCTION_WORDS = {
@@ -22,52 +23,6 @@ FUNCTION_WORDS = {
     "ほど", "くらい", "ぐらい", "だけ", "しか", "こそ", "でも", "では", "には", "とは", "へは",
     "、", "。", "！", "？", "ー", "っ", "い", "く", "け", "さん", "ちゃん", "くん", "さま", "たち",
 }
-
-# 記号の候補(mozcpy の辞書には記号が入っていない)。かなの候補の後ろに足す
-SYMBOLS = {
-    "みぎ": "→", "ひだり": "←", "うえ": "↑", "した": "↓", "やじるし": "→←↑↓⇒⇔",
-    "まる": "○●◎", "にじゅうまる": "◎", "さんかく": "△▲▽▼", "しかく": "□■◇◆", "ほし": "☆★", "ばつ": "×",
-    "かける": "×", "わる": "÷", "ぷらす": "＋", "まいなす": "－", "いこーる": "＝", "ぱーせんと": "％",
-    "こめ": "※", "おんぷ": "♪", "ゆうびん": "〒", "ど": "°℃", "えん": "¥", "どる": "＄", "ゆーろ": "€",
-    "むげん": "∞", "るーと": "√", "ゆえに": "∴", "なぜなら": "∵",
-    "あるふぁ": "αΑ", "べーた": "βΒ", "がんま": "γΓ", "でるた": "δΔ", "いぷしろん": "εΕ", "ぜーた": "ζΖ",
-    "いーた": "ηΗ", "しーた": "θΘ", "いおた": "ιΙ", "かっぱ": "κΚ", "らむだ": "λΛ", "みゅー": "μΜ",
-    "にゅー": "νΝ", "ぐざい": "ξΞ", "くさい": "ξΞ", "おみくろん": "οΟ", "ぱい": "πΠ", "ろー": "ρΡ",
-    "しぐま": "σΣ", "たう": "τΤ", "うぷしろん": "υΥ", "ふぁい": "φΦ", "かい": "χΧ", "ぷさい": "ψΨ", "おめが": "ωΩ",
-}
-
-DATE_OFFSETS = {"おととい": -2, "きのう": -1, "さくじつ": -1, "きょう": 0, "ほんじつ": 0, "あした": 1, "あす": 1,
-                "みょうにち": 1, "あさって": 2}
-TIME_READINGS = {"いま", "げんざい"}
-
-
-def _date_candidates(d):
-    day = f"{d.month}月{d.day}日"
-    week = "月火水木金土日"[d.weekday()]
-    return [f"{d.year}年{day}({week})", f"{d.year}/{d.month:02d}/{d.day:02d}", f"{d.year}-{d.month:02d}-{d.day:02d}",
-            f"令和{d.year - 2018}年{day}", f"{day}({week})"]
-
-
-def _time_candidates(t):
-    half = "午後" if t.hour >= 12 else "午前"
-    return [f"{t.hour}:{t.minute:02d}", f"{half}{t.hour % 12}時{t.minute}分"]
-
-
-def extra_candidates(reading, now=None):
-    """辞書の外から足す候補(記号、今日の日付、今の時刻)。"""
-    now = now or datetime.datetime.now()
-    if reading in DATE_OFFSETS:
-        return _date_candidates(now.date() + datetime.timedelta(days=DATE_OFFSETS[reading]))
-    if reading in TIME_READINGS:
-        return _time_candidates(now)
-    return list(SYMBOLS.get(reading, ""))
-
-
-def is_extra(reading, candidate):
-    """extra_candidates の候補か(時刻は変わるので、読みと数字の有無で見る)。"""
-    if reading in DATE_OFFSETS or reading in TIME_READINGS:
-        return any(c.isdigit() for c in candidate)
-    return candidate in SYMBOLS.get(reading, "")
 
 
 def _dict_dir():
@@ -108,11 +63,12 @@ class Converter:
             t.parse("")
 
     def candidates(self, reading, n=10):
-        """1つの文節の読みに対する候補(よく使う順)。ひらがな・カタカナも必ず入れる。"""
+        """1つの文節の読みに対する候補(よく使う順)。ひらがな・カタカナも必ず入れる。
+        記号・絵文字などは入れない(symbols.Extras で engine が差し込む)。"""
         with self.lock:
             out = self.surface.parseNBest(n, reading).replace(" \n", "\n").splitlines()
         seen = []
-        for c in out + [reading, to_katakana(reading), *extra_candidates(reading)]:
+        for c in out + [reading, to_katakana(reading)]:
             c = c.strip()
             if c and c not in seen:
                 seen.append(c)
@@ -124,7 +80,10 @@ class Converter:
             words = self.wakati.parse(kana).split()
         segments = []
         for w in words:
-            if segments and w in FUNCTION_WORDS:
+            # 2024 や ABC のような英数字の並びは 1 つに
+            if segments and w.isascii() and w.isalnum() and segments[-1].isascii() and segments[-1].isalnum():
+                segments[-1] += w
+            elif segments and w in FUNCTION_WORDS:
                 segments[-1] += w
             else:
                 segments.append(w)

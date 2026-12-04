@@ -9,6 +9,12 @@ Mozc 辞書データ (Mozc 3.34.6239, mozcpy 経由)
   ICOT Free Software に由来します。沖縄辞書 (Public Domain) も含みます。
   IPAdic・ICOT の条件 (NO WARRANTY の節を含む) と全文: _internal\licenses\mozc\LICENSE
 
+Mozc の記号・絵文字・顔文字・単漢字のデータ (Mozc 26a0f5ee, src/data/symbol, emoji, emoticon, single_kanji)
+  https://github.com/google/mozc
+  BSD 3-Clause License — Copyright 2010-2018, Google Inc.  全文: _internal\licenses\mozc\LICENSE
+  tools/make_symbols.py で、候補の辞書 (assets\symbols.json) に作り直したもの (並び順・全角半角の組を足した)。
+  絵文字のデータは、Mozc が Unicode の絵文字のデータから作ったものです。
+
 mozcpy 0.3.0
   https://github.com/ikegami-yukino/mozcpy
   WTFPL — Copyright Yukino Ikegami  全文: _internal\licenses\mozcpy\LICENSE
