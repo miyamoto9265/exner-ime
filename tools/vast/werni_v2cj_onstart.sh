@@ -14,7 +14,7 @@
 set -u
 REPO=${HF_REPO:-miyamoto9265/exner-broca-train}
 STEPS=${STEPS:-5000000}
-RUN=${RUN:-v2-cj1-10m}
+RUN=${RUN:-run-33}  # 旧名 v2-cj1-10m(2026-12-04 の命名で run-33)
 BATCH=${BATCH:-64}
 LR=${LR:-3e-5}
 HEAD_LR=${HEAD_LR:-6e-4}
