@@ -793,6 +793,7 @@ def main():
     ap.add_argument("--soft-pairs", default="",
                     help="取り違えの組の方針 pair_policy.json。label skip(好みの組)は、学習でどちらの語を出しても正解にする。"
                          "dev の正解率の数え方は変えない")
+    ap.add_argument("--warmup", type=int, default=-1, help="学習率を 0 から上げる歩数。負なら --steps の 5%%")
     ap.add_argument("--init", default="", help="前の学習の重み(model.pt)から始める。データの順を変えるため --seed も変える")
     args = ap.parse_args()
     torch.manual_seed(args.seed)
@@ -819,7 +820,8 @@ def main():
     head_params = [p for p in model.parameters() if id(p) not in enc_ids and p.requires_grad]
     opt = torch.optim.AdamW([{"params": enc_params, "lr": args.lr}, {"params": head_params, "lr": args.head_lr}],
                             weight_decay=0.01)
-    sched = get_linear_schedule_with_warmup(opt, int(args.steps * 0.05), args.steps)
+    warmup = lambda steps: args.warmup if args.warmup >= 0 else int(steps * 0.05)
+    sched = get_linear_schedule_with_warmup(opt, warmup(args.steps), args.steps)
     os.makedirs(args.out, exist_ok=True)
     state_path = os.path.join(args.out, "train_state.pt")
     ema = [p.detach().float().clone() for p in model.parameters()] if args.ema else None
@@ -838,7 +840,7 @@ def main():
         steps_was = st.get("steps", args.steps_was or args.steps)
         if steps_was != args.steps:
             # 元の直線での今の学習率 / 新しい直線での今の学習率 の比で基準を縮め、学習率を連続にする
-            warm_old, warm_new = int(steps_was * 0.05), int(args.steps * 0.05)
+            warm_old, warm_new = warmup(steps_was), warmup(args.steps)
             f_old = max(0.0, (steps_was - start) / max(1, steps_was - warm_old))
             f_new = max(0.0, (args.steps - start) / max(1, args.steps - warm_new))
             ratio = f_old / f_new if f_new > 0 else 1.0
