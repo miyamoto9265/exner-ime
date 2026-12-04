@@ -25,7 +25,8 @@ HF_MAX=${HF_MAX:-0}          # FineWeb-2 のファイルを掘る数の上限(0 
 NEED_FACTOR=${NEED_FACTOR:-1.5}
 W=${WORKDIR:-/workspace}; mkdir -p $W && cd $W
 exec > >(tee -a $W/onstart.log) 2>&1
-echo "[mine] $(date -u) start; $(nproc) cores; $(free -g | awk '/Mem/{print $2}') GB RAM"
+NPROC=$(nproc)  # OMP_NUM_THREADS=1 を export した後の nproc は 1 を返すので、先に数えておく
+echo "[mine] $(date -u) start; $NPROC cores; $(free -g | awk '/Mem/{print $2}') GB RAM"
 logup() { cp $W/onstart.log $W/up.log; hf upload "$REPO" $W/up.log "$OUT-logs/mine.log" --repo-type dataset -q >/dev/null 2>&1; }
 fail() { echo "[mine] $(date -u) FAILED: $1"; logup; echo x > $W/f; hf upload "$REPO" $W/f "$OUT-logs/MINE-${2:-FAILED}" --repo-type dataset -q; sleep infinity; }
 apt-get update -qq && apt-get install -y -qq build-essential cmake >/dev/null 2>&1
@@ -69,7 +70,7 @@ import glob, sys, pyarrow.parquet as pq
 f = sorted(glob.glob(sys.argv[1] + "/*.parquet"))[0]
 t = pq.read_table(f).slice(0, int(sys.argv[3])); pq.write_table(t, sys.argv[2]); print("[mine] check docs", t.num_rows, f)
 EOF
-python $M/tools/make_alpha_data.py --source auto $W/chk/raw.parquet $ALPHA_ARGS --mozc-dir $MOZC --out $W/chk/out --workers $(nproc) > $W/chk/log 2>&1 || fail check-run
+python $M/tools/make_alpha_data.py --source auto $W/chk/raw.parquet $ALPHA_ARGS --mozc-dir $MOZC --out $W/chk/out --workers $NPROC > $W/chk/log 2>&1 || fail check-run
 python - $W/chk/out/train-0000.jsonl.gz $W/hf/cajal-v1fix-in/train-0082.jsonl.gz <<'EOF' || fail "reading step differs from the PC" MISMATCH
 import gzip, json, sys
 a = {d["doc"]: d for d in map(json.loads, gzip.open(sys.argv[1], "rt", encoding="utf-8"))}
@@ -88,7 +89,7 @@ echo "[mine] $(date -u) reading step matches the PC"; logup
 ( while sleep 600; do logup; done ) & HB=$!
 python $M/tools/cajal/mine_driver.py $W/hf/$OUT/plan.json $W/hf/$OUT/counts.json $W/sel --local $W/hf/dejerine-v3-pool-rest/*.parquet \
   --hf-repo HuggingFaceFW/fineweb-2 --hf-dir data/jpn_Jpan/train --hf-max $HF_MAX --ban $W/hf/code/eval-13grams-v3.txt.gz \
-  --need-factor $NEED_FACTOR --workers $(nproc) || fail select
+  --need-factor $NEED_FACTOR --workers $NPROC || fail select
 kill $HB; logup
 # 抜き出した小さな文書を PARTS 個に分ける(読み付けと Cajal 段を並べて動かすため)
 python - $W/sel $W/parts $PARTS <<'EOF' || fail split
@@ -113,7 +114,7 @@ one() {
 }
 export -f one; export W M CB MOZC ALPHA_ARGS
 mkdir -p $W/alpha $W/cajal
-NP=$(python -c "print(max(1, min($(nproc), int($(free -g | awk '/Mem/{print $2}') / 2.6))))"); echo "[mine] $(date -u) reading + Cajal, $NP at once"
+NP=$(python -c "print(max(1, min($NPROC, int($(free -g | awk '/Mem/{print $2}') / 2.6))))"); echo "[mine] $(date -u) reading + Cajal, $NP at once"
 ls $W/parts | sed 's/part-\(.*\)\.parquet/\1/' | xargs -P $NP -I{} bash -c 'one {}'
 n=$(ls $W/cajal/part-*.jsonl.gz 2>/dev/null | wc -l); na=$(ls $W/alpha/*/train-0000.jsonl.gz 2>/dev/null | wc -l)
 echo "[mine] $(date -u) cajal parts $n / reading parts $na / parts $(ls $W/parts | wc -l)"
