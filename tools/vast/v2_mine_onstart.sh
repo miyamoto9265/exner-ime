@@ -56,7 +56,11 @@ print(f"[mine] cpu check: 1 proc {one:.2f}s/job; {n} procs {2 * n} jobs in {time
       f"(ideal {2 * one:.2f}s), load {os.getloadavg()}", flush=True)
 try: print("[mine] cgroup cpu.max", open("/sys/fs/cgroup/cpu.max").read().strip(), flush=True)
 except OSError: pass
+el = time.time() - t
+# 手元の PC クラスなら 1 プロセス 0.7 秒ほど。ほかの処理と CPU を取り合う機(1 コアが 5 倍遅い機があった)は使わない
+open("/workspace/cpu-slow", "w").write("x") if one > 2.0 or el > 4 * 2 * one else None
 PYEOF
+[ -f $W/cpu-slow ] && { rm -f $W/cpu-slow; fail "CPU too slow on this machine" SLOWCPU; }
 # 0. 読み付けが PC と同じになるか(再起動のときは済んでいれば飛ばす)
 mkdir -p $W/chk
 if [ ! -f $W/chk/ok ]; then
