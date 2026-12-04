@@ -5,7 +5,8 @@
 # and dev-0000. With 30 workers each worker reads 3 Cajal shards + 1 pair file (needs 34+ cores).
 # Same model settings as v1-cj1-5000k (batch 64, 48-token context, readings split at 20 chars, --juu-var), plus
 # --read-var (words with two readings get the other reading at the rates in tools/cajal/read_var.json) and
-# --soft-pairs (either spelling of the preference pairs counts as right), lr warmup over WARMUP steps.
+# --soft-pairs (either spelling of the preference pairs counts as right). Learning rate WSD: warmup over WARMUP steps,
+# constant, then down to 0 from DECAY_START as peak x (1 - sqrt(fraction of the decay done)) (Hägele et al. 2024). At 500k the weights and the resume state are kept (decision point).
 # Resumes from the local out dir, else from HF runs/$RUN/train_state.pt (a restart on another machine).
 # Uploads the out dir to runs/$RUN/ every SYNC_MIN minutes, then removes old versions from the HF repo
 # (the private storage limit counts them; tools/vast/hf_prune.py). At the end runs/$RUN/DONE (or FAILED).
@@ -26,7 +27,19 @@ CODE=${CODE:-code/werni/werni-v2cj-code.tar.gz}
 WORKERS=${WORKERS:-30}
 READ_VAR=${READ_VAR:-tools/cajal/read_var.json}
 SOFT_PAIRS=${SOFT_PAIRS:-tools/cajal/soft_pairs_r1.json}
-KEEP_AT=${KEEP_AT:-1000000,2000000,3000000,4000000}
+KEEP_AT=${KEEP_AT:-500000,1000000,1500000,2000000,3000000,4000000}
+# 判断の関門(500k: 壊れていないか、1,500k・2,000k: 続けるか)。ここの再開用の状態を残し、下げた枝を回す
+KEEP_STATE_AT=${KEEP_STATE_AT:-500000,1500000,2000000}
+DECAY_START=${DECAY_START:-4500000}     # WSD: ウォームアップ → 一定 → ここから 1-sqrt で 0
+# 枝: BRANCH_FROM=<歩数> で、本線 runs/$RUN/step<歩数>-train_state.pt から学習率を 1-sqrt で 0 まで BRANCH_STEPS 歩
+# 下げる枝を runs/$RUN-d<歩数/1000>k/ に作る(本線とは別の機で。本線は影響を受けない)
+BRANCH_FROM=${BRANCH_FROM:-}
+BRANCH_STEPS=${BRANCH_STEPS:-50000}
+MAIN_RUN=$RUN
+if [ -n "$BRANCH_FROM" ]; then
+  RUN=$MAIN_RUN-d$((BRANCH_FROM / 1000))k; STEPS=$((BRANCH_FROM + BRANCH_STEPS)); DECAY_START=$BRANCH_FROM
+  KEEP_AT=""; KEEP_STATE_AT=""
+fi
 SYNC_MIN=${SYNC_MIN:-120}
 RESET=${RESET:-0}  # 1 = discard a local/HF checkpoint of this run and start over
 W=${WORKDIR:-/workspace}; mkdir -p $W && cd $W
@@ -44,6 +57,11 @@ rm -rf $W/code; mkdir -p $W/code && tar -xzf $W/hf/$CODE -C $W/code || exit 1
 touch $W/code/nul
 O=$W/out/$RUN; [ "$RESET" = 1 ] && rm -rf $O
 mkdir -p $O
+if [ -n "$BRANCH_FROM" ] && [ ! -f $O/train_state.pt ] && [ ! -f $O/started ]; then
+  hf download "$REPO" --repo-type dataset --local-dir $W/hfrun --include "runs/$MAIN_RUN/step$BRANCH_FROM-train_state.pt" -q || exit 1
+  mv $W/hfrun/runs/$MAIN_RUN/step$BRANCH_FROM-train_state.pt $O/train_state.pt || exit 1; rm -rf $W/hfrun
+  echo "[onstart] branch $RUN from $MAIN_RUN step $BRANCH_FROM, lr to 0 by step $STEPS"; touch $O/started
+fi
 if [ ! -f $O/train_state.pt ] && [ "$RESET" != 1 ]; then
   hf download "$REPO" --repo-type dataset --local-dir $W/hfrun --include "runs/$RUN/*" -q 2>/dev/null
   if [ -f $W/hfrun/runs/$RUN/train_state.pt ] && [ ! -f $W/hfrun/runs/$RUN/DONE ]; then
@@ -66,9 +84,9 @@ ulimit -n 1048576 2>/dev/null || ulimit -n $(ulimit -Hn)
 echo "[onstart] $(date -u) training with $NW workers"
 ( cd $W/code && PYTHONIOENCODING=utf-8 python tools/train_werni.py --data $W/hf/$DATA --out $O \
     --steps $STEPS --batch $BATCH --seed $SEED --lr $LR --init $W/hf/$INIT --head-lr $HEAD_LR --draft-bias 10 --noisy-draft 0.3 \
-    --workers $NW --ema 0.9998 --eval-every 5000 --save-every 5000 --keep-at $KEEP_AT --resume \
+    --workers $NW --ema 0.9998 --eval-every 5000 --save-every 5000 ${KEEP_AT:+--keep-at $KEEP_AT} ${KEEP_STATE_AT:+--keep-state-at $KEEP_STATE_AT} --resume \
     --ctx-tokens 48 --ctx-chars 64 --score-reg 1e-4 --max-reading 20 --split-long --juu-var $JUU_VAR \
-    --warmup $WARMUP ${READ_VAR:+--read-var $READ_VAR} ${SOFT_PAIRS:+--soft-pairs $SOFT_PAIRS} \
+    --warmup $WARMUP --schedule wsd --decay-start $DECAY_START --decay-shape sqrt ${READ_VAR:+--read-var $READ_VAR} ${SOFT_PAIRS:+--soft-pairs $SOFT_PAIRS} \
     >> $O/train.log 2>&1; echo "exit $? $(date -u)" > $O/EXIT ) &
 TRAIN_PID=$!
 ( while sleep $((SYNC_MIN*60)); do [ -f $O/EXIT ] || sync_up; done ) &
