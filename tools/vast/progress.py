@@ -71,6 +71,12 @@ def main():
         tail = tail.split("\r")[-1][-200:]
     except OSError:
         pass
+    train_tail = ""
+    try:  # 学習ログの最後の数行(始まらないときの原因を見るため)
+        tl = [x.rstrip() for x in open(os.path.join(out, "train.log"), encoding="utf-8", errors="replace") if x.strip()]
+        train_tail = "\n".join(x.split("\r")[-1][-300:] for x in tl[-5:])
+    except OSError:
+        pass
     du = shutil.disk_usage(out)
     mem = {}
     try:
@@ -90,7 +96,7 @@ def main():
          "loss": thin(agg), "dev": thin(dev), "speed": thin(speed[::10] + speed[-1:]),
          "last_loss": loss[-1][1] if loss else None, "last_dev": dev[-1][1] if dev else None,
          "gpu": gpu(), "load": [round(x, 1) for x in os.getloadavg()], "cpus": os.cpu_count(),
-         "disk_free_gb": round(du.free / 2**30, 1), "mem_gb": mem, "onstart_tail": tail, "kept": saved}
+         "disk_free_gb": round(du.free / 2**30, 1), "mem_gb": mem, "onstart_tail": tail, "train_tail": train_tail, "kept": saved}
     json.dump(p, open(dst + ".tmp", "w"), ensure_ascii=False)
     os.replace(dst + ".tmp", dst)
 
