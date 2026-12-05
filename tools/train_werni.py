@@ -498,6 +498,8 @@ class Stream(torch.utils.data.IterableDataset):
             for pi, p in enumerate(paths):
                 if (epoch, pi) < skip[:2]:
                     continue
+                while not os.path.exists(p):  # --file-list: 裏で取り寄せ中のファイルは届くまで待つ
+                    time.sleep(10)
                 with gzip.open(p, "rt", encoding="utf-8") as f:
                     for li, line in enumerate(f):
                         if stride and li % nw != wid:
@@ -738,6 +740,7 @@ class Converter:
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--data", default=os.path.join(ROOT, "data", "alpha"))
+    ap.add_argument("--file-list", default="", help="学習ファイル名の一覧(1 行 1 つ)。あれば glob の代わりに使い、無いファイルは届くまで待つ")
     ap.add_argument("--out", default=os.path.join(ROOT, "models", "werni-v1"))
     ap.add_argument("--base", default=BASE)
     ap.add_argument("--steps", type=int, default=20000)
@@ -818,7 +821,10 @@ def main():
     if args.init:
         model.load_state_dict(torch.load(args.init, map_location="cpu"))
     model = model.to(dev).train()
-    train = sorted(glob.glob(os.path.join(args.data, "train-*.jsonl.gz")))
+    if args.file_list:  # 全ファイルがそろう前に始める(tools/vast/data_order.py が使う順に取り寄せる)
+        train = [os.path.join(args.data, n.strip()) for n in open(args.file_list) if n.strip()]
+    else:
+        train = sorted(glob.glob(os.path.join(args.data, "train-*.jsonl.gz")))
     dev_exs = dev_examples(sorted(glob.glob(os.path.join(args.data, "dev-*.jsonl.gz")))[0], args.dev_size,
                            max_ctx=args.ctx_chars, max_reading=args.max_reading, split_long=args.split_long)
     enc_params = list(model.enc.parameters())
@@ -992,6 +998,8 @@ def main():
                      "ema": ema, "step": step, "best": best, "pos": pos}
             if args.save_every and (step % args.save_every == 0 or step == args.steps):
                 save("train_state.pt", state)
+                with open(os.path.join(args.out, "pos.json"), "w") as f:  # 読んだ位置だけ(再開前にファイルを取り寄せる順を決める)
+                    json.dump({"step": step, "pos": {str(k): list(v) for k, v in pos.items()}}, f)
             if step in keep_state_at:
                 save(f"step{step}-train_state.pt", state)
         if step >= args.steps:
