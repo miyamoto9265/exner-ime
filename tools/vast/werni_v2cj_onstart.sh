@@ -34,6 +34,12 @@ DECAY_START=${DECAY_START:-4500000}     # WSD: ウォームアップ → 一定 
 # 枝: BRANCH_FROM=<歩数> で、本線 runs/$RUN/step<歩数>-train_state.pt から学習率を 1-sqrt で 0 まで BRANCH_STEPS 歩
 # 下げる枝を runs/$RUN-d<歩数/1000>k/ に作る(本線とは別の機で。本線は影響を受けない)
 BRANCH_FROM=${BRANCH_FROM:-}
+# 同じ機で本線を止めて枝に移る: HF code/werni/ctl/$RUN.env(例 BRANCH_FROM=500000)があれば読んでから再起動する
+if [ -z "$BRANCH_FROM" ]; then
+  pip install -q "huggingface_hub[hf_xet]>=1.5,<2.0" >/dev/null 2>&1
+  rm -rf /tmp/ctl && hf download "$REPO" "code/werni/ctl/$RUN.env" --repo-type dataset --local-dir /tmp/ctl -q >/dev/null 2>&1 \
+    && . "/tmp/ctl/code/werni/ctl/$RUN.env" && echo "[onstart] control file: BRANCH_FROM=${BRANCH_FROM:-}"
+fi
 BRANCH_STEPS=${BRANCH_STEPS:-50000}
 MAIN_RUN=$RUN
 if [ -n "$BRANCH_FROM" ]; then
@@ -65,7 +71,7 @@ touch $W/code/nul
 O=$W/out/$RUN; [ "$RESET" = 1 ] && rm -rf $O
 mkdir -p $O
 if [ -n "$BRANCH_FROM" ] && [ ! -f $O/train_state.pt ] && [ ! -f $O/started ]; then
-  hf download "$REPO" --repo-type dataset --local-dir $W/hfrun --include "runs/$MAIN_RUN/step$BRANCH_FROM-train_state.pt" -q || exit 1
+  HF_HUB_DISABLE_XET=${DL_NO_XET:-1} hf download "$REPO" --repo-type dataset --local-dir $W/hfrun --include "runs/$MAIN_RUN/step$BRANCH_FROM-train_state.pt" -q || exit 1
   mv $W/hfrun/runs/$MAIN_RUN/step$BRANCH_FROM-train_state.pt $O/train_state.pt || exit 1; rm -rf $W/hfrun
   echo "[onstart] branch $RUN from $MAIN_RUN step $BRANCH_FROM, lr to 0 by step $STEPS"; touch $O/started
 fi
