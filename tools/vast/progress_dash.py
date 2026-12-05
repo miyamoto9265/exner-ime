@@ -62,6 +62,14 @@ def main():
            "copied_jst": now.strftime("%m/%d %H:%M"), "onstart_tail": p.get("onstart_tail") or "",
            "kept": "、".join(p.get("kept") or []) or "まだなし"}
     row.update(vast(a.label or a.run))
+    try:  # 最後に HF へ同期できた時刻(train_state.pt の更新)。満杯などで同期が止まっても学習機の報告には出ないため
+        from huggingface_hub import HfApi
+        i = HfApi().get_paths_info(REPO, [f"runs/{a.run}/train_state.pt"], repo_type="dataset", expand=True)
+        t = i[0].last_commit.date if i and i[0].last_commit else None
+        row["synced_jst"] = t.astimezone(JST).strftime("%m/%d %H:%M") if t else "まだなし"
+        row["sync_age_min"] = round((now - t).total_seconds() / 60) if t else None
+    except Exception as e:  # noqa: BLE001
+        row["synced_jst"] = f"取得できず: {type(e).__name__}"
     by = {}
     for key in ("loss", "dev", "speed"):
         for s, v in p.get(key) or []:
