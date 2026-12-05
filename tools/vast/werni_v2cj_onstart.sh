@@ -62,10 +62,13 @@ PROG_PID=$!
 pip uninstall -y -q torchvision torchaudio  # built for the image torch; transformers fails to import them with the newer torch
 pip install -q --extra-index-url https://download.pytorch.org/whl/cu126 torch==2.12.0 transformers==5.9.0 tokenizers==0.22.2 mecab-python3 unidic-lite mozcpy==0.3.0 numpy==2.3.4
 python -c "import torch, transformers; print('[onstart] torch', torch.__version__, 'transformers', transformers.__version__)" || exit 1
-# xet 経由だと欧州の機で毎秒数 MB に落ちた(ロシア・オランダ)。データの取得だけ従来の HTTP で、並列を増やして取る
-HF_HUB_DISABLE_XET=${DL_NO_XET:-1} hf download "$REPO" --repo-type dataset --local-dir $W/hf --max-workers 16 --include "$CODE" --include "code/werni/hf_prune.py" \
-  --include "$DATA/train-*.jsonl.gz" --include "$DATA/dev-*.jsonl.gz" --include "$INIT" || exit 1
-echo "[onstart] $(ls $W/hf/$DATA | wc -l) data files, $(du -sh $W/hf/$DATA | cut -f1)"
+# xet 経由だと欧州の機で毎秒数 MB に落ちた(ロシア・オランダ)。取得は従来の HTTP で、並列を増やして取る
+export HF_HUB_DISABLE_XET=${DL_NO_XET:-1}
+# 学習ファイルは全部そろえずに始める: まずコード・初期重み・dev だけ。学習ファイルは再開位置を見てから、いま要る分を先に取る
+hf download "$REPO" --repo-type dataset --local-dir $W/hf --max-workers 16 --include "$CODE" --include "code/werni/hf_prune.py" \
+  --include "code/werni/data_order.py" --include "$DATA/dev-*.jsonl.gz" --include "$INIT" || exit 1
+python -c "from huggingface_hub import HfApi; import sys; print('\\n'.join(sorted(f.split('/')[-1] for f in HfApi().list_repo_files('$REPO', repo_type='dataset') if f.startswith('$DATA/train-') and f.endswith('.jsonl.gz'))))" > $W/names.txt || exit 1
+echo "[onstart] $(wc -l < $W/names.txt) training files on HF"
 rm -rf $W/code; mkdir -p $W/code && tar -xzf $W/hf/$CODE -C $W/code || exit 1
 touch $W/code/nul
 O=$W/out/$RUN; [ "$RESET" = 1 ] && rm -rf $O
@@ -76,7 +79,8 @@ if [ -n "$BRANCH_FROM" ] && [ ! -f $O/train_state.pt ] && [ ! -f $O/started ]; t
   echo "[onstart] branch $RUN from $MAIN_RUN step $BRANCH_FROM, lr to 0 by step $STEPS"; touch $O/started
 fi
 if [ ! -f $O/train_state.pt ] && [ "$RESET" != 1 ]; then
-  hf download "$REPO" --repo-type dataset --local-dir $W/hfrun --include "runs/$RUN/*" -q 2>/dev/null
+  hf download "$REPO" --repo-type dataset --local-dir $W/hfrun --include "runs/$RUN/train_state.pt" --include "runs/$RUN/pos.json" \
+    --include "runs/$RUN/*.log" --include "runs/$RUN/DONE" -q 2>/dev/null
   if [ -f $W/hfrun/runs/$RUN/train_state.pt ] && [ ! -f $W/hfrun/runs/$RUN/DONE ]; then
     echo "[onstart] taking the last checkpoint from HF runs/$RUN"; cp $W/hfrun/runs/$RUN/* $O/
   fi
@@ -85,6 +89,17 @@ fi
 [ -f $O/train.log ] && cat $O/train.log >> $O/train-before-restart.log && : > $O/train.log
 NW=$(( $(nproc) - 4 )); [ $NW -gt $WORKERS ] && NW=$WORKERS; [ $NW -lt 4 ] && NW=4
 [ $NW -lt $WORKERS ] && echo "[onstart] WARNING: only $NW workers (want $WORKERS): the shards are not split evenly"
+# 取り寄せる順: 各ワーカーがいま読むファイル → 次のファイル → ...(tools/vast/data_order.py、train_werni.py と同じ規則)
+POS=-; [ -f $O/pos.json ] && POS=$O/pos.json || { [ -f $O/train_state.pt ] && POS=$O/train_state.pt; }
+python $W/hf/code/werni/data_order.py $W/names.txt $NW $SEED $POS > $W/order.txt || cp $W/names.txt $W/order.txt
+fetch() { local inc=(); for n in "$@"; do inc+=(--include "$DATA/$n"); done
+  for t in 1 2 3 4 5; do hf download "$REPO" --repo-type dataset --local-dir $W/hf --max-workers 16 "${inc[@]}" -q >/dev/null 2>&1 && return 0; sleep 30; done; return 1; }
+mapfile -t ORDER < $W/order.txt
+fetch "${ORDER[@]:0:$NW}" || exit 1
+echo "[onstart] $(date -u) first $NW data files here; the other $(( ${#ORDER[@]} - NW )) come in the background"
+( for ((i = NW; i < ${#ORDER[@]}; i += 8)); do fetch "${ORDER[@]:i:8}" || echo "[onstart] fetch failed ${ORDER[*]:i:8}"; done
+  echo "[onstart] $(date -u) all $(ls $W/hf/$DATA/train-*.jsonl.gz | wc -l) data files here" ) &
+FETCH_PID=$!
 sync_up() {
   cp $W/onstart.log $O/
   if hf upload "$REPO" $O "runs/$RUN" --repo-type dataset --exclude "*.tmp" --commit-message "$RUN sync" -q; then
@@ -96,7 +111,7 @@ sync_up() {
 ulimit -n 1048576 2>/dev/null || ulimit -n $(ulimit -Hn)
 echo "[onstart] $(date -u) training with $NW workers"
 # the base model (sbintuitions/modernbert-ja-310m) is fetched from HF at start: without xet too (EU hosts)
-( cd $W/code && HF_HUB_DISABLE_XET=${DL_NO_XET:-1} PYTHONIOENCODING=utf-8 python tools/train_werni.py --data $W/hf/$DATA --out $O \
+( cd $W/code && HF_HUB_DISABLE_XET=${DL_NO_XET:-1} PYTHONIOENCODING=utf-8 python tools/train_werni.py --data $W/hf/$DATA --file-list $W/names.txt --out $O \
     --steps $STEPS --batch $BATCH --seed $SEED --lr $LR --init $W/hf/$INIT --head-lr $HEAD_LR --draft-bias 10 --noisy-draft 0.3 \
     --workers $NW --ema 0.9998 --eval-every 5000 --save-every 5000 ${KEEP_AT:+--keep-at $KEEP_AT} ${KEEP_STATE_AT:+--keep-state-at $KEEP_STATE_AT} --resume \
     --ctx-tokens 48 --ctx-chars 64 --score-reg 1e-4 --max-reading 20 --split-long --juu-var $JUU_VAR \
@@ -108,7 +123,7 @@ SYNC_PID=$!
 ( while sleep 300; do echo "[$RUN] $(grep -E '^[0-9]+/|dev|再開' $O/train.log | tail -1)"; nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader; done ) &
 MON_PID=$!
 wait $TRAIN_PID
-kill $SYNC_PID $MON_PID 2>/dev/null
+kill $SYNC_PID $MON_PID $FETCH_PID 2>/dev/null
 if grep -q "^exit 0 " $O/EXIT; then
   rm -f $O/train_state.pt  # finished: the resume file is not needed (and is the largest file)
   sync_up
