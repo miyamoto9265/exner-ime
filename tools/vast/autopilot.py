@@ -25,8 +25,8 @@ mkdir -p /workspace && cd /workspace
 until hf download {repo} code/werni/werni_v2cj_onstart.sh --repo-type dataset --local-dir /workspace/boot -q; do sleep 30; done
 bash /workspace/boot/code/werni/werni_v2cj_onstart.sh
 """
-DEFAULTS = dict(mode="both", max_bid=0.30, max_ondemand=0.40, min_cores=34, min_rel=0.98, min_dlperf=90,
-                min_inet=300, disk=150, budget=80.0, start_min=50, min_sps=5.0, min_gpu=50, stale_min=40,
+DEFAULTS = dict(mode="both", max_bid=0.30, max_ondemand=0.40, min_cores=34, min_rel=0.98, min_dlperf=95,
+                min_inet=300, min_pcie=10, bad_cpu=["E7-", "E5-", " v2", " v3"], disk=150, budget=80.0, start_min=50, min_sps=5.0, min_gpu=50, stale_min=40,
                 outbid_min=20, sync_min=30, exclude_cc=["CN"])
 
 
@@ -69,11 +69,14 @@ def offers(c, kind, bad):
         cc = (o.get("geolocation") or "").split(",")[-1].strip()
         if o.get("machine_id") in bad or cc in c["exclude_cc"]:
             continue
+        # 学習はデータ作りに CPU を使う: 古い Xeon(E5/E7、v2/v3)は 1 コアが遅く、4090 でも半分の速さだった(run-33、E7-4880 v2)
+        if (o.get("pcie_bw") or 0) < c["min_pcie"] or any(b in (o.get("cpu_name") or "") for b in c["bad_cpu"]):
+            continue
         price = o.get("min_bid") if kind == "bid" else o["dph_total"]
         if price is None or price > (c["max_bid"] if kind == "bid" else c["max_ondemand"]):
             continue
         out.append((price, o))
-    return sorted(out, key=lambda x: x[0])
+    return sorted(out, key=lambda x: (round(x[0], 2), -(x[1].get("cpu_ghz") or 0)))
 
 
 def rent(c, st, run, label, dry):
@@ -140,6 +143,8 @@ def check(c, st, d, prog):
     sp = [v for s, v in (prog.get("speed") or [])[-3:]]
     if sp and sum(sp) / len(sp) < c["min_sps"]:
         bad.append(f"speed {sum(sp) / len(sp):.2f}/s")
+        if len(sp) == 3 and max(sp) < 0.7 * c["min_sps"]:  # はっきり遅い機は 1 回で見切る
+            e["strikes"] = 1
     if (prog.get("gpu") or {}).get("util", 100) < c["min_gpu"]:
         bad.append(f"GPU {(prog.get('gpu') or {}).get('util')}%")
     if (time.time() - t) / 60 >= c["stale_min"]:
