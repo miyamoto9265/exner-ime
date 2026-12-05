@@ -30,7 +30,7 @@ mkdir -p /workspace && cd /workspace
 until hf download {repo} code/werni/werni_v2cj_onstart.sh --repo-type dataset --local-dir /workspace/boot -q; do sleep 30; done
 bash /workspace/boot/code/werni/werni_v2cj_onstart.sh
 """
-DEFAULTS = dict(mode="both", max_bid=0.30, max_ondemand=0.40, min_cores=34, min_rel=0.98, min_dlperf=95,
+DEFAULTS = dict(mode="both", max_bid=0.30, max_ondemand=0.40, min_cores=32, min_rel=0.98, min_dlperf=95,
                 min_inet=300, min_pcie=10, bad_cpu=["E7-", "E5-", " v2", " v3"], disk=150, budget=80.0, start_min=50, min_sps=5.0, min_gpu=50, stale_min=40,
                 outbid_min=20, sync_min=30, exclude_cc=["CN"])
 
@@ -150,7 +150,8 @@ def check(c, st, d, prog):
         bad.append(f"speed {sum(sp) / len(sp):.2f}/s")
         if len(sp) == 3 and max(sp) < 0.7 * c["min_sps"]:  # はっきり遅い機は 1 回で見切る
             e["strikes"] = 1
-    if (prog.get("gpu") or {}).get("util", 100) < c["min_gpu"]:
+    # GPU 使用率はその瞬間の値(評価・保存の間は 0%)なので、速さも落ちているときだけ数える
+    if sp and sp[-1] < c["min_sps"] and (prog.get("gpu") or {}).get("util", 100) < c["min_gpu"]:
         bad.append(f"GPU {(prog.get('gpu') or {}).get('util')}%")
     if (time.time() - t) / 60 >= c["stale_min"]:
         bad.append(f"report {(time.time() - t) / 60:.0f} min old")

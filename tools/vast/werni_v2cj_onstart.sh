@@ -87,7 +87,8 @@ if [ ! -f $O/train_state.pt ] && [ "$RESET" != 1 ]; then
   rm -rf $W/hfrun
 fi
 [ -f $O/train.log ] && cat $O/train.log >> $O/train-before-restart.log && : > $O/train.log
-NW=$(( $(nproc) - 4 )); [ $NW -gt $WORKERS ] && NW=$WORKERS; [ $NW -lt 4 ] && NW=4
+NW=$(( $(nproc) - 2 ));  # 32 コアの機でも 30 ワーカー(途中でワーカー数が変わるとファイルの受け持ちがずれる)
+ [ $NW -gt $WORKERS ] && NW=$WORKERS; [ $NW -lt 4 ] && NW=4
 [ $NW -lt $WORKERS ] && echo "[onstart] WARNING: only $NW workers (want $WORKERS): the shards are not split evenly"
 # 取り寄せる順: 各ワーカーがいま読むファイル → 次のファイル → ...(tools/vast/data_order.py、train_werni.py と同じ規則)
 POS=-; [ -f $O/pos.json ] && POS=$O/pos.json || { [ -f $O/train_state.pt ] && POS=$O/train_state.pt; }
