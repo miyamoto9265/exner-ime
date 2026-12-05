@@ -94,7 +94,8 @@ def rent(c, st, run, label, dry, extra_env=None):
         body = {"client_id": "me", "image": IMAGE, "disk": c["disk"], "label": label, "runtype": "ssh_direct",
                 "onstart": BOOT.format(repo=REPO), "env": {"RUN": run, "SYNC_MIN": str(c["sync_min"]), **(extra_env or {})}}
         if kind == "bid":
-            body["price"] = round(min(c["max_bid"], max(price * 1.2, price + 0.03)), 3)
+            # 安い入札は 1 日に何度も負けて止まる(12/5 に 6 回以上)。上限いっぱいで入れて止められにくくする
+            body["price"] = round(c["max_bid"] if c.get("bid_at_max", True) else min(c["max_bid"], max(price * 1.2, price + 0.03)), 3)
         desc = (f"{kind} offer {o['id']} machine {o.get('machine_id')} {o.get('geolocation')} "
                 f"{o['cpu_cores_effective']:.0f} cores dlperf {o.get('dlperf', 0):.0f} "
                 f"price {body.get('price', price):.3f}/h (+storage)")
