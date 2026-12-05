@@ -13,6 +13,11 @@
 状態(二度と借りない機・点検の回数・使った額)は STATE(JSON)に残す。--dry-run で何もせず判断だけ表示。
 
   python tools/vast/autopilot.py --run run-33 --state /mnt/project-files/vast-autopilot/run-33.json [--dry-run]
+
+点検用の枝(本線とは別の機で並行): --run は HF の置き場とラベル、--env で onstart に渡す値を足す。
+config の wait_for(HF のパス)があれば、それが HF に現れるまで借りない。
+  python tools/vast/autopilot.py --run run-33-d500k --env RUN=run-33 --env BRANCH_FROM=500000 \
+      --state /mnt/project-files/vast-autopilot/run-33-d500k.json
 """
 import argparse, datetime, json, os, time, urllib.request
 
@@ -79,7 +84,7 @@ def offers(c, kind, bad):
     return sorted(out, key=lambda x: (round(x[0], 2), -(x[1].get("cpu_ghz") or 0)))
 
 
-def rent(c, st, run, label, dry):
+def rent(c, st, run, label, dry, extra_env=None):
     kinds = {"bid": ["bid"], "ondemand": ["on-demand"], "both": ["bid", "on-demand"]}[c["mode"]]
     for kind in kinds:
         cand = offers(c, kind, set(st["bad_machines"]))
@@ -87,7 +92,7 @@ def rent(c, st, run, label, dry):
             continue
         price, o = cand[0]
         body = {"client_id": "me", "image": IMAGE, "disk": c["disk"], "label": label, "runtype": "ssh_direct",
-                "onstart": BOOT.format(repo=REPO), "env": {"RUN": run, "SYNC_MIN": str(c["sync_min"])}}
+                "onstart": BOOT.format(repo=REPO), "env": {"RUN": run, "SYNC_MIN": str(c["sync_min"]), **(extra_env or {})}}
         if kind == "bid":
             body["price"] = round(min(c["max_bid"], max(price * 1.2, price + 0.03)), 3)
         desc = (f"{kind} offer {o['id']} machine {o.get('machine_id')} {o.get('geolocation')} "
@@ -160,7 +165,9 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", required=True); ap.add_argument("--label", default="")
     ap.add_argument("--state", required=True); ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--env", action="append", default=[], help="KEY=VALUE を onstart の環境に足す(繰り返し可)")
     a = ap.parse_args()
+    extra_env = dict(kv.split("=", 1) for kv in a.env)
     label = a.label or a.run
     st = json.load(open(a.state)) if os.path.exists(a.state) else {}
     st.setdefault("config", {}); st.setdefault("bad_machines", []); st.setdefault("instances", {})
@@ -185,10 +192,12 @@ def main():
             else:
                 log(st, f"ok {ds[0]['id']} {ds[0].get('actual_status')}")
         if not ds:
-            if total >= c["budget"]:
+            if c.get("wait_for") and not hf_exists(c["wait_for"]):
+                log(st, f"waiting for {c['wait_for']}")
+            elif total >= c["budget"]:
                 log(st, f"budget reached ({total:.2f} >= {c['budget']} USD), not renting")
             else:
-                rent(c, st, a.run, label, a.dry_run)
+                rent(c, st, a.run, label, a.dry_run, extra_env)
     st["spent_usd"] = round(total, 2)
     if not a.dry_run:
         os.makedirs(os.path.dirname(a.state) or ".", exist_ok=True)
