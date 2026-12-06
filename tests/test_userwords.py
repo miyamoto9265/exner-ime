@@ -52,6 +52,15 @@ class AssemblerTest(unittest.TestCase):
         self.a.finish("c")
         self.assertEqual(self.got, [("しよう", "視葉")])
 
+    def test_converting_the_reading_finishes(self):
+        self.a.abandoned("c", "たいし", "対し")
+        self.a.observe("c", conv("胎児", ("たいじ", "胎児")), 1, 0, "胎")
+        self.a.observe("c", conv("脂肪", ("しぼう", "脂肪")), 1, 0, "胎脂")
+        self.a.converting("c", "しぼう")
+        self.assertEqual(self.got, [])
+        self.a.converting("c", "たいし")
+        self.assertEqual(self.got, [("たいし", "胎脂")])
+
     def test_a_needs_matching_start(self):
         # 消した読み(じっさいの)と、組み立ての頭(図上→ず)が合わない: 別の作業とみなす
         self.a.abandoned("c", "じっさいの", "実際の")

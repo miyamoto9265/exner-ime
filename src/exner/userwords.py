@@ -208,6 +208,12 @@ class Assembler:
         return {"kind": "B", "reading": reading, "word": stem, "stem": stem, "need": bs, "deleted": deleted,
                 "pieces": []}
 
+    def converting(self, client, reading):
+        """組み立てた読みをもう一度変換しようとした(出るか試す): 組み立てはそこで終わり。"""
+        ch = self.chain.get(client)
+        if ch and ch["reading"] == reading:
+            self.finish(client)
+
     def extend(self, ch, piece, reading, trimmed):
         """組み立ての続きなら足して True。"""
         if not is_kanji(piece):

@@ -428,6 +428,12 @@ class Engine:
     def start_conversion(self, readings, auto=True):
         if not "".join(readings):
             return
+        if self.client is not None and self.client in self.assembler.chain:
+            # 組み立ての途中: 前の確定(最後の 1 歩)をここで見る。組み立てた語の読みを変換したなら(出るか試す)、
+            # 組み立てを終えて登録してから候補を出す
+            if self.trace is not None:
+                self.observe_commit(self.client, self.trace["doc"], self.trace.get("counts"))
+            self.assembler.converting(self.client, "".join(readings))
         key, entry = self.ensure(readings, self.context, auto)
         if self.trace is not None:
             self.trace["convs"].append((self.ms(), list(readings), auto, bool(entry["cands"]), entry))

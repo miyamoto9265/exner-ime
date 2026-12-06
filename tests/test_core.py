@@ -378,12 +378,25 @@ class EngineTest(unittest.TestCase):
         self.app.type("a")
         self.app.key(0x08)
         self.backspace(2, "key")
-        self.app.type("taisi")
+        self.app.type("taisi")  # すぐに試しても出る
         self.app.key(0x20)
         self.app.wait()
-        self.app.key(0x1B)
-        self.app.key(0x1B)
         self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+        self.assertEqual(self.e.segments[0].cands[1], "胎脂")
+        self.app.key(0x1B)
+        self.app.key(0x1B)
+
+    def test_assembled_word_shows_when_tried_right_away(self):
+        self.convert_pick("taisi", "対し")
+        self.backspace(2, "key")
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, "key")
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        self.app.type("taisi")  # 組み上げてすぐ たいし を変換
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual(self.e.segments[0].cands[1], "胎脂")
 
     def assemble_tai_shi(self, how):
         self.convert_pick("taisi", "対し")
