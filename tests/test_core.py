@@ -664,8 +664,10 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(e.live_text(), "今日はいい")
         e.romaji.kana = "きょう"  # 消した: 残った文節は変換のまま
         self.assertEqual(e.live_text(), "今日")
+        # 子音だけ打った(まだかなになっていない): 読みは同じなので変換のまま、ローマ字を後ろに見せる
+        # (子音を打つたびに最後の文節がかなに戻るとちらつく)
         e.romaji.kana, e.romaji.pending = "きょうはい", "k"
-        self.assertEqual(e.live_text(), "今日はいk")
+        self.assertEqual(e.live_text(), "今日肺k")
 
     def test_learned_choice_shows_live(self):
         self.e.learned = {"てすと": {"てすと": 2}}
