@@ -16,9 +16,11 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
 from . import local_lm, symbols, werni, win32
-from .config import DICT_PATH
+from .config import DICT_PATH, USER_WORDS_PATH
+from .converter import FUNCTION_WORDS
 from .history import segment_record, window_title
 from .romaji import Romaji, to_katakana
+from .userwords import TOP_AT, Assembler, UserWords, is_kanji
 
 log = logging.getLogger(__name__)
 
@@ -57,6 +59,8 @@ def unescape(s):
 LEARN_MIN_READING = 2  # これより短い読みは覚えない
 LEARN_MIN_PICKS = 2    # 同じ候補をこの回数選んだら、次から先頭に出す(1 回だけの選び直しでは動かさない)
 
+BS_PAUSE = 0.4  # 確定のあとの BackSpace の間がこれ以上あいたら、そこで手を止めたとみなす(秒)
+
 PAGE_SIZE = 9  # 候補ウィンドウの 1 ページの候補の数(数字キーで選ぶ)
 
 
@@ -68,6 +72,7 @@ class Segment:
         self.reading, self.main, self.idx = reading, list(cands), 0
         self.extras = symbols.extras(reading, now)
         self.pinned = None  # 覚えた変換(いつも先頭)
+        self.user = None    # 登録した語 (候補, 回数, 登録の読み, 登録の語, 説明)。回数が TOP_AT 未満なら 2 番目、以上なら先頭
         self.cands = self.extras.arrange(self.main)
         self.probs, self.touched, self.base_top, self.ai_moved = None, False, self.cands[0], False
         self.learned = False  # 選び直して覚えた変換がある
@@ -85,10 +90,37 @@ class Segment:
                 note = "ひらがな"
             elif cand == to_katakana(self.reading):
                 note = "カタカナ"
+        if not note and self.user and cand == self.user[0]:
+            note = self.user[4]  # 自動登録・手動登録
         return note
 
+    def user_fits(self):
+        """登録した語をここで前に出してよいか。変換の 1 位(AI があれば AI の 1 位、無ければ辞書の 1 位)が、
+        この区間に漢字を当てているときだけ前に出す。1 位がかなのまま(「しようか」を動詞の「しよう+か」と
+        読んだ)なら、「視葉か」は前に出さない。"""
+        cand, _, key = self.user[:3]
+        top = next((c for c in self.main if c != cand), "")
+        rest = self.reading[len(key):]
+        core = top[:len(top) - len(rest)] if rest and top.endswith(rest) else top
+        return any(is_kanji(ch) for ch in core)
+
     def layout(self):
-        self.cands = self.extras.arrange(self.main, self.pinned)
+        out = self.extras.arrange(self.main, self.pinned)
+        if self.user and self.user[0] in out:
+            cand, n = self.user[:2]
+            if self.probs is not None:
+                # AI が登録した語も網に入れて採点した: AI の順のまま。AI の上位に入らなかったら後ろに置く
+                if cand not in self.probs:
+                    out.remove(cand)
+                    out.append(cand)
+            elif not self.user_fits():
+                out.remove(cand)
+                out.append(cand)  # 選べるように後ろに残す
+            else:
+                out.remove(cand)
+                top = n >= TOP_AT and (self.pinned is None or self.pinned == cand)
+                out.insert(0 if top or not out else 1, cand)
+        self.cands = out
 
 
 class Engine:
@@ -111,6 +143,11 @@ class Engine:
                 self.learned = json.load(f)
         except (OSError, ValueError):
             self.learned = {}
+        self.user_words = UserWords(USER_WORDS_PATH)
+        self.assembler = Assembler(self.on_assembled, on_pieces=self.forget_pieces)
+        self.commit_info = {}  # client → 最後の確定 {"text", "kind", "segs", "t"}(組み立ての検出用)
+        self.last_segs = None
+        self.last_undo = []
         self.reset()
 
     @property
@@ -168,6 +205,10 @@ class Engine:
                     self.on_change("view")
                 return "OK"
             if cmd in ("FOCUS", "ENDED"):
+                if client == self.client and not self.composing():
+                    # 組み立ての直後に別の入力欄へ移った: ここまでで組み立ては終わり
+                    self.observe_commit(client, None)
+                    self.assembler.finish(client)
                 if client == self.client:
                     self.end_trace("abandon", "")
                     self.reset()  # 入力中だった文字はアプリにそのまま残る
@@ -349,7 +390,7 @@ class Engine:
     def ensure(self, readings, context, auto=True):
         """auto: 読みを自動で文節に区切る(Space での変換)。False なら readings の区切りのまま。"""
         # 日付や時刻の候補が古くならないように、分が変わったら作り直す
-        key = (tuple(readings), context, auto, int(time.time() // 60))
+        key = (tuple(readings), context, auto, int(time.time() // 60), self.user_words.version)
         with self.lock:
             entry = self.cache.get(key)
             if entry is None:
@@ -373,7 +414,9 @@ class Engine:
         model = werni.get() if entry["ai_on"] else None
         if model:  # Werni: 区切りと候補の順をまとめて決める(並べ替えを後から足さない)
             try:
-                cands, entry["ai"] = model.convert(self.converter, context, readings, auto)
+                # 登録した語も網に足して、文脈で採点させる(自動ユーザー辞書登録)
+                extra = self.user_words.within("".join(readings))
+                cands, entry["ai"] = model.convert(self.converter, context, readings, auto, extra)
                 entry["engine"] = "werni"
                 entry["ai_ms"] = round((time.monotonic() - entry["t0"]) * 1000, 1)
                 entry["cands"] = cands
@@ -409,6 +452,12 @@ class Engine:
     def start_conversion(self, readings, auto=True):
         if not "".join(readings):
             return
+        if self.client is not None and self.client in self.assembler.chain:
+            # 組み立ての途中: 前の確定(最後の 1 歩)をここで見る。組み立てた語の読みを変換したなら(出るか試す)、
+            # 組み立てを終えて登録してから候補を出す
+            if self.trace is not None:
+                self.observe_commit(self.client, self.trace["doc"], self.trace.get("counts"))
+            self.assembler.converting(self.client, "".join(readings))
         key, entry = self.ensure(readings, self.context, auto)
         if self.trace is not None:
             self.trace["convs"].append((self.ms(), list(readings), auto, bool(entry["cands"]), entry))
@@ -458,7 +507,26 @@ class Engine:
                 seg.learned = True
                 seg.pinned = best
                 seg.layout()
+        self.apply_user_word(seg)
         seg.base_top = seg.cands[0]
+
+    def apply_user_word(self, seg):
+        """登録した語を候補に入れる。文節の読みが登録の読みと同じか、後ろに助詞などが付いたもの。"""
+        r = seg.reading
+        for k in range(len(r), 1, -1):
+            rest = r[k:]
+            if rest and rest not in FUNCTION_WORDS:
+                continue
+            found = self.user_words.lookup(r[:k])
+            if found:
+                word, n = found[0]
+                cand = word + rest
+                if cand not in seg.main:
+                    seg.main.append(cand)
+                how = "手動登録" if self.user_words.how(r[:k], word) == "manual" else "自動登録"
+                seg.user = (cand, n, r[:k], word, how)
+                seg.layout()
+                return
 
     @staticmethod
     def apply_ai(seg, p):
@@ -502,23 +570,37 @@ class Engine:
             self.commit_text(self.romaji.flush())
             return
         learned = False
+        undo = []  # この確定で覚えた変換の元の形(組み立ての部品だったら戻す)
         for s in self.segments:
             # 自分で選び直したものを覚える。覚えた語がある読みでは、先頭に戻して選んだときも覚え直す
             if len(s.reading) < LEARN_MIN_READING:
                 continue  # 「に」→「ニ」のような 1 文字の読みは覚えない(助詞まで変わってしまう)
             if s.touched and (s.idx != 0 or s.reading in self.learned):
+                old = self.learned.get(s.reading)
+                undo.append((s.reading, dict(old) if old is not None else None))
                 counts = self.learned.setdefault(s.reading, {})
                 counts[s.text] = counts.pop(s.text, 0) + 1
                 learned = True
+            if s.user and s.text == s.user[0] and (s.touched or s.idx == 0):
+                self.pool.submit(self.user_words.bump, s.user[2], s.user[3])  # 登録した語を使った
         if learned:
             self.pool.submit(self.save_learned)
         if self.trace is not None:
             self.trace["segments"] = [segment_record(s) for s in self.segments]
+        self.last_segs = [(s.reading, s.text) for s in self.segments]
+        self.last_undo = undo
         self.commit_text("".join(s.text for s in self.segments), "convert")
 
     def commit_text(self, text, kind="kana"):
         """kind: 記録用の確定のしかた(convert: 変換して確定、kana: かなのまま、katakana: F7)。"""
         self.end_trace(kind if text else "cancel", text)
+        segs, self.last_segs = self.last_segs, None
+        undo, self.last_undo = self.last_undo, []
+        if text and self.client is not None:
+            self.commit_info[self.client] = {"text": text, "kind": kind, "segs": segs if kind == "convert" else [],
+                                             "learned": undo if kind == "convert" else [], "t": time.monotonic()}
+            if len(self.commit_info) > 100:
+                self.commit_info.pop(next(iter(self.commit_info)))
         self.reset()
         self.pending_commit = text
         if text:
@@ -539,6 +621,22 @@ class Engine:
             self.learned = {}
         self.save_learned()
 
+    def forget_pieces(self, undo):
+        """組み立ての部品として選んだ変換(第一稿 を作るために こう→稿 を選んだ など)は、ふだんの変換として
+        覚えない: 覚える前の形に戻す。新しいものから順に戻す。"""
+        with self.lock:
+            for reading, old in reversed(undo):
+                if old is None:
+                    self.learned.pop(reading, None)
+                else:
+                    self.learned[reading] = old
+        self.pool.submit(self.save_learned)
+
+    def on_assembled(self, reading, word):
+        """分割入力で組み立てた語が見つかった。"""
+        if self.settings["user_words_auto"]:
+            self.user_words.add(reading, word, "auto")
+
     # ---- 記録(history.py)。1 回の入力の、キー・変換・候補・確定を 1 行に残す
     def ms(self):
         return round((time.monotonic() - self.trace["t0"]) * 1000)
@@ -553,7 +651,8 @@ class Engine:
             # 末尾の近く(前の確定の長さ + その後に押したキーの数)にそのまま残っているかで見る
             window = len(prev[0]) + (len(after["keys"]) if after else 0) + 1
             intact = prev[0] in doc[-window:]
-        self.trace = {"t0": now, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "client": client, "doc": doc,
+        counts = (after["bs"], after["del"] + after["undo"], after.get("bs_first")) if after else None
+        self.trace = {"t0": now, "counts": counts, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "client": client, "doc": doc,
                       "context": self.context, "keys": [], "convs": [], "resizes": 0, "unconverts": 0,
                       "started": False, "segments": None,
                       "prev": None if prev is None else {
@@ -564,6 +663,19 @@ class Engine:
                           # 確定のあとに押したキー(アプリにそのまま届いたもの。消して打ち直したかの手がかり)
                           "after": copy.deepcopy(self.after.get(client))},
                       "title": window_title()}
+
+    def observe_commit(self, client, doc, counts=None):
+        """前の確定とその後の BackSpace から、分割入力で組み立てた語を探す(userwords.Assembler)。
+        次の入力が確定するか、変換してから消したときに呼ぶ(end_trace)。打ちかけて消しただけの入力や、
+        アプリにそのまま渡すキー(KEY で届く BackSpace など)では呼ばない: その後にも BackSpace が続きうる。
+        counts: 次の入力を始めたときの (BackSpace の数, Delete・Ctrl+Z の数)。None なら今の数。"""
+        info = self.commit_info.get(client)
+        prev, after = self.last_commit.get(client), self.after.get(client)
+        if not info or after is None or prev is None or prev[0] != info["text"]:
+            return
+        del self.commit_info[client]
+        bs, other, bs_first = counts or (after["bs"], after["del"] + after["undo"], after.get("bs_first"))
+        self.assembler.observe(client, info, bs, other, doc, bs_first)
 
     def trace_key(self, vk, mods):
         if len(self.trace["keys"]) < 2000:
@@ -588,6 +700,13 @@ class Engine:
         t, self.trace = self.trace, None
         if t is None or (not t["started"] and not text):
             return
+        counts = t.get("counts")
+        # 打ちかけて消しただけの入力では、前の確定はまだ見ない(このあと BackSpace で消すかもしれない)。
+        # ただし組み立ての途中なら、その入力を始めたときの数で見る(組み上げたあとで消しても組み立ては打ち消さない)
+        if kind != "cancel" or t["convs"] or t["client"] in self.assembler.chain:
+            self.observe_commit(t["client"], t["doc"], counts)
+        if kind == "cancel" and t["convs"]:  # 変換したが確定せずに消した: 組み立ての始まりかもしれない
+            self.assembler.abandoned(t["client"], "".join(t["convs"][-1][1]))
         if text:
             self.last_commit[t["client"]] = (text, time.monotonic())
             self.after[t["client"]] = {"bs": 0, "del": 0, "undo": 0, "keys": []}
@@ -623,6 +742,11 @@ class Engine:
         if len(a["keys"]) < 50:
             a["keys"].append((vk, mods))
         if vk == VK_BACK:
+            now = time.monotonic()
+            # BackSpace の途中で手を止めた(見て確かめた)ところまでの数。組み立てた語をあとで全部消したときに使う
+            if a["bs"] and a.get("bs_first") is None and now - a.get("bs_t", now) >= BS_PAUSE:
+                a["bs_first"] = a["bs"]
+            a["bs_t"] = now
             a["bs"] += 1
         elif vk == 0x2E:  # Delete
             a["del"] += 1

@@ -213,6 +213,7 @@ class EngineTest(unittest.TestCase):
         local_lm.loading = lambda: False
         engine_mod.key_char = lambda vk, shift: JIS.get((vk, shift))
         engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
+        engine_mod.USER_WORDS_PATH = os.path.join(tempfile.mkdtemp(), "user_words.json")
         settings = FakeSettings()
         settings["ai_enabled"] = False
         self.pushed = []
@@ -302,6 +303,207 @@ class EngineTest(unittest.TestCase):
         self.app.wait()
         self.app.apply(self.e.handle("1:1", "STATE"))
         self.assertEqual(self.app.comp, second)  # 2 回選んだら先頭に来る
+
+    def convert_pick(self, romaji, target):
+        """変換して target を選んで確定する(文節は 1 つの読みで)。"""
+        self.app.type(romaji)
+        self.app.key(0x20)
+        self.app.wait()
+        for _ in range(40):
+            if self.e.segments[0].text == target:
+                break
+            self.app.key(0x28)
+        self.assertEqual(self.e.segments[0].text, target)
+        self.app.key(0x0D)
+
+    def backspace(self, n, how="test"):
+        """アプリにそのまま届く BackSpace。how: test(TEST だけ)、key(KEY だけ。Chrome・Electron)、both(両方)。"""
+        for _ in range(n):
+            if how in ("test", "both"):
+                self.assertEqual(self.e.handle("1:1", f"TEST\t{0x08}\t0"), "0")
+            if how in ("key", "both"):
+                self.e.handle("1:1", f"KEY\t{0x08}\t0\t{engine_mod.escape(self.app.doc)}")  # 消す前の文章が届く
+            self.app.doc = self.app.doc[:-1]
+
+    def test_assembled_word_key_only_backspace(self):
+        self.assemble_tai_shi("key")
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
+    def test_assembled_word_test_and_key_backspace(self):
+        self.assemble_tai_shi("both")
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
+    def test_assembled_by_replacing_last_kanji_key_only(self):
+        # 小脳各→小脳、核 → しょうのうかく で 小脳核
+        self.app.type("syounoukaku")
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual([s.text for s in self.e.segments], ["小脳", "各"])
+        self.app.key(0x0D)
+        self.backspace(1, "key")
+        self.convert_pick("kaku", "核")
+        self.app.type("a")  # 次の入力を確定したところで、前の確定のあとに消したかが分かる
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "小脳核あ")
+        self.assertEqual(self.e.user_words.lookup("しょうのうかく"), [("小脳核", 1)])
+
+    def test_pieces_of_assembled_word_are_not_learned(self):
+        # 小脳核 を作るために かく→核 を選んだのは部品なので、ふだんの かく の変換としては覚えない
+        # (覚えると こういう→稿いう のように、ほかの文で部品の漢字が先頭に出る)
+        self.e.learned["かく"] = {"各": 1}
+        self.app.type("syounoukaku")
+        self.app.key(0x20)
+        self.app.wait()
+        self.app.key(0x0D)
+        self.backspace(1, "key")
+        self.convert_pick("kaku", "核")
+        self.assertEqual(self.e.learned["かく"], {"各": 1, "核": 1})  # 確定したときはふつうに覚える
+        self.app.type("a")
+        self.app.key(0x0D)
+        self.assertEqual(self.e.user_words.lookup("しょうのうかく"), [("小脳核", 1)])
+        self.assertEqual(self.e.learned["かく"], {"各": 1})  # 組み立てが分かったら元に戻す
+
+    def test_assembled_a_pieces_are_not_learned(self):
+        self.assemble_tai_shi("test")
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+        for r in ("たいし", "たいじ", "しぼう"):
+            self.assertNotIn(r, self.e.learned)
+
+    def test_assembled_after_kana_commit_and_aborted_typing(self):
+        # たいし をかなで確定、空白、打ちかけて消す、BackSpace で全部消す、胎児→胎、脂肪→胎脂
+        self.app.type("taisi")
+        self.app.key(0x0D)
+        self.app.doc += " "
+        self.app.type("tai")
+        self.app.key(0x08)
+        self.app.key(0x08)
+        self.backspace(4, "key")
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, "key")
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        self.app.type("ga")
+        self.app.key(0x0D)
+        self.app.type("a")
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "胎脂があ")
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
+    def test_assembled_word_survives_deleting_it_to_try(self):
+        # 組み上げる → 打ちかけてやめる → 組み上げた語を消す → たいし で出るか試す
+        self.convert_pick("taisi", "対し")
+        self.backspace(2, "key")
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, "key")
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        self.app.type("a")
+        self.app.key(0x08)
+        self.backspace(2, "key")
+        self.app.type("taisi")  # すぐに試しても出る
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+        self.assertEqual(self.e.segments[0].cands[1], "胎脂")
+        self.app.key(0x1B)
+        self.app.key(0x1B)
+
+    def test_assembled_word_shows_when_tried_right_away(self):
+        self.convert_pick("taisi", "対し")
+        self.backspace(2, "key")
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, "key")
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        self.app.type("taisi")  # 組み上げてすぐ たいし を変換
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual(self.e.segments[0].cands[1], "胎脂")
+
+    def test_assembled_then_deleted_whole_before_trying(self):
+        # 脂肪→脂 で止めて確かめ、胎脂 ごと全部消してから たいし を試す
+        self.convert_pick("taisi", "対し")
+        self.backspace(2, "key")
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, "key")
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        time.sleep(engine_mod.BS_PAUSE + 0.1)
+        self.backspace(3, "key")
+        self.assertEqual(self.app.doc, "")
+        self.app.type("taisi")
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual(self.e.segments[0].cands[1], "胎脂")
+
+    def assemble_tai_shi(self, how):
+        self.convert_pick("taisi", "対し")
+        self.backspace(2, how)
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, how)
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, how)
+        self.app.type("ga")
+        self.app.key(0x0D)
+        self.app.type("a")  # 次の入力を確定したところで、組み立てが終わったと分かる
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "胎脂があ")
+
+    def test_assembled_word_is_registered(self):
+        # たいし→対し を消す、胎児→胎、脂肪→脂 と組み立てると、たいし で 胎脂 が出る(1 回目は 2 番目)
+        self.convert_pick("taisi", "対し")
+        self.backspace(2)
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1)
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1)
+        self.app.type("ga")
+        self.app.key(0x0D)
+        self.app.type("a")  # 次の入力を確定したところで、組み立てが終わったと分かる
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "胎脂があ")
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+        self.app.type("taisi")
+        self.app.key(0x20)
+        self.app.wait()
+        seg = self.e.segments[0]
+        self.assertEqual(seg.cands[1], "胎脂")
+        self.assertEqual(seg.note("胎脂"), "自動登録")
+        self.app.key(0x28)  # 2 番目を選んで確定: 次からは先頭
+        self.app.key(0x0D)
+        self.e.pool.submit(lambda: None).result()
+        self.app.type("taisi")
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual(self.e.segments[0].cands[0], "胎脂")
+
+    def test_user_word_stays_back_where_the_top_is_kana(self):
+        # 「しようか」を辞書・AI がかなのまま(動詞)と読むところでは、登録した 視葉 を前に出さない
+        self.e.user_words.add("しよう", "視葉", n=2)
+        self.app.type("siyouka")
+        self.app.key(0x20)
+        self.app.wait()
+        seg = self.e.segments[0]
+        self.assertEqual(seg.cands[0], "しようか")
+        self.assertEqual(seg.cands[-1], "視葉か")
+        self.app.key(0x1B)
+        self.app.key(0x1B)
+        self.app.type("siyou")  # 漢字を当てるところでは先頭
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual(self.e.segments[0].cands[0], "視葉")
+
+    def test_assembled_word_with_particle_and_switch(self):
+        self.e.user_words.add("たいし", "胎脂", n=2)
+        self.app.type("taisiga")
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual([s.text for s in self.e.segments], ["胎脂が"])
+        self.app.key(0x1B)
+        self.app.key(0x1B)
+        self.e.settings["user_words_auto"] = False
+        self.e.on_assembled("てすと", "手素")
+        self.assertEqual(self.e.user_words.lookup("てすと"), [])
 
     def test_single_kana_reading_is_not_learned(self):
         self.e.learned = {"に": {"ニ": 5}}
@@ -426,7 +628,7 @@ class WerniTest(unittest.TestCase):
         class Fake:
             name, provider = "fake", "CPUExecutionProvider"
 
-            def convert(self, mozc, context, readings, auto=True):
+            def convert(self, mozc, context, readings, auto=True, extra=(), bonus=0.0):
                 self.context = context
                 return [("あう", ["合う", "会う", "遭う"])], [{"会う": 0.9, "合う": 0.1}]
 

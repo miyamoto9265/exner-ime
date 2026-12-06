@@ -29,6 +29,7 @@ MAX_SEG = 64          # 対応の埋め込みの数(下書きの語の数の上�
 MAX_WORD_TOKENS = 8   # 表記のベクトルに使うトークンの数の上限。学習と同じ
 KBEST = 8             # 文節ごとにモデルの点数で並べる候補の数
 PUNCT = "、。！？ー・「」（）"
+USER_COST = 5000      # 登録した語を網に足すとき、同じ区間に辞書の語が無ければ使うコスト
 
 
 def model_dir():
@@ -193,10 +194,29 @@ class Werni:
             node = node.next
         return segs
 
-    def score(self, context, reading):
-        """読み 1 つ(分けた断片)の (辺, 点数)。"""
+    def score(self, context, reading, extra=(), bonus=0.0):
+        """読み 1 つ(分けた断片)の (辺, 点数)。extra: 網に足す登録した語 [(読み, 表記)]。
+        bonus: 足した語の辺に上乗せする点数(モデルが学習で見ていない語は低く出やすいので)。"""
         np = self.np
         edges = add_number_edges(self.lattice.build(reading))
+        user = set()
+        if extra:
+            have = {(s, e, w) for s, e, w, _ in edges}
+            span_cost = {}
+            for s, e, _, c in edges:
+                if c < FALLBACK_COST:
+                    span_cost[(s, e)] = min(c, span_cost.get((s, e), c))
+            for r, w in extra:
+                at = reading.find(r)
+                while at >= 0:
+                    key = (at, at + len(r), w)
+                    if key not in have:
+                        # 同じ区間のいちばん安い語と同じコストにする(コストで不利にも有利にもしない)
+                        edges.append(key + (span_cost.get(key[:2], USER_COST),))
+                        have.add(key)
+                    user.add(key)
+                    at = reading.find(r, at + 1)
+            edges.sort()
         draft = self.draft(reading)
         ctx = self.ids(context)[-self.ctx_tokens:] if context else []
         seq = [self.cls] + ctx + [self.sep]
@@ -243,6 +263,8 @@ class Werni:
             "input_ids": np.array([seq], np.int64), "align": np.array([align], np.int64),
             "edge_s": es, "edge_e": ee, "word_ids": word_ids, "word_mask": word_mask, "edge_w": ew})[0]
         nocost = raw.astype(np.float32) * free + self.fallback_bias * fb + self.draft_bias * dr
+        if user and bonus:
+            nocost = nocost + np.array([bonus if (s, e, w) in user else 0.0 for s, e, w, _ in edges], np.float32)
         self.lift_blind(reading, edges, nocost, in_draft)
         return edges, (nocost - self.cost_scale * cost / 1000) * free
 
@@ -282,10 +304,12 @@ class Werni:
         out.append(reading[start:])
         return out
 
-    def analyze(self, context, reading):
-        """長い読みは断片に分け、前から順に 1 位で確定して文脈に足しながら採点する。"""
+    def analyze(self, context, reading, extra=(), bonus=0.0):
+        """長い読みは断片に分け、前から順に 1 位で確定して文脈に足しながら採点する。
+        extra・bonus: 網に足す登録した語と上乗せ(score)。"""
         context = context[-self.ctx_chars:] if self.ctx_chars else ""
-        key = (context, reading)
+        extra = tuple(sorted((r, w) for r, w in extra if r in reading))
+        key = (context, reading, extra, bonus)
         with self.lock:
             an = self.cache.get(key)
             if an is not None:
@@ -295,7 +319,7 @@ class Werni:
             for part in self.chunks(reading):
                 if not part:
                     continue
-                e, sc = self.score(context + head, part)
+                e, sc = self.score(context + head, part, extra, bonus)
                 part_an = Analysis(part, e, sc)
                 head += part_an.text()
                 edges += [(s + base, t + base, w, c) for s, t, w, c in e]
@@ -307,12 +331,12 @@ class Werni:
                 self.cache.popitem(last=False)
             return an
 
-    def convert(self, mozc, context, readings, auto=True):
+    def convert(self, mozc, context, readings, auto=True, extra=(), bonus=0.0):
         """engine 用。([(読み, [候補...])], [{候補: 確率}]) を返す。
         候補の先頭は Mozc の 1 位のままにして、確率を別に返す(engine が確率の順に並べ替え、Mozc の 1 位から
         動いたかどうかを記録する)。モデルの点数で並べた候補の後ろに、Mozc の候補・かな・記号などが続く。"""
         reading = "".join(readings)
-        an = self.analyze(context, reading)
+        an = self.analyze(context, reading, extra, bonus)
         if auto and len(readings) == 1:
             bounds = an.bunsetsu()
         else:
