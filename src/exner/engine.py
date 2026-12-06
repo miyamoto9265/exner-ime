@@ -655,8 +655,8 @@ class Engine:
             return
         counts = t.get("counts")
         # 打ちかけて消しただけの入力では、前の確定はまだ見ない(このあと BackSpace で消すかもしれない)。
-        # ただし組み立ての途中で、前の確定のあとに何も消していなければ、組み立ての最後の 1 歩として見る
-        if kind != "cancel" or t["convs"] or (t["client"] in self.assembler.chain and counts and counts[0] == 0):
+        # ただし組み立ての途中なら、その入力を始めたときの数で見る(組み上げたあとで消しても組み立ては打ち消さない)
+        if kind != "cancel" or t["convs"] or t["client"] in self.assembler.chain:
             self.observe_commit(t["client"], t["doc"], counts)
         if kind == "cancel" and t["convs"]:  # 変換したが確定せずに消した: 組み立ての始まりかもしれない
             self.assembler.abandoned(t["client"], "".join(t["convs"][-1][1]))

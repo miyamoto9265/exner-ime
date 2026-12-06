@@ -367,6 +367,24 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.app.doc, "胎脂があ")
         self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
 
+    def test_assembled_word_survives_deleting_it_to_try(self):
+        # 組み上げる → 打ちかけてやめる → 組み上げた語を消す → たいし で出るか試す
+        self.convert_pick("taisi", "対し")
+        self.backspace(2, "key")
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, "key")
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        self.app.type("a")
+        self.app.key(0x08)
+        self.backspace(2, "key")
+        self.app.type("taisi")
+        self.app.key(0x20)
+        self.app.wait()
+        self.app.key(0x1B)
+        self.app.key(0x1B)
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
     def assemble_tai_shi(self, how):
         self.convert_pick("taisi", "対し")
         self.backspace(2, how)
