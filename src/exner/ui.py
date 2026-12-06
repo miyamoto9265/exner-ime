@@ -182,6 +182,12 @@ class SettingsWindow:
         ttk.Checkbutton(f, text="AI で変換する", variable=self.ai_var, command=self.save_ai).pack(anchor="w")
         ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
                   text=engine_status()).pack(anchor="w", pady=(6, 0))
+        self.live_var = tk.BooleanVar(value=app.settings["live_conversion"])
+        ttk.Checkbutton(f, text="ライブ変換（試作）", variable=self.live_var,
+                        command=lambda: app.set_setting("live_conversion", self.live_var.get())).pack(anchor="w", pady=(8, 0))
+        ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
+                  text="Space を押さなくても、打つそばから漢字かな交じりに変わります。Enter で見えているとおりに確定、"
+                       "Space で今までどおり候補を出して選び直せます。かなのまま確定するときは F6、カタカナは F7。").pack(anchor="w", pady=(2, 0))
 
         ttk.Separator(f).pack(fill="x", pady=14)
         ttk.Label(f, text="起動", style="Head.TLabel").pack(anchor="w")

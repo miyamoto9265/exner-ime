@@ -63,6 +63,8 @@ BS_PAUSE = 0.4  # 確定のあとの BackSpace の間がこれ以上あいたら
 
 PAGE_SIZE = 9  # 候補ウィンドウの 1 ページの候補の数(数字キーで選ぶ)
 
+LIVE_MIN_KANA = 2  # ライブ変換: これより短い読みはかなのまま見せる
+
 
 class Segment:
     """1 つの文節。main は変換の候補(Mozc とモデルの順)、extras は差し込む記号・絵文字など(symbols.Extras)。
@@ -154,11 +156,17 @@ class Engine:
     def ai_enabled(self):
         return bool(self.settings["ai_enabled"])
 
+    @property
+    def live_enabled(self):
+        return bool(self.settings["live_conversion"])
+
     def reset(self):
         self.romaji = Romaji()
         self.segments, self.focus, self.key = None, 0, None
         self.waiting, self.commit_when_ready = False, False
         self.ai_note, self.hold_text, self.pending_commit = "", "", ""
+        # ライブ変換: 打っている読みを自動で変換した結果 (読み, 文節の並び)。live_key は待っている変換
+        self.live, self.live_key = None, None
 
     def composing(self):
         return self.segments is not None or self.waiting or not self.romaji.empty()
@@ -228,7 +236,28 @@ class Engine:
             return "".join(s.text for s in self.segments)
         if self.waiting and self.hold_text:  # 文節の区切り直し中は前の表示のまま
             return self.hold_text
+        if self.live_enabled and not self.waiting:
+            return self.live_text()
         return self.romaji.text()
+
+    def live_text(self):
+        """ライブ変換の表示。今の読みの変換が出ていればそれを、まだなら前の変換のうち今も読みが合う文節を
+        (最後の文節は打ち足しで変わりやすいので、かなに戻して)見せ、残りはかなのまま見せる。"""
+        kana, pending = self.romaji.kana, self.romaji.pending
+        if self.live is None:
+            return kana + pending
+        reading, segs = self.live
+        if reading == kana:
+            return "".join(s.text for s in segs) + pending
+        done, at = [], 0
+        for s in segs:
+            if not kana.startswith(s.reading, at):
+                break
+            done.append(s)
+            at += len(s.reading)
+        if done and (at < len(kana) or pending):  # 打ち足している: 最後の文節は変わりやすいのでかなで見せる
+            at -= len(done.pop().reading)
+        return "".join(s.text for s in done) + kana[at:] + pending
 
     def view(self):
         """候補ウィンドウの中身。ひらがなを打っている間は出さない(普通の IME と同じ)。"""
@@ -312,7 +341,10 @@ class Engine:
         elif vk == VK_SPACE:
             self.start_conversion([self.romaji.flush()])
         elif vk in (VK_RETURN, VK_TAB):
-            self.commit_text(self.romaji.flush())
+            if self.live_enabled and len(self.romaji.text()) >= LIVE_MIN_KANA:
+                self.commit_live()
+            else:
+                self.commit_text(self.romaji.flush())
         elif vk == VK_F7:
             self.commit_text(to_katakana(self.romaji.flush()), "katakana")
         elif vk == VK_F6:
@@ -381,11 +413,56 @@ class Engine:
     def schedule_prefetch(self):
         if self.prefetch_timer:
             self.prefetch_timer.cancel()
+        if self.live_enabled:
+            self.schedule_live()
+            return
         if self.romaji.pending or len(self.romaji.kana) < 2 or not self.ai_enabled:
             return
         self.prefetch_timer = threading.Timer(0.08, self.ensure, ([self.romaji.kana], self.context))
         self.prefetch_timer.daemon = True
         self.prefetch_timer.start()
+
+    # ---- ライブ変換: 打つそばから読み全体を変換して見せる。Space で今までどおりの変換(候補・文節の選び直し)、
+    # Enter で見えているとおりに確定する。変換の結果は Space の変換とキャッシュを共有する
+    def schedule_live(self):
+        kana = self.romaji.kana
+        if len(kana) < LIVE_MIN_KANA:
+            self.live, self.live_key = None, None
+            return
+        delay = max(0, int(self.settings["live_delay_ms"])) / 1000
+        self.prefetch_timer = threading.Timer(delay, self.live_job, (kana,))
+        self.prefetch_timer.daemon = True
+        self.prefetch_timer.start()
+
+    def live_job(self, kana):
+        with self.lock:
+            if self.segments is not None or self.waiting or self.romaji.kana != kana:
+                return  # もう打ち進めた・変換を始めた
+            key, entry = self.ensure([kana], self.context)
+            self.live_key = key
+            ready = bool(entry["cands"])
+        if ready:
+            self.on_result(key)
+
+    def show_live(self, entry):
+        """変換の結果を、ライブ変換の表示にする(Space の変換と同じ候補の順・覚えた変換・AI の順)。"""
+        reading = "".join(r for r, _ in entry["cands"])
+        if reading != self.romaji.kana:
+            return
+        self.live = (reading, self.make_segments(entry))
+
+    def commit_live(self):
+        """ライブ変換中の Enter: 見えている変換で確定する。Space の変換と同じ道を通す(覚えた変換・
+        自動ユーザー辞書登録の組み立て判定・記録が同じに働く)。結果がまだなら届いてから確定する。"""
+        shown = self.display_text()
+        if self.trace is not None:
+            self.trace["live"] = True
+        self.start_conversion([self.romaji.flush()])
+        if self.segments is not None:
+            self.commit()
+        else:
+            self.hold_text = shown
+            self.commit_when_ready = True
 
     def ensure(self, readings, context, auto=True):
         """auto: 読みを自動で文節に区切る(Space での変換)。False なら readings の区切りのまま。"""
@@ -469,6 +546,16 @@ class Engine:
 
     def on_result(self, key):
         with self.lock:
+            if key == self.live_key and key != self.key:
+                if self.segments is not None or self.waiting:
+                    return
+                before = self.display_text()
+                self.show_live(self.cache[key])
+                changed = self.display_text() != before
+                client = self.client
+                if changed and client:
+                    self.push(client)
+                return
             if key != self.key:
                 return
             before = (self.display_text(), self.pending_commit)
@@ -490,14 +577,24 @@ class Engine:
                 self.apply_learning(seg)
         self.waiting = False
         self.ai_note = ""
-        if not self.ai_enabled:
-            return
-        if entry["ai"]:
-            for seg, p in zip(self.segments, entry["ai"]):
-                if p and seg.probs is None:
-                    self.apply_ai(seg, p)
-            if any(s.ai_moved for s in self.segments):
-                self.ai_note = "文脈で並べ替えました"
+        if self.apply_ai_all(self.segments, entry):
+            self.ai_note = "文脈で並べ替えました"
+
+    def apply_ai_all(self, segments, entry):
+        """AI の順を文節に反映する。AI が並べ替えた文節があれば True。"""
+        if not self.ai_enabled or not entry["ai"]:
+            return False
+        for seg, p in zip(segments, entry["ai"]):
+            if p and seg.probs is None:
+                self.apply_ai(seg, p)
+        return any(s.ai_moved for s in segments)
+
+    def make_segments(self, entry):
+        segs = [Segment(r, c) for r, c in entry["cands"]]
+        for seg in segs:
+            self.apply_learning(seg)
+        self.apply_ai_all(segs, entry)
+        return segs
 
     def apply_learning(self, seg):
         counts = self.learned.get(seg.reading) if len(seg.reading) >= LEARN_MIN_READING else None
@@ -729,7 +826,7 @@ class Engine:
             "time": t["time"], "dur_ms": round((time.monotonic() - t["t0"]) * 1000), "kind": kind, "text": text,
             "app": self.history.app(t["client"]), "client": t["client"], "chained": t.get("chained", False),
             "title": t["title"], "context": t["context"], "doc": t["doc"], "prev": t["prev"],
-            "ai_enabled": self.ai_enabled,
+            "ai_enabled": self.ai_enabled, "live": t.get("live", False),
             "model_loaded": bool(werni.get()) or not local_lm.loading(),
             "engine": werni.describe(), "keys": t["keys"], "convs": convs,
             "resizes": t["resizes"], "unconverts": t["unconverts"], "segments": t["segments"]})

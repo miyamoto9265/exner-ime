@@ -588,6 +588,95 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.app.comp, "会う")
 
 
+class LiveTest(unittest.TestCase):
+    """ライブ変換(設定 live_conversion)。EngineTest の準備をそのまま使う。"""
+    setUpClass = classmethod(EngineTest.setUpClass.__func__)
+    tearDown = EngineTest.tearDown
+
+    def setUp(self):
+        EngineTest.setUp(self)
+        self.e.settings["live_conversion"] = True
+        self.e.settings["live_delay_ms"] = 0
+
+    def wait_live(self):
+        for _ in range(300):
+            with self.e.lock:
+                if self.e.live and self.e.live[0] == self.e.romaji.kana:
+                    break
+            time.sleep(0.01)
+        self.app.apply(self.e.handle("1:1", "STATE"))
+
+    def test_converts_while_typing_and_enter_commits(self):
+        self.app.type("tesuto")
+        self.wait_live()
+        self.assertEqual(self.app.comp, "テスト")
+        self.assertIsNone(self.e.view())  # 打っている間は候補ウィンドウを出さない
+        self.app.key(0x0D)
+        self.assertEqual((self.app.doc, self.app.comp), ("テスト", ""))
+        self.assertEqual(self.e.context, "テスト")
+
+    def test_enter_before_result_commits_converted(self):
+        self.e.settings["live_delay_ms"] = 10_000  # ライブ変換が間に合わない
+        self.app.type("tesuto")
+        self.assertEqual(self.app.comp, "てすと")
+        self.app.key(0x0D)
+        for _ in range(300):
+            if self.e.pending_commit or self.app.doc:
+                break
+            time.sleep(0.01)
+        if not self.app.doc:
+            self.app.apply(self.e.handle("1:1", "STATE"))
+        self.assertEqual(self.app.doc, "テスト")  # かなではなく変換して確定
+
+    def test_space_opens_same_conversion(self):
+        self.app.type("tesuto")
+        self.wait_live()
+        shown = self.app.comp
+        self.app.key(0x20)
+        self.app.wait()
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        self.assertEqual(self.app.comp, shown)
+        self.assertIsNotNone(self.e.view())
+        self.app.key(0x20)  # 2 回目の Space は次の候補
+        self.assertNotEqual(self.app.comp, shown)
+
+    def test_f6_commits_kana(self):
+        self.app.type("tesuto")
+        self.wait_live()
+        self.app.key(0x75)
+        self.assertEqual(self.app.doc, "てすと")
+
+    def test_short_reading_stays_kana(self):
+        self.app.type("ka")
+        time.sleep(0.05)
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        self.assertEqual(self.app.comp, "か")
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "か")
+
+    def test_stale_result_keeps_matching_segments(self):
+        e = self.e
+        e.live = ("きょうは", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("は", ["は"])])
+        e.romaji.kana = "きょうはいい"
+        # 打ち足した: 前の文節は変換のまま、最後の文節と打ち足した部分はかな
+        self.assertEqual(e.live_text(), "今日はいい")
+        e.live = ("きょうはい", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("はい", ["肺"])])
+        self.assertEqual(e.live_text(), "今日はいい")
+        e.romaji.kana = "きょう"  # 消した: 残った文節は変換のまま
+        self.assertEqual(e.live_text(), "今日")
+        e.romaji.kana, e.romaji.pending = "きょうはい", "k"
+        self.assertEqual(e.live_text(), "今日はいk")
+
+    def test_learned_choice_shows_live(self):
+        self.e.learned = {"てすと": {"てすと": 2}}
+        self.app.type("tesuto")
+        self.wait_live()
+        self.assertEqual(self.app.comp, "てすと")
+
+    def test_off_by_default(self):
+        self.assertFalse(FakeSettings()["live_conversion"])
+
+
 class WerniTest(unittest.TestCase):
     """Werni の、モデルを使わない部分(道筋・文節・候補)と engine とのつなぎ。点数は手で与える。"""
 
