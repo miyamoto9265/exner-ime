@@ -112,6 +112,39 @@ class AssemblerTest(unittest.TestCase):
         self.a.observe("c", conv("稿", ("こう", "稿")), 0, 0, None)
         self.assertEqual(self.got, [("だいいっこう", "第一稿")])
 
+    def test_pieces_learning_is_undone(self):
+        # 部品にした確定で覚えた変換(こう→稿)は、組み立てが分かったら元に戻してもらう(こういう→稿いう を防ぐ)
+        undone = []
+        a = Assembler(lambda r, w: None, clock=lambda: 0.0, on_pieces=undone.extend)
+        c1 = conv("第一項", ("だいいっこう", "第一項"))
+        c1["learned"] = [("だいいっこう", None)]
+        c2 = conv("稿", ("こう", "稿"))
+        c2["learned"] = [("こう", {"項": 1})]
+        a.observe("c", c1, 1, 0, "第一")
+        a.observe("c", c2, 0, 0, None)
+        self.assertEqual(undone, [("だいいっこう", None), ("こう", {"項": 1})])
+
+    def test_pieces_learning_kept_when_not_assembled(self):
+        undone = []
+        a = Assembler(lambda r, w: None, clock=lambda: 0.0, on_pieces=undone.extend)
+        c = conv("稿", ("こう", "稿"))
+        c["learned"] = [("こう", None)]
+        a.observe("c", c, 0, 0, None)
+        self.assertEqual(undone, [])
+
+    def test_a_pieces_learning_includes_deleted_commit(self):
+        undone = []
+        a = Assembler(lambda r, w: None, clock=lambda: 0.0, on_pieces=undone.extend)
+        c0 = conv("対し", ("たいし", "対し"))
+        c0["learned"] = [("たいし", None)]
+        a.observe("c", c0, 2, 0, "")
+        a.observe("c", conv("胎児", ("たいじ", "胎児")), 1, 0, "胎")
+        c2 = conv("脂肪", ("しぼう", "脂肪"))
+        c2["learned"] = [("しぼう", {"死亡": 2})]
+        a.observe("c", c2, 1, 0, "胎脂")
+        a.observe("c", {"text": "が", "kind": "kana", "segs": []}, 0, 0, "胎脂が")
+        self.assertEqual(undone, [("たいし", None), ("しぼう", {"死亡": 2})])
+
     def test_b_with_previous_kanji_segment(self):
         self.a.observe("c", conv("小脳各", ("しょうのう", "小脳"), ("かく", "各")), 1, 0, "これって小脳")
         self.a.observe("c", conv("核", ("かく", "核")), 0, 0, "これって小脳核")

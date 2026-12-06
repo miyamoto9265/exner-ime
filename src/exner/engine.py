@@ -144,9 +144,10 @@ class Engine:
         except (OSError, ValueError):
             self.learned = {}
         self.user_words = UserWords(USER_WORDS_PATH)
-        self.assembler = Assembler(self.on_assembled)
+        self.assembler = Assembler(self.on_assembled, on_pieces=self.forget_pieces)
         self.commit_info = {}  # client → 最後の確定 {"text", "kind", "segs", "t"}(組み立ての検出用)
         self.last_segs = None
+        self.last_undo = []
         self.reset()
 
     @property
@@ -569,11 +570,14 @@ class Engine:
             self.commit_text(self.romaji.flush())
             return
         learned = False
+        undo = []  # この確定で覚えた変換の元の形(組み立ての部品だったら戻す)
         for s in self.segments:
             # 自分で選び直したものを覚える。覚えた語がある読みでは、先頭に戻して選んだときも覚え直す
             if len(s.reading) < LEARN_MIN_READING:
                 continue  # 「に」→「ニ」のような 1 文字の読みは覚えない(助詞まで変わってしまう)
             if s.touched and (s.idx != 0 or s.reading in self.learned):
+                old = self.learned.get(s.reading)
+                undo.append((s.reading, dict(old) if old is not None else None))
                 counts = self.learned.setdefault(s.reading, {})
                 counts[s.text] = counts.pop(s.text, 0) + 1
                 learned = True
@@ -584,15 +588,17 @@ class Engine:
         if self.trace is not None:
             self.trace["segments"] = [segment_record(s) for s in self.segments]
         self.last_segs = [(s.reading, s.text) for s in self.segments]
+        self.last_undo = undo
         self.commit_text("".join(s.text for s in self.segments), "convert")
 
     def commit_text(self, text, kind="kana"):
         """kind: 記録用の確定のしかた(convert: 変換して確定、kana: かなのまま、katakana: F7)。"""
         self.end_trace(kind if text else "cancel", text)
         segs, self.last_segs = self.last_segs, None
+        undo, self.last_undo = self.last_undo, []
         if text and self.client is not None:
             self.commit_info[self.client] = {"text": text, "kind": kind, "segs": segs if kind == "convert" else [],
-                                             "t": time.monotonic()}
+                                             "learned": undo if kind == "convert" else [], "t": time.monotonic()}
             if len(self.commit_info) > 100:
                 self.commit_info.pop(next(iter(self.commit_info)))
         self.reset()
@@ -614,6 +620,17 @@ class Engine:
         with self.lock:
             self.learned = {}
         self.save_learned()
+
+    def forget_pieces(self, undo):
+        """組み立ての部品として選んだ変換(第一稿 を作るために こう→稿 を選んだ など)は、ふだんの変換として
+        覚えない: 覚える前の形に戻す。新しいものから順に戻す。"""
+        with self.lock:
+            for reading, old in reversed(undo):
+                if old is None:
+                    self.learned.pop(reading, None)
+                else:
+                    self.learned[reading] = old
+        self.pool.submit(self.save_learned)
 
     def on_assembled(self, reading, word):
         """分割入力で組み立てた語が見つかった。"""

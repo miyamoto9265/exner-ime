@@ -347,6 +347,28 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.app.doc, "小脳核あ")
         self.assertEqual(self.e.user_words.lookup("しょうのうかく"), [("小脳核", 1)])
 
+    def test_pieces_of_assembled_word_are_not_learned(self):
+        # 小脳核 を作るために かく→核 を選んだのは部品なので、ふだんの かく の変換としては覚えない
+        # (覚えると こういう→稿いう のように、ほかの文で部品の漢字が先頭に出る)
+        self.e.learned["かく"] = {"各": 1}
+        self.app.type("syounoukaku")
+        self.app.key(0x20)
+        self.app.wait()
+        self.app.key(0x0D)
+        self.backspace(1, "key")
+        self.convert_pick("kaku", "核")
+        self.assertEqual(self.e.learned["かく"], {"各": 1, "核": 1})  # 確定したときはふつうに覚える
+        self.app.type("a")
+        self.app.key(0x0D)
+        self.assertEqual(self.e.user_words.lookup("しょうのうかく"), [("小脳核", 1)])
+        self.assertEqual(self.e.learned["かく"], {"各": 1})  # 組み立てが分かったら元に戻す
+
+    def test_assembled_a_pieces_are_not_learned(self):
+        self.assemble_tai_shi("test")
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+        for r in ("たいし", "たいじ", "しぼう"):
+            self.assertNotIn(r, self.e.learned)
+
     def test_assembled_after_kana_commit_and_aborted_typing(self):
         # たいし をかなで確定、空白、打ちかけて消す、BackSpace で全部消す、胎児→胎、脂肪→胎脂
         self.app.type("taisi")

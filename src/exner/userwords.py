@@ -134,8 +134,9 @@ class Assembler:
     """クライアント(アプリの入力欄)ごとに、確定とその後の BackSpace の流れを見て、組み立てた語を見つける。
     on_word(読み, 語) を呼んで知らせる。"""
 
-    def __init__(self, on_word, clock=time.monotonic):
-        self.on_word, self.clock = on_word, clock
+    def __init__(self, on_word, clock=time.monotonic, on_pieces=None):
+        """on_pieces(覚えた変換の元の形のリスト): 組み立ての部品にした確定で覚えた変換を戻す(engine)。"""
+        self.on_word, self.clock, self.on_pieces = on_word, clock, on_pieces
         self.failed = {}  # client → [(読み, 変換した表記, 時刻)]。新しいものを後ろに、MAX_FAILED 個まで
         self.chain = {}   # client → 組み立て中の状態
 
@@ -143,7 +144,7 @@ class Assembler:
         self.failed.pop(client, None)
         self.finish(client)
 
-    def abandoned(self, client, reading, text="", keep_chain=True):
+    def abandoned(self, client, reading, text="", keep_chain=True, undo=()):
         """変換したが確定せずに消した(A の始まり)。組み立ての途中で候補を見て消したとき(かく→各 を消す など)は、
         組み立てを続ける。"""
         ch = self.chain.get(client)
@@ -153,7 +154,7 @@ class Assembler:
         if len(reading) >= MIN_READING:
             now = self.clock()
             keep = [f for f in self.failed.get(client, []) if now - f[2] <= WINDOW and f[0] != reading]
-            self.failed[client] = (keep + [(reading, text, now)])[-MAX_FAILED:]
+            self.failed[client] = (keep + [(reading, text, now, list(undo))])[-MAX_FAILED:]
 
     def observe(self, client, commit, bs, other_edits, doc, bs_first=None):
         """次の入力を始めたときに呼ぶ。commit: 前の確定 {"text", "kind", "segs": [(読み, 表記)]}。
@@ -164,6 +165,7 @@ class Assembler:
         text = commit.get("text") or ""
         segs = commit.get("segs") or []
         reading = "".join(r for r, _ in segs)
+        undo = commit.get("learned") or []
         ch = self.chain.get(client)
         if ch and now - ch["t"] > WINDOW:
             self.finish(client)
@@ -172,6 +174,7 @@ class Assembler:
                 and bs_first and bs_first < len(text):
             # 組み立ての最後の 1 歩(脂肪→脂)を見て確かめたあと、組み立てた語ごと消した(すぐ たいし で試すため)
             if self.extend(ch, text[:len(text) - bs_first], reading, True):
+                ch["undo"] += undo
                 self.finish(client)
                 return
         if not other_edits and commit.get("kind") == "kana" and text and bs >= len(text) \
@@ -182,18 +185,19 @@ class Assembler:
             self.finish(client)
             return
         if bs >= len(text):  # 変換して確定した語を全部消した: A の始まり
-            self.abandoned(client, reading, text, keep_chain=False)
+            self.abandoned(client, reading, text, keep_chain=False, undo=undo)
             return
         if doc and bs and not doc.endswith(text[:len(text) - bs]):
             self.finish(client)  # 消したはずの形と文章が合わない(マウスで動かしたなど)
             return
         if bs == 0:  # 消さずに続けた: 組み立ての最後の 1 歩か、組み立てとは関係のない確定
-            if ch:
-                self.extend(ch, text, reading, False)
+            if ch and self.extend(ch, text, reading, False):
+                ch["undo"] += undo
             self.finish(client)
             return
         kept = text[:len(text) - bs]
         if ch and self.extend(ch, kept, reading, True):
+            ch["undo"] += undo
             ch["t"] = now
             if ch["kind"] == "B" and len(ch["word"]) - len(ch["stem"]) == ch["need"]:
                 self.finish(client)
@@ -211,12 +215,14 @@ class Assembler:
         if f:
             self.failed.pop(client, None)
             self.chain[client] = {"kind": "A", "reading": f[0], "failed": f[1], "word": kept, "pieces": 1,
-                                  "min_len": len(kept), "t": now}
+                                  "min_len": len(kept), "t": now,
+                                  "undo": (f[3] if len(f) > 3 else []) + undo}
             return
         # B: 末尾の漢字を消した。残した部分の末尾に続く漢字の文節(小脳|各 の 小脳)を語の頭にする
         b = self.start_b(segs, text, bs)
         if b:
             b["t"] = now
+            b["undo"] = list(undo)
             self.chain[client] = b
 
     @staticmethod
@@ -283,3 +289,5 @@ class Assembler:
                 return
         log.info("assembled word: %s (%s)", word, ch["kind"])
         self.on_word(reading, word)
+        if self.on_pieces and ch.get("undo"):
+            self.on_pieces(ch["undo"])
