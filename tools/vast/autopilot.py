@@ -85,7 +85,8 @@ def offers(c, kind, bad):
 
 
 def rent(c, st, run, label, dry, extra_env=None):
-    kinds = {"bid": ["bid"], "ondemand": ["on-demand"], "both": ["bid", "on-demand"]}[c["mode"]]
+    kinds = {"bid": ["bid"], "ondemand": ["on-demand"], "both": ["bid", "on-demand"],
+             "ondemand_first": ["on-demand", "bid"]}[c["mode"]]
     for kind in kinds:
         cand = offers(c, kind, set(st["bad_machines"]))
         if not cand:
