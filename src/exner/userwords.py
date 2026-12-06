@@ -143,9 +143,10 @@ class Assembler:
             keep = [f for f in self.failed.get(client, []) if now - f[2] <= WINDOW and f[0] != reading]
             self.failed[client] = (keep + [(reading, text, now)])[-MAX_FAILED:]
 
-    def observe(self, client, commit, bs, other_edits, doc):
+    def observe(self, client, commit, bs, other_edits, doc, bs_first=None):
         """次の入力を始めたときに呼ぶ。commit: 前の確定 {"text", "kind", "segs": [(読み, 表記)]}。
         bs: 確定のあとに押した BackSpace の数。other_edits: Delete・Ctrl+Z など(あれば組み立てとみなさない)。
+        bs_first: BackSpace の途中で手を止めたところまでの数(止めなければ None)。
         doc: カーソルの前の文章(分からなければ None か "")。時刻は確定した時刻(commit["t"])で見る。"""
         now = commit.get("t", self.clock())
         text = commit.get("text") or ""
@@ -155,6 +156,12 @@ class Assembler:
         if ch and now - ch["t"] > WINDOW:
             self.finish(client)
             ch = None
+        if ch and not other_edits and commit.get("kind") == "convert" and segs and bs >= len(text) \
+                and bs_first and bs_first < len(text):
+            # 組み立ての最後の 1 歩(脂肪→脂)を見て確かめたあと、組み立てた語ごと消した(すぐ たいし で試すため)
+            if self.extend(ch, text[:len(text) - bs_first], reading, True):
+                self.finish(client)
+                return
         if not other_edits and commit.get("kind") == "kana" and text and bs >= len(text) \
                 and all("ぁ" <= c <= "ゖ" or c == "ー" for c in text):
             self.abandoned(client, text, text, keep_chain=False)  # かなのまま確定して全部消した(候補に無いので打ち直す)

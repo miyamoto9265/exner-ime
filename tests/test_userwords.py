@@ -79,6 +79,19 @@ class AssemblerTest(unittest.TestCase):
         self.a.converting("c", "しよう")
         self.assertEqual(self.got, [("しよう", "視葉")])
 
+    def test_a_assembled_then_deleted_whole(self):
+        # 胎児→胎、脂肪→脂 で止めて確かめ、胎脂 ごと全部消す(BS 4、1 回目のあとで手を止めた)
+        self.a.abandoned("c", "たいし", "対し")
+        self.a.observe("c", conv("胎児", ("たいじ", "胎児")), 1, 0, "胎")
+        self.a.observe("c", conv("脂肪", ("しぼう", "脂肪")), 4, 0, "", bs_first=1)
+        self.assertEqual(self.got, [("たいし", "胎脂")])
+
+    def test_deleting_without_pause_is_not_a_step(self):
+        self.a.abandoned("c", "たいし", "対し")
+        self.a.observe("c", conv("胎児", ("たいじ", "胎児")), 1, 0, "胎")
+        self.a.observe("c", conv("脂肪", ("しぼう", "脂肪")), 4, 0, "")
+        self.assertEqual(self.got, [])
+
     def test_a_needs_matching_start(self):
         # 消した読み(じっさいの)と、組み立ての頭(図上→ず)が合わない: 別の作業とみなす
         self.a.abandoned("c", "じっさいの", "実際の")

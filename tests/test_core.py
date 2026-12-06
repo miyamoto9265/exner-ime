@@ -398,6 +398,22 @@ class EngineTest(unittest.TestCase):
         self.app.wait()
         self.assertEqual(self.e.segments[0].cands[1], "胎脂")
 
+    def test_assembled_then_deleted_whole_before_trying(self):
+        # 脂肪→脂 で止めて確かめ、胎脂 ごと全部消してから たいし を試す
+        self.convert_pick("taisi", "対し")
+        self.backspace(2, "key")
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, "key")
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        time.sleep(engine_mod.BS_PAUSE + 0.1)
+        self.backspace(3, "key")
+        self.assertEqual(self.app.doc, "")
+        self.app.type("taisi")
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual(self.e.segments[0].cands[1], "胎脂")
+
     def assemble_tai_shi(self, how):
         self.convert_pick("taisi", "対し")
         self.backspace(2, how)

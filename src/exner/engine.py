@@ -59,6 +59,8 @@ def unescape(s):
 LEARN_MIN_READING = 2  # これより短い読みは覚えない
 LEARN_MIN_PICKS = 2    # 同じ候補をこの回数選んだら、次から先頭に出す(1 回だけの選び直しでは動かさない)
 
+BS_PAUSE = 0.4  # 確定のあとの BackSpace の間がこれ以上あいたら、そこで手を止めたとみなす(秒)
+
 PAGE_SIZE = 9  # 候補ウィンドウの 1 ページの候補の数(数字キーで選ぶ)
 
 
@@ -610,7 +612,7 @@ class Engine:
             # 末尾の近く(前の確定の長さ + その後に押したキーの数)にそのまま残っているかで見る
             window = len(prev[0]) + (len(after["keys"]) if after else 0) + 1
             intact = prev[0] in doc[-window:]
-        counts = (after["bs"], after["del"] + after["undo"]) if after else None
+        counts = (after["bs"], after["del"] + after["undo"], after.get("bs_first")) if after else None
         self.trace = {"t0": now, "counts": counts, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "client": client, "doc": doc,
                       "context": self.context, "keys": [], "convs": [], "resizes": 0, "unconverts": 0,
                       "started": False, "segments": None,
@@ -633,8 +635,8 @@ class Engine:
         if not info or after is None or prev is None or prev[0] != info["text"]:
             return
         del self.commit_info[client]
-        bs, other = counts or (after["bs"], after["del"] + after["undo"])
-        self.assembler.observe(client, info, bs, other, doc)
+        bs, other, bs_first = counts or (after["bs"], after["del"] + after["undo"], after.get("bs_first"))
+        self.assembler.observe(client, info, bs, other, doc, bs_first)
 
     def trace_key(self, vk, mods):
         if len(self.trace["keys"]) < 2000:
@@ -701,6 +703,11 @@ class Engine:
         if len(a["keys"]) < 50:
             a["keys"].append((vk, mods))
         if vk == VK_BACK:
+            now = time.monotonic()
+            # BackSpace の途中で手を止めた(見て確かめた)ところまでの数。組み立てた語をあとで全部消したときに使う
+            if a["bs"] and a.get("bs_first") is None and now - a.get("bs_t", now) >= BS_PAUSE:
+                a["bs_first"] = a["bs"]
+            a["bs_t"] = now
             a["bs"] += 1
         elif vk == 0x2E:  # Delete
             a["del"] += 1
