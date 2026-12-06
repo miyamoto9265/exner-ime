@@ -21,6 +21,7 @@ log = logging.getLogger(__name__)
 
 KANJI = re.compile(r"^[㐀-鿿豈-﫿々〆ヶ]+$")
 WINDOW = 60.0      # 組み立ての 1 歩と次の 1 歩の間の長さの上限(秒)
+MAX_FAILED = 3     # 覚えておく、変換して消した読みの数
 MAX_WORD = 8       # 登録する語の長さの上限(文字)
 MIN_READING = 2
 TOP_AT = 2         # この回数から先頭に出す(それまでは 2 番目)
@@ -123,7 +124,7 @@ class Assembler:
 
     def __init__(self, on_word, clock=time.monotonic):
         self.on_word, self.clock = on_word, clock
-        self.failed = {}  # client → (読み, 変換した表記, 時刻)
+        self.failed = {}  # client → [(読み, 変換した表記, 時刻)]。新しいものを後ろに、MAX_FAILED 個まで
         self.chain = {}   # client → 組み立て中の状態
 
     def forget(self, client):
@@ -138,7 +139,9 @@ class Assembler:
             return
         self.finish(client)
         if len(reading) >= MIN_READING:
-            self.failed[client] = (reading, text, self.clock())
+            now = self.clock()
+            keep = [f for f in self.failed.get(client, []) if now - f[2] <= WINDOW and f[0] != reading]
+            self.failed[client] = (keep + [(reading, text, now)])[-MAX_FAILED:]
 
     def observe(self, client, commit, bs, other_edits, doc):
         """次の入力を始めたときに呼ぶ。commit: 前の確定 {"text", "kind", "segs": [(読み, 表記)]}。
@@ -177,11 +180,17 @@ class Assembler:
                 self.finish(client)
             return
         self.finish(client)
-        f = self.failed.pop(client, None)
-        # A の 1 歩目は、残した部分の読み(確定した語の読みの頭)で元の読みが始まること(胎児→胎 は たいし の頭)
-        # 消した読みと同じ読みを打ち直しただけ(資格→視覚)なら、その読みの語を組み立てているとは限らないので A にしない
-        if f and now - f[2] <= WINDOW and is_kanji(kept) and reading[:1] and f[0].startswith(reading[:1]) \
-                and reading != f[0]:
+        # A の 1 歩目は、残した部分の読み(確定した語の読みの頭)で元の読みが始まること(胎児→胎 は たいし の頭)。
+        # 消した読みと同じ読みを打ち直しただけ(資格→視覚)なら、その読みの語を組み立てているとは限らないので使わない。
+        # 消した読みは少し前のものまで覚えておき、合う中でいちばん新しいものを使う(しよう を消す、資格 を消す、視覚→視)
+        f = None
+        if is_kanji(kept) and reading[:1]:
+            for c in reversed(self.failed.get(client, [])):
+                if now - c[2] <= WINDOW and c[0].startswith(reading[:1]) and c[0] != reading:
+                    f = c
+                    break
+        if f:
+            self.failed.pop(client, None)
             self.chain[client] = {"kind": "A", "reading": f[0], "failed": f[1], "word": kept, "pieces": 1,
                                   "min_len": len(kept), "t": now}
             return
