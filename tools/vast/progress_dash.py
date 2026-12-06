@@ -1,6 +1,6 @@
 """進み具合のページ(Dashboard)に載せる 2 つの JSON を作る。
 
-HF runs/<RUN>/progress.json(学習機が 10 分ごとに置く、tools/vast/progress.py)と vast の機の情報(料金・場所・
+HF runs/<RUN>/progress.json(学習マシンが 10 分ごとに置く、tools/vast/progress.py)と vast のマシンの情報(料金・場所・
 これまでの費用)から、
   status.json  … 今の様子 1 行(ステップ、速さ、終わりの見込み、GPU、負荷、ディスク、更新時刻)
   history.json … ステップごとの損失・dev・速さの推移
@@ -15,11 +15,11 @@ JST = datetime.timezone(datetime.timedelta(hours=9))
 STATE = {"training": "学習中", "preparing": "準備中", "done": "完了", "failed": "止まった"}
 
 
-PRIOR_USD = {"run-33": 6.36}  # 自動の借り手より前に手で借りた機の実費(台帳、1〜3 台目と二重借り)
+PRIOR_USD = {"run-33": 6.36}  # 自動の借り手より前に手で借りたマシンの実費(台帳、1〜3 台目と二重借り)
 
 
 def total_cost(run, current):
-    """この学習の費用の合計: 手で借りた分 + 自動の借り手が破棄した機の分(状態ファイルの spent_usd) + 今の機。"""
+    """この学習の費用の合計: 手で借りた分 + 自動の借り手が破棄したマシンの分(状態ファイルの spent_usd) + 今のマシン。"""
     try:
         spent = json.load(open(f"/mnt/project-files/vast-autopilot/{run}.json")).get("spent_usd", 0.0)
     except Exception:  # noqa: BLE001
@@ -28,12 +28,12 @@ def total_cost(run, current):
 
 
 def vast(label):
-    """label の付いた今の機(交代しても同じ label で借りる)。"""
+    """label の付いた今のマシン(交代しても同じ label で借りる)。"""
     try:
         req = urllib.request.Request("https://console.vast.ai/api/v0/instances/", headers={"Authorization": "Bearer x"})
         ds = [d for d in json.load(urllib.request.urlopen(req, timeout=30))["instances"] if d.get("label") == label]
         if not ds:
-            return {"machine": "借りている機なし", "machine_status": "なし"}
+            return {"machine": "借りているマシンなし", "machine_status": "なし"}
         d = max(ds, key=lambda d: d["start_date"]); instance = d["id"]
         hours = (datetime.datetime.now().timestamp() - d["start_date"]) / 3600
         return {"machine": f"vast {instance}（{d.get('geolocation') or '?'}、{d.get('gpu_name')}、{d.get('cpu_name') or ''}）",
@@ -50,7 +50,7 @@ def jst(iso):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("run"); ap.add_argument("out"); ap.add_argument("--label", default="", help="vast の機の label(既定は run 名)")
+    ap.add_argument("run"); ap.add_argument("out"); ap.add_argument("--label", default="", help="vast のマシンの label(既定は run 名)")
     a = ap.parse_args()
     from huggingface_hub import hf_hub_download
     try:
@@ -74,9 +74,9 @@ def main():
            "copied_jst": now.strftime("%m/%d %H:%M"), "onstart_tail": p.get("onstart_tail") or "",
            "kept": "、".join(p.get("kept") or []) or "まだなし"}
     row.update(vast(a.label or a.run))
-    # 「これまでの費用」は学習全体の合計(機を替えても 0 に戻らない)。今の機だけの分は machine_cost
+    # 「これまでの費用」は学習全体の合計(マシンを替えても 0 に戻らない)。今のマシンだけの分は machine_cost
     row["cost_so_far"] = total_cost(a.run, row.get("machine_cost"))
-    try:  # 最後に HF へ同期できた時刻(train_state.pt の更新)。満杯などで同期が止まっても学習機の報告には出ないため
+    try:  # 最後に HF へ同期できた時刻(train_state.pt の更新)。満杯などで同期が止まっても学習マシンの報告には出ないため
         from huggingface_hub import HfApi
         i = HfApi().get_paths_info(REPO, [f"runs/{a.run}/train_state.pt"], repo_type="dataset", expand=True)
         t = i[0].last_commit.date if i and i[0].last_commit else None
@@ -89,7 +89,7 @@ def main():
         for s, v in p.get(key) or []:
             by.setdefault(s, {"step": s, "loss": None, "dev": None, "speed": None})[key] = v
     hist = [by[s] for s in sorted(by)]
-    meta = [{"label": "作り方", "value": "学習機が 10 分ごとに HF runs/%s/progress.json を置き、"
+    meta = [{"label": "作り方", "value": "学習マシンが 10 分ごとに HF runs/%s/progress.json を置き、"
              "Claude が 1 時間ごとに tools/vast/progress_dash.py でこの形に直して写す" % a.run}]
     os.makedirs(a.out, exist_ok=True)
     json.dump({"rows": [row], "meta": meta}, open(os.path.join(a.out, "status.json"), "w"), ensure_ascii=False)
