@@ -606,7 +606,7 @@ class WerniTest(unittest.TestCase):
         class Fake:
             name, provider = "fake", "CPUExecutionProvider"
 
-            def convert(self, mozc, context, readings, auto=True):
+            def convert(self, mozc, context, readings, auto=True, extra=(), bonus=0.0):
                 self.context = context
                 return [("あう", ["合う", "会う", "遭う"])], [{"会う": 0.9, "合う": 0.1}]
 
