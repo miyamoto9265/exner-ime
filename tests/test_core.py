@@ -316,10 +316,49 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.e.segments[0].text, target)
         self.app.key(0x0D)
 
-    def backspace(self, n):
+    def backspace(self, n, how="test"):
+        """アプリにそのまま届く BackSpace。how: test(TEST だけ)、key(KEY だけ。Chrome・Electron)、both(両方)。"""
         for _ in range(n):
-            self.app.key(0x08)  # アプリにそのまま届く
+            if how in ("test", "both"):
+                self.assertEqual(self.e.handle("1:1", f"TEST\t{0x08}\t0"), "0")
+            if how in ("key", "both"):
+                self.e.handle("1:1", f"KEY\t{0x08}\t0\t{engine_mod.escape(self.app.doc)}")  # 消す前の文章が届く
             self.app.doc = self.app.doc[:-1]
+
+    def test_assembled_word_key_only_backspace(self):
+        self.assemble_tai_shi("key")
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
+    def test_assembled_word_test_and_key_backspace(self):
+        self.assemble_tai_shi("both")
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
+    def test_assembled_by_replacing_last_kanji_key_only(self):
+        # 小脳各→小脳、核 → しょうのうかく で 小脳核
+        self.app.type("syounoukaku")
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual([s.text for s in self.e.segments], ["小脳", "各"])
+        self.app.key(0x0D)
+        self.backspace(1, "key")
+        self.convert_pick("kaku", "核")
+        self.app.type("a")
+        self.app.key(0x1B)
+        self.assertEqual(self.app.doc, "小脳核")
+        self.assertEqual(self.e.user_words.lookup("しょうのうかく"), [("小脳核", 1)])
+
+    def assemble_tai_shi(self, how):
+        self.convert_pick("taisi", "対し")
+        self.backspace(2, how)
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, how)
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, how)
+        self.app.type("ga")
+        self.app.key(0x0D)
+        self.app.type("a")  # 次の入力を始めたところで、組み立てが終わったと分かる
+        self.app.key(0x1B)
+        self.assertEqual(self.app.doc, "胎脂が")
 
     def test_assembled_word_is_registered(self):
         # たいし→対し を消す、胎児→胎、脂肪→脂 と組み立てると、たいし で 胎脂 が出る(1 回目は 2 番目)

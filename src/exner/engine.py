@@ -594,10 +594,6 @@ class Engine:
         now = time.monotonic()
         prev = self.last_commit.get(client)
         after = self.after.get(client)
-        info = self.commit_info.pop(client, None)
-        if info and after is not None and prev is not None and prev[0] == info["text"]:
-            # 前の確定とその後の BackSpace から、分割入力で組み立てた語を探す(userwords.Assembler)
-            self.assembler.observe(client, info, after["bs"], after["del"] + after["undo"], doc)
         intact = None
         if prev is not None and doc:  # 文書が分からない(空)ときは判定しない
             # 確定のあとアプリにそのまま打った文字(英字など)が後ろに続くことがあるので、末尾一致ではなく
@@ -616,6 +612,15 @@ class Engine:
                           "after": copy.deepcopy(self.after.get(client))},
                       "title": window_title()}
 
+    def observe_commit(self, client, doc):
+        """次の入力が本当に始まったとき、前の確定とその後の BackSpace から、分割入力で組み立てた語を探す
+        (userwords.Assembler)。アプリにそのまま渡すキー(BackSpace など)が KEY で届いたときにも記録の trace は
+        始まるので、そこでは見ない(BackSpace を数え終わっておらず、文章も消す前のもの)。"""
+        info = self.commit_info.pop(client, None)
+        prev, after = self.last_commit.get(client), self.after.get(client)
+        if info and after is not None and prev is not None and prev[0] == info["text"]:
+            self.assembler.observe(client, info, after["bs"], after["del"] + after["undo"], doc)
+
     def trace_key(self, vk, mods):
         if len(self.trace["keys"]) < 2000:
             self.trace["keys"].append((self.ms(), vk, mods))
@@ -623,11 +628,14 @@ class Engine:
     def after_key(self, client, vk, mods):
         if self.trace is None:  # このキーで確定した
             if self.composing():  # 変換中に次の文字を打った: 続けて次の入力が始まった
+                self.observe_commit(client, None)
                 self.start_trace(client, None)
                 self.trace["chained"] = True
                 self.trace_key(vk, mods)
                 self.trace["started"] = True
         elif self.composing():
+            if not self.trace["started"]:
+                self.observe_commit(client, self.trace["doc"])
             self.trace["started"] = True
         elif not self.waiting:
             if self.trace["started"]:
