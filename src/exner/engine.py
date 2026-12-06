@@ -604,7 +604,8 @@ class Engine:
             # 末尾の近く(前の確定の長さ + その後に押したキーの数)にそのまま残っているかで見る
             window = len(prev[0]) + (len(after["keys"]) if after else 0) + 1
             intact = prev[0] in doc[-window:]
-        self.trace = {"t0": now, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "client": client, "doc": doc,
+        counts = (after["bs"], after["del"] + after["undo"]) if after else None
+        self.trace = {"t0": now, "counts": counts, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "client": client, "doc": doc,
                       "context": self.context, "keys": [], "convs": [], "resizes": 0, "unconverts": 0,
                       "started": False, "segments": None,
                       "prev": None if prev is None else {
@@ -616,14 +617,18 @@ class Engine:
                           "after": copy.deepcopy(self.after.get(client))},
                       "title": window_title()}
 
-    def observe_commit(self, client, doc):
-        """次の入力が本当に始まったとき、前の確定とその後の BackSpace から、分割入力で組み立てた語を探す
-        (userwords.Assembler)。アプリにそのまま渡すキー(BackSpace など)が KEY で届いたときにも記録の trace は
-        始まるので、そこでは見ない(BackSpace を数え終わっておらず、文章も消す前のもの)。"""
-        info = self.commit_info.pop(client, None)
+    def observe_commit(self, client, doc, counts=None):
+        """前の確定とその後の BackSpace から、分割入力で組み立てた語を探す(userwords.Assembler)。
+        次の入力が確定するか、変換してから消したときに呼ぶ(end_trace)。打ちかけて消しただけの入力や、
+        アプリにそのまま渡すキー(KEY で届く BackSpace など)では呼ばない: その後にも BackSpace が続きうる。
+        counts: 次の入力を始めたときの (BackSpace の数, Delete・Ctrl+Z の数)。None なら今の数。"""
+        info = self.commit_info.get(client)
         prev, after = self.last_commit.get(client), self.after.get(client)
-        if info and after is not None and prev is not None and prev[0] == info["text"]:
-            self.assembler.observe(client, info, after["bs"], after["del"] + after["undo"], doc)
+        if not info or after is None or prev is None or prev[0] != info["text"]:
+            return
+        del self.commit_info[client]
+        bs, other = counts or (after["bs"], after["del"] + after["undo"])
+        self.assembler.observe(client, info, bs, other, doc)
 
     def trace_key(self, vk, mods):
         if len(self.trace["keys"]) < 2000:
@@ -632,14 +637,11 @@ class Engine:
     def after_key(self, client, vk, mods):
         if self.trace is None:  # このキーで確定した
             if self.composing():  # 変換中に次の文字を打った: 続けて次の入力が始まった
-                self.observe_commit(client, None)
                 self.start_trace(client, None)
                 self.trace["chained"] = True
                 self.trace_key(vk, mods)
                 self.trace["started"] = True
         elif self.composing():
-            if not self.trace["started"]:
-                self.observe_commit(client, self.trace["doc"])
             self.trace["started"] = True
         elif not self.waiting:
             if self.trace["started"]:
@@ -651,6 +653,11 @@ class Engine:
         t, self.trace = self.trace, None
         if t is None or (not t["started"] and not text):
             return
+        counts = t.get("counts")
+        # 打ちかけて消しただけの入力では、前の確定はまだ見ない(このあと BackSpace で消すかもしれない)。
+        # ただし組み立ての途中で、前の確定のあとに何も消していなければ、組み立ての最後の 1 歩として見る
+        if kind != "cancel" or t["convs"] or (t["client"] in self.assembler.chain and counts and counts[0] == 0):
+            self.observe_commit(t["client"], t["doc"], counts)
         if kind == "cancel" and t["convs"]:  # 変換したが確定せずに消した: 組み立ての始まりかもしれない
             self.assembler.abandoned(t["client"], "".join(t["convs"][-1][1]))
         if text:

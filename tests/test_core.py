@@ -342,10 +342,30 @@ class EngineTest(unittest.TestCase):
         self.app.key(0x0D)
         self.backspace(1, "key")
         self.convert_pick("kaku", "核")
-        self.app.type("a")
-        self.app.key(0x1B)
-        self.assertEqual(self.app.doc, "小脳核")
+        self.app.type("a")  # 次の入力を確定したところで、前の確定のあとに消したかが分かる
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "小脳核あ")
         self.assertEqual(self.e.user_words.lookup("しょうのうかく"), [("小脳核", 1)])
+
+    def test_assembled_after_kana_commit_and_aborted_typing(self):
+        # たいし をかなで確定、空白、打ちかけて消す、BackSpace で全部消す、胎児→胎、脂肪→胎脂
+        self.app.type("taisi")
+        self.app.key(0x0D)
+        self.app.doc += " "
+        self.app.type("tai")
+        self.app.key(0x08)
+        self.app.key(0x08)
+        self.backspace(4, "key")
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, "key")
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        self.app.type("ga")
+        self.app.key(0x0D)
+        self.app.type("a")
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "胎脂があ")
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
 
     def assemble_tai_shi(self, how):
         self.convert_pick("taisi", "対し")
@@ -356,9 +376,9 @@ class EngineTest(unittest.TestCase):
         self.backspace(1, how)
         self.app.type("ga")
         self.app.key(0x0D)
-        self.app.type("a")  # 次の入力を始めたところで、組み立てが終わったと分かる
-        self.app.key(0x1B)
-        self.assertEqual(self.app.doc, "胎脂が")
+        self.app.type("a")  # 次の入力を確定したところで、組み立てが終わったと分かる
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "胎脂があ")
 
     def test_assembled_word_is_registered(self):
         # たいし→対し を消す、胎児→胎、脂肪→脂 と組み立てると、たいし で 胎脂 が出る(1 回目は 2 番目)
@@ -370,9 +390,9 @@ class EngineTest(unittest.TestCase):
         self.backspace(1)
         self.app.type("ga")
         self.app.key(0x0D)
-        self.app.type("a")  # 次の入力を始めたところで、組み立てが終わったと分かる
-        self.app.key(0x1B)
-        self.assertEqual(self.app.doc, "胎脂が")
+        self.app.type("a")  # 次の入力を確定したところで、組み立てが終わったと分かる
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "胎脂があ")
         self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
         self.app.type("taisi")
         self.app.key(0x20)
