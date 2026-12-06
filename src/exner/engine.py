@@ -20,7 +20,7 @@ from .config import DICT_PATH, USER_WORDS_PATH
 from .converter import FUNCTION_WORDS
 from .history import segment_record, window_title
 from .romaji import Romaji, to_katakana
-from .userwords import TOP_AT, Assembler, UserWords
+from .userwords import TOP_AT, Assembler, UserWords, is_kanji
 
 log = logging.getLogger(__name__)
 
@@ -94,13 +94,26 @@ class Segment:
             note = self.user[4]  # 自動登録・手動登録
         return note
 
+    def user_fits(self):
+        """登録した語をここで前に出してよいか。変換の 1 位(AI があれば AI の 1 位、無ければ辞書の 1 位)が、
+        この区間に漢字を当てているときだけ前に出す。1 位がかなのまま(「しようか」を動詞の「しよう+か」と
+        読んだ)なら、「視葉か」は前に出さない。"""
+        cand, _, key = self.user[:3]
+        top = next((c for c in self.main if c != cand), "")
+        rest = self.reading[len(key):]
+        core = top[:len(top) - len(rest)] if rest and top.endswith(rest) else top
+        return any(is_kanji(ch) for ch in core)
+
     def layout(self):
         out = self.extras.arrange(self.main, self.pinned)
         if self.user and self.user[0] in out:
             cand, n = self.user[:2]
             out.remove(cand)
-            top = n >= TOP_AT and (self.pinned is None or self.pinned == cand)
-            out.insert(0 if top or not out else 1, cand)
+            if not self.user_fits():
+                out.append(cand)  # 選べるように後ろに残す
+            else:
+                top = n >= TOP_AT and (self.pinned is None or self.pinned == cand)
+                out.insert(0 if top or not out else 1, cand)
         self.cands = out
 
 

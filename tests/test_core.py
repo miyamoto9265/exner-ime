@@ -455,6 +455,22 @@ class EngineTest(unittest.TestCase):
         self.app.wait()
         self.assertEqual(self.e.segments[0].cands[0], "胎脂")
 
+    def test_user_word_stays_back_where_the_top_is_kana(self):
+        # 「しようか」を辞書・AI がかなのまま(動詞)と読むところでは、登録した 視葉 を前に出さない
+        self.e.user_words.add("しよう", "視葉", n=2)
+        self.app.type("siyouka")
+        self.app.key(0x20)
+        self.app.wait()
+        seg = self.e.segments[0]
+        self.assertEqual(seg.cands[0], "しようか")
+        self.assertEqual(seg.cands[-1], "視葉か")
+        self.app.key(0x1B)
+        self.app.key(0x1B)
+        self.app.type("siyou")  # 漢字を当てるところでは先頭
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual(self.e.segments[0].cands[0], "視葉")
+
     def test_assembled_word_with_particle_and_switch(self):
         self.e.user_words.add("たいし", "胎脂", n=2)
         self.app.type("taisiga")

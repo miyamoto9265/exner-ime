@@ -199,16 +199,6 @@ class SettingsWindow:
                        "ありません。選び直した変換は、このPCに覚えておきます。").pack(anchor="w", pady=(2, 8))
         ttk.Button(f, text="覚えた変換を消去", command=self.clear_learned).pack(anchor="w")
         ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
-                  text="辞書にない語を、別の語を確定して後ろを消す操作で 1 文字ずつ組み立てると、最初に打った読みと組にして"
-                       "登録します（例: たいし → 胎児の「胎」と脂肪の「脂」で 胎脂）。1 回目は候補の 2 番目、"
-                       "2 回目からは先頭に出します。").pack(anchor="w", pady=(10, 4))
-        self.user_auto_var = tk.BooleanVar(value=app.settings["user_words_auto"])
-        row = ttk.Frame(f)
-        row.pack(fill="x")
-        ttk.Checkbutton(row, text="組み立てた語を自動で登録する", variable=self.user_auto_var,
-                        command=lambda: app.set_setting("user_words_auto", self.user_auto_var.get())).pack(side="left")
-        ttk.Button(row, text="登録した語…", command=lambda: UserWordsWindow(self.win, app)).pack(side="left", padx=(12, 0))
-        ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
                   text="変換の記録（開発用）: 打ったキー・読み・候補と選んだ順位・前の文脈・アプリ名・ウィンドウ名・"
                        "確定後の手直しを、このPCの history フォルダに残します。外部には送りません。").pack(anchor="w", pady=(10, 4))
         self.history_var = tk.BooleanVar(value=app.settings["history_enabled"])
@@ -217,6 +207,19 @@ class SettingsWindow:
         ttk.Checkbutton(row, text="変換を記録する", variable=self.history_var,
                         command=lambda: app.set_setting("history_enabled", self.history_var.get())).pack(side="left")
         ttk.Button(row, text="記録の場所を開く", command=self.open_history).pack(side="left", padx=(12, 0))
+
+        ttk.Separator(f).pack(fill="x", pady=14)
+        ttk.Label(f, text="自動ユーザー辞書登録", style="Head.TLabel").pack(anchor="w")
+        ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
+                  text="辞書にない語を、別の語を確定して後ろを消す操作で 1 文字ずつ組み立てると、最初に打った読みと組にして"
+                       "登録します（例: たいし → 胎児の「胎」と脂肪の「脂」で 胎脂）。1 回目は候補の 2 番目、"
+                       "2 回目からは先頭に出します。変換の 1 位がかなのままのところ（しようか など）では後ろに置きます。").pack(anchor="w", pady=(2, 6))
+        self.user_auto_var = tk.BooleanVar(value=app.settings["user_words_auto"])
+        row = ttk.Frame(f)
+        row.pack(fill="x")
+        ttk.Checkbutton(row, text="自動ユーザー辞書登録を使う", variable=self.user_auto_var,
+                        command=lambda: app.set_setting("user_words_auto", self.user_auto_var.get())).pack(side="left")
+        ttk.Button(row, text="ユーザー辞書…", command=lambda: UserWordsWindow(self.win, app)).pack(side="left", padx=(12, 0))
 
         bottom = ttk.Frame(f)
         bottom.pack(fill="x", pady=(18, 0))
@@ -248,7 +251,7 @@ class UserWordsWindow:
     def __init__(self, parent, app):
         self.words = app.engine.user_words
         self.win = tk.Toplevel(parent)
-        self.win.title(f"{APP_NAME} の登録した語")
+        self.win.title(f"{APP_NAME} のユーザー辞書")
         try:
             self.win.iconbitmap(resource_path("assets", "app.ico"))
         except tk.TclError:
