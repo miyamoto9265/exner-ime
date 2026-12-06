@@ -283,7 +283,7 @@ class UserWordsWindow:
     def fill(self):
         self.tree.delete(*self.tree.get_children())
         for r, w, v in self.words.items():
-            how = "手で追加" if v.get("how") == "manual" else "自動"
+            how = "手動登録" if v.get("how") == "manual" else "自動登録"
             self.tree.insert("", "end", values=(r, w, v["n"], v.get("added", ""), how))
 
     def remove(self):

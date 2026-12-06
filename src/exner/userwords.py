@@ -49,6 +49,11 @@ class UserWords:
             words = self.data.get(reading) or {}
             return sorted(((w, v["n"]) for w, v in words.items()), key=lambda x: -x[1])
 
+    def how(self, reading, word):
+        """登録のしかた: "auto"(組み立てを見て自動で)か "manual"(設定画面で手で)。"""
+        with self.lock:
+            return ((self.data.get(reading) or {}).get(word) or {}).get("how", "auto")
+
     def add(self, reading, word, how="auto", n=1):
         with self.lock:
             today = time.strftime("%Y-%m-%d")

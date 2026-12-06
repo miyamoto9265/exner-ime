@@ -446,7 +446,7 @@ class EngineTest(unittest.TestCase):
         self.app.wait()
         seg = self.e.segments[0]
         self.assertEqual(seg.cands[1], "胎脂")
-        self.assertEqual(seg.note("胎脂"), "登録語")
+        self.assertEqual(seg.note("胎脂"), "自動登録")
         self.app.key(0x28)  # 2 番目を選んで確定: 次からは先頭
         self.app.key(0x0D)
         self.e.pool.submit(lambda: None).result()

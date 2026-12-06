@@ -72,7 +72,7 @@ class Segment:
         self.reading, self.main, self.idx = reading, list(cands), 0
         self.extras = symbols.extras(reading, now)
         self.pinned = None  # 覚えた変換(いつも先頭)
-        self.user = None    # 登録した語 (候補, 回数, 登録の読み, 登録の語)。回数が TOP_AT 未満なら 2 番目、以上なら先頭
+        self.user = None    # 登録した語 (候補, 回数, 登録の読み, 登録の語, 説明)。回数が TOP_AT 未満なら 2 番目、以上なら先頭
         self.cands = self.extras.arrange(self.main)
         self.probs, self.touched, self.base_top, self.ai_moved = None, False, self.cands[0], False
         self.learned = False  # 選び直して覚えた変換がある
@@ -91,7 +91,7 @@ class Segment:
             elif cand == to_katakana(self.reading):
                 note = "カタカナ"
         if not note and self.user and cand == self.user[0]:
-            note = "登録語"
+            note = self.user[4]  # 自動登録・手動登録
         return note
 
     def layout(self):
@@ -501,7 +501,8 @@ class Engine:
                 cand = word + rest
                 if cand not in seg.main:
                     seg.main.append(cand)
-                seg.user = (cand, n, r[:k], word)
+                how = "手動登録" if self.user_words.how(r[:k], word) == "manual" else "自動登録"
+                seg.user = (cand, n, r[:k], word, how)
                 seg.layout()
                 return
 
