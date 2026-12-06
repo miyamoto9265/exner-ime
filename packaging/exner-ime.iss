@@ -36,9 +36,10 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Files]
 Source: "..\build\pyinstaller\dist\{#ExeName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; 同じ版を入れ直すと、アプリに読み込まれている DLL は消せない: そのときは再起動で置き換える(restartreplace)
 ; 入力方式の本体。使用中の古い版はそのまま残り、新しく起動したアプリから新しい版が読み込まれる
-Source: "..\build\tip\ExnerTIP64.dll"; DestDir: "{app}\{#AppVersion}"; Flags: ignoreversion regserver 64bit uninsrestartdelete
-Source: "..\build\tip\ExnerTIP32.dll"; DestDir: "{app}\{#AppVersion}"; Flags: ignoreversion regserver 32bit uninsrestartdelete
+Source: "..\build\tip\ExnerTIP64.dll"; DestDir: "{app}\{#AppVersion}"; Flags: ignoreversion regserver 64bit restartreplace uninsrestartdelete
+Source: "..\build\tip\ExnerTIP32.dll"; DestDir: "{app}\{#AppVersion}"; Flags: ignoreversion regserver 32bit restartreplace uninsrestartdelete
 Source: "..\build\tip\tipctl.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
