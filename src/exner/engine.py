@@ -183,6 +183,10 @@ class Engine:
                     self.on_change("view")
                 return "OK"
             if cmd in ("FOCUS", "ENDED"):
+                if client == self.client and not self.composing():
+                    # 組み立ての直後に別の入力欄へ移った: ここまでで組み立ては終わり
+                    self.observe_commit(client, None)
+                    self.assembler.finish(client)
                 if client == self.client:
                     self.end_trace("abandon", "")
                     self.reset()  # 入力中だった文字はアプリにそのまま残る

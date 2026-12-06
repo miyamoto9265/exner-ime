@@ -130,8 +130,12 @@ class Assembler:
         self.failed.pop(client, None)
         self.finish(client)
 
-    def abandoned(self, client, reading, text=""):
-        """変換したが確定せずに消した(A の始まり)。"""
+    def abandoned(self, client, reading, text="", keep_chain=True):
+        """変換したが確定せずに消した(A の始まり)。組み立ての途中で候補を見て消したとき(かく→各 を消す など)は、
+        組み立てを続ける。"""
+        ch = self.chain.get(client)
+        if keep_chain and ch and self.clock() - ch["t"] <= WINDOW:
+            return
         self.finish(client)
         if len(reading) >= MIN_READING:
             self.failed[client] = (reading, text, self.clock())
@@ -148,11 +152,15 @@ class Assembler:
         if ch and now - ch["t"] > WINDOW:
             self.finish(client)
             ch = None
+        if not other_edits and commit.get("kind") == "kana" and text and bs >= len(text) \
+                and all("ぁ" <= c <= "ゖ" or c == "ー" for c in text):
+            self.abandoned(client, text, text, keep_chain=False)  # かなのまま確定して全部消した(候補に無いので打ち直す)
+            return
         if other_edits or commit.get("kind") != "convert" or not text or not segs:
             self.finish(client)
             return
         if bs >= len(text):  # 変換して確定した語を全部消した: A の始まり
-            self.abandoned(client, reading, text)
+            self.abandoned(client, reading, text, keep_chain=False)
             return
         if doc and bs and not doc.endswith(text[:len(text) - bs]):
             self.finish(client)  # 消したはずの形と文章が合わない(マウスで動かしたなど)

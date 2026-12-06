@@ -35,6 +35,23 @@ class AssemblerTest(unittest.TestCase):
         self.a.observe("c", conv("を見る", ("をみる", "を見る")), 0, 0, None)
         self.assertEqual(self.got, [("しよう", "視葉")])
 
+    def test_a_after_kana_commit_deleted(self):
+        # たいし をかなのまま確定して全部消した、胎児→胎、脂肪→胎脂
+        self.a.observe("c", {"text": "たいし", "kind": "kana", "segs": [], "t": 0}, 3, 0, "")
+        self.a.observe("c", conv("胎児", ("たいじ", "胎児")), 1, 0, "胎")
+        self.a.observe("c", conv("脂肪", ("しぼう", "脂肪")), 1, 0, "胎脂")
+        self.a.finish("c")
+        self.assertEqual(self.got, [("たいし", "胎脂")])
+
+    def test_a_survives_looking_at_candidates(self):
+        # 組み立ての途中で かく→各 を変換して消しても続ける
+        self.a.abandoned("c", "しよう", "子葉")
+        self.a.observe("c", conv("視覚", ("しかく", "視覚")), 1, 0, "視")
+        self.a.abandoned("c", "かく", "各")
+        self.a.observe("c", conv("葉っぱ", ("はっぱ", "葉っぱ")), 2, 0, "視葉")
+        self.a.finish("c")
+        self.assertEqual(self.got, [("しよう", "視葉")])
+
     def test_a_needs_matching_start(self):
         # 消した読み(じっさいの)と、組み立ての頭(図上→ず)が合わない: 別の作業とみなす
         self.a.abandoned("c", "じっさいの", "実際の")
