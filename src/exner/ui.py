@@ -199,6 +199,16 @@ class SettingsWindow:
                        "ありません。選び直した変換は、このPCに覚えておきます。").pack(anchor="w", pady=(2, 8))
         ttk.Button(f, text="覚えた変換を消去", command=self.clear_learned).pack(anchor="w")
         ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
+                  text="辞書にない語を、別の語を確定して後ろを消す操作で 1 文字ずつ組み立てると、最初に打った読みと組にして"
+                       "登録します（例: たいし → 胎児の「胎」と脂肪の「脂」で 胎脂）。1 回目は候補の 2 番目、"
+                       "2 回目からは先頭に出します。").pack(anchor="w", pady=(10, 4))
+        self.user_auto_var = tk.BooleanVar(value=app.settings["user_words_auto"])
+        row = ttk.Frame(f)
+        row.pack(fill="x")
+        ttk.Checkbutton(row, text="組み立てた語を自動で登録する", variable=self.user_auto_var,
+                        command=lambda: app.set_setting("user_words_auto", self.user_auto_var.get())).pack(side="left")
+        ttk.Button(row, text="登録した語…", command=lambda: UserWordsWindow(self.win, app)).pack(side="left", padx=(12, 0))
+        ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
                   text="変換の記録（開発用）: 打ったキー・読み・候補と選んだ順位・前の文脈・アプリ名・ウィンドウ名・"
                        "確定後の手直しを、このPCの history フォルダに残します。外部には送りません。").pack(anchor="w", pady=(10, 4))
         self.history_var = tk.BooleanVar(value=app.settings["history_enabled"])
@@ -230,3 +240,71 @@ class SettingsWindow:
     def clear_learned(self):
         if messagebox.askyesno(APP_NAME, "覚えた変換をすべて消去しますか？", parent=self.win):
             self.app.engine.clear_learned()
+
+
+class UserWordsWindow:
+    """登録した語の一覧。消す・手で足す。"""
+
+    def __init__(self, parent, app):
+        self.words = app.engine.user_words
+        self.win = tk.Toplevel(parent)
+        self.win.title(f"{APP_NAME} の登録した語")
+        try:
+            self.win.iconbitmap(resource_path("assets", "app.ico"))
+        except tk.TclError:
+            pass
+        f = ttk.Frame(self.win, padding=(16, 14, 16, 12))
+        f.pack(fill="both", expand=True)
+        ttk.Label(f, style="Note.TLabel", justify="left",
+                  text="回数が 2 以上の語は候補の先頭、1 の語は 2 番目に出ます。").pack(anchor="w", pady=(0, 6))
+        cols = ("reading", "word", "n", "added", "how")
+        self.tree = ttk.Treeview(f, columns=cols, show="headings", height=12, selectmode="extended")
+        for c, title, w in zip(cols, ("読み", "語", "回数", "登録日", "登録のしかた"), (130, 130, 50, 90, 90)):
+            self.tree.heading(c, text=title)
+            self.tree.column(c, width=w, anchor="e" if c == "n" else "w")
+        self.tree.pack(fill="both", expand=True)
+        row = ttk.Frame(f)
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Button(row, text="選んだ語を消す", command=self.remove).pack(side="left")
+        add = ttk.Frame(f)
+        add.pack(fill="x", pady=(12, 0))
+        ttk.Label(add, text="読み", style="Body.TLabel").pack(side="left")
+        self.reading = ttk.Entry(add, width=14)
+        self.reading.pack(side="left", padx=(4, 10))
+        ttk.Label(add, text="語", style="Body.TLabel").pack(side="left")
+        self.word = ttk.Entry(add, width=14)
+        self.word.pack(side="left", padx=(4, 10))
+        ttk.Button(add, text="追加", command=self.add).pack(side="left")
+        ttk.Button(f, text="閉じる", command=self.win.destroy).pack(anchor="e", pady=(12, 0))
+        self.fill()
+        self.win.lift()
+        self.win.focus_force()
+
+    def fill(self):
+        self.tree.delete(*self.tree.get_children())
+        for r, w, v in self.words.items():
+            how = "手で追加" if v.get("how") == "manual" else "自動"
+            self.tree.insert("", "end", values=(r, w, v["n"], v.get("added", ""), how))
+
+    def remove(self):
+        items = self.tree.selection()
+        if not items:
+            return
+        if not messagebox.askyesno(APP_NAME, f"選んだ {len(items)} 語を消しますか？", parent=self.win):
+            return
+        for it in items:
+            r, w = self.tree.item(it, "values")[:2]
+            self.words.remove(r, w)
+        self.fill()
+
+    def add(self):
+        r, w = self.reading.get().strip(), self.word.get().strip()
+        if not r or not w:
+            return
+        if not all("ぁ" <= c <= "ゖ" or c == "ー" for c in r):
+            messagebox.showinfo(APP_NAME, "読みはひらがなで入れてください。", parent=self.win)
+            return
+        self.words.add(r, w, "manual", n=2)  # 手で足した語は初めから先頭に出す
+        self.reading.delete(0, "end")
+        self.word.delete(0, "end")
+        self.fill()

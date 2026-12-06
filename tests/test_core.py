@@ -213,6 +213,7 @@ class EngineTest(unittest.TestCase):
         local_lm.loading = lambda: False
         engine_mod.key_char = lambda vk, shift: JIS.get((vk, shift))
         engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
+        engine_mod.USER_WORDS_PATH = os.path.join(tempfile.mkdtemp(), "user_words.json")
         settings = FakeSettings()
         settings["ai_enabled"] = False
         self.pushed = []
@@ -302,6 +303,63 @@ class EngineTest(unittest.TestCase):
         self.app.wait()
         self.app.apply(self.e.handle("1:1", "STATE"))
         self.assertEqual(self.app.comp, second)  # 2 回選んだら先頭に来る
+
+    def convert_pick(self, romaji, target):
+        """変換して target を選んで確定する(文節は 1 つの読みで)。"""
+        self.app.type(romaji)
+        self.app.key(0x20)
+        self.app.wait()
+        for _ in range(40):
+            if self.e.segments[0].text == target:
+                break
+            self.app.key(0x28)
+        self.assertEqual(self.e.segments[0].text, target)
+        self.app.key(0x0D)
+
+    def backspace(self, n):
+        for _ in range(n):
+            self.app.key(0x08)  # アプリにそのまま届く
+            self.app.doc = self.app.doc[:-1]
+
+    def test_assembled_word_is_registered(self):
+        # たいし→対し を消す、胎児→胎、脂肪→脂 と組み立てると、たいし で 胎脂 が出る(1 回目は 2 番目)
+        self.convert_pick("taisi", "対し")
+        self.backspace(2)
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1)
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1)
+        self.app.type("ga")
+        self.app.key(0x0D)
+        self.app.type("a")  # 次の入力を始めたところで、組み立てが終わったと分かる
+        self.app.key(0x1B)
+        self.assertEqual(self.app.doc, "胎脂が")
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+        self.app.type("taisi")
+        self.app.key(0x20)
+        self.app.wait()
+        seg = self.e.segments[0]
+        self.assertEqual(seg.cands[1], "胎脂")
+        self.assertEqual(seg.note("胎脂"), "登録語")
+        self.app.key(0x28)  # 2 番目を選んで確定: 次からは先頭
+        self.app.key(0x0D)
+        self.e.pool.submit(lambda: None).result()
+        self.app.type("taisi")
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual(self.e.segments[0].cands[0], "胎脂")
+
+    def test_assembled_word_with_particle_and_switch(self):
+        self.e.user_words.add("たいし", "胎脂", n=2)
+        self.app.type("taisiga")
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual([s.text for s in self.e.segments], ["胎脂が"])
+        self.app.key(0x1B)
+        self.app.key(0x1B)
+        self.e.settings["user_words_auto"] = False
+        self.e.on_assembled("てすと", "手素")
+        self.assertEqual(self.e.user_words.lookup("てすと"), [])
 
     def test_single_kana_reading_is_not_learned(self):
         self.e.learned = {"に": {"ニ": 5}}
