@@ -179,7 +179,9 @@ class Assembler:
         self.finish(client)
         f = self.failed.pop(client, None)
         # A の 1 歩目は、残した部分の読み(確定した語の読みの頭)で元の読みが始まること(胎児→胎 は たいし の頭)
-        if f and now - f[2] <= WINDOW and is_kanji(kept) and reading[:1] and f[0].startswith(reading[:1]):
+        # 消した読みと同じ読みを打ち直しただけ(資格→視覚)なら、その読みの語を組み立てているとは限らないので A にしない
+        if f and now - f[2] <= WINDOW and is_kanji(kept) and reading[:1] and f[0].startswith(reading[:1]) \
+                and reading != f[0]:
             self.chain[client] = {"kind": "A", "reading": f[0], "failed": f[1], "word": kept, "pieces": 1,
                                   "min_len": len(kept), "t": now}
             return
