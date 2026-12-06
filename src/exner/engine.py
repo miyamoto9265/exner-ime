@@ -112,7 +112,8 @@ class Segment:
             if not self.user_fits():
                 out.append(cand)  # 選べるように後ろに残す
             else:
-                top = n >= TOP_AT and (self.pinned is None or self.pinned == cand)
+                # AI が並べた文節では、AI の 1 位の上には出さない(文脈を見ずに割り込まない。2 番目まで)
+                top = n >= TOP_AT and (self.pinned is None or self.pinned == cand) and self.probs is None
                 out.insert(0 if top or not out else 1, cand)
         self.cands = out
 
