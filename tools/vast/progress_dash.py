@@ -15,6 +15,18 @@ JST = datetime.timezone(datetime.timedelta(hours=9))
 STATE = {"training": "学習中", "preparing": "準備中", "done": "完了", "failed": "止まった"}
 
 
+PRIOR_USD = {"run-33": 6.36}  # 自動の借り手より前に手で借りた機の実費(台帳、1〜3 台目と二重借り)
+
+
+def total_cost(run, current):
+    """この学習の費用の合計: 手で借りた分 + 自動の借り手が破棄した機の分(状態ファイルの spent_usd) + 今の機。"""
+    try:
+        spent = json.load(open(f"/mnt/project-files/vast-autopilot/{run}.json")).get("spent_usd", 0.0)
+    except Exception:  # noqa: BLE001
+        return None
+    return round(PRIOR_USD.get(run, 0.0) + spent + (current or 0.0), 2)
+
+
 def vast(label):
     """label の付いた今の機(交代しても同じ label で借りる)。"""
     try:
@@ -26,7 +38,7 @@ def vast(label):
         hours = (datetime.datetime.now().timestamp() - d["start_date"]) / 3600
         return {"machine": f"vast {instance}（{d.get('geolocation') or '?'}、{d.get('gpu_name')}、{d.get('cpu_name') or ''}）",
                 "price_per_hour": round(d["dph_total"], 3), "hours_rented": round(hours, 1),
-                "cost_so_far": round(hours * d["dph_total"], 2), "machine_status": d.get("actual_status")}
+                "machine_cost": round(hours * d["dph_total"], 2), "machine_status": d.get("actual_status")}
     except Exception as e:  # noqa: BLE001
         return {"machine": "?", "machine_status": f"取得できず: {type(e).__name__}"}
 
@@ -62,6 +74,8 @@ def main():
            "copied_jst": now.strftime("%m/%d %H:%M"), "onstart_tail": p.get("onstart_tail") or "",
            "kept": "、".join(p.get("kept") or []) or "まだなし"}
     row.update(vast(a.label or a.run))
+    # 「これまでの費用」は学習全体の合計(機を替えても 0 に戻らない)。今の機だけの分は machine_cost
+    row["cost_so_far"] = total_cost(a.run, row.get("machine_cost"))
     try:  # 最後に HF へ同期できた時刻(train_state.pt の更新)。満杯などで同期が止まっても学習機の報告には出ないため
         from huggingface_hub import HfApi
         i = HfApi().get_paths_info(REPO, [f"runs/{a.run}/train_state.pt"], repo_type="dataset", expand=True)
