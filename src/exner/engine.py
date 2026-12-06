@@ -108,12 +108,17 @@ class Segment:
         out = self.extras.arrange(self.main, self.pinned)
         if self.user and self.user[0] in out:
             cand, n = self.user[:2]
-            out.remove(cand)
-            if not self.user_fits():
+            if self.probs is not None:
+                # AI が登録した語も網に入れて採点した: AI の順のまま。AI の上位に入らなかったら後ろに置く
+                if cand not in self.probs:
+                    out.remove(cand)
+                    out.append(cand)
+            elif not self.user_fits():
+                out.remove(cand)
                 out.append(cand)  # 選べるように後ろに残す
             else:
-                # AI が並べた文節では、AI の 1 位の上には出さない(文脈を見ずに割り込まない。2 番目まで)
-                top = n >= TOP_AT and (self.pinned is None or self.pinned == cand) and self.probs is None
+                out.remove(cand)
+                top = n >= TOP_AT and (self.pinned is None or self.pinned == cand)
                 out.insert(0 if top or not out else 1, cand)
         self.cands = out
 
@@ -384,7 +389,7 @@ class Engine:
     def ensure(self, readings, context, auto=True):
         """auto: 読みを自動で文節に区切る(Space での変換)。False なら readings の区切りのまま。"""
         # 日付や時刻の候補が古くならないように、分が変わったら作り直す
-        key = (tuple(readings), context, auto, int(time.time() // 60))
+        key = (tuple(readings), context, auto, int(time.time() // 60), self.user_words.version)
         with self.lock:
             entry = self.cache.get(key)
             if entry is None:
@@ -408,7 +413,9 @@ class Engine:
         model = werni.get() if entry["ai_on"] else None
         if model:  # Werni: 区切りと候補の順をまとめて決める(並べ替えを後から足さない)
             try:
-                cands, entry["ai"] = model.convert(self.converter, context, readings, auto)
+                # 登録した語も網に足して、文脈で採点させる(自動ユーザー辞書登録)
+                extra = self.user_words.within("".join(readings))
+                cands, entry["ai"] = model.convert(self.converter, context, readings, auto, extra)
                 entry["engine"] = "werni"
                 entry["ai_ms"] = round((time.monotonic() - entry["t0"]) * 1000, 1)
                 entry["cands"] = cands

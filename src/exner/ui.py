@@ -212,8 +212,8 @@ class SettingsWindow:
         ttk.Label(f, text="自動ユーザー辞書登録", style="Head.TLabel").pack(anchor="w")
         ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
                   text="辞書にない語を、別の語を確定して後ろを消す操作で 1 文字ずつ組み立てると、最初に打った読みと組にして"
-                       "登録します（例: たいし → 胎児の「胎」と脂肪の「脂」で 胎脂）。1 回目は候補の 2 番目、"
-                       "2 回目からは先頭に出します（AI が文脈で並べたときは AI の 1 位の次まで）。変換の 1 位がかなのままのところ（しようか など）では後ろに置きます。").pack(anchor="w", pady=(2, 6))
+                       "登録します（例: たいし → 胎児の「胎」と脂肪の「脂」で 胎脂）。登録した語も AI が文脈で採点して並べます"
+                       "（胎脂が残る → 胎脂、それに対して → 対して）。AI を使わないときは、1 回目は候補の 2 番目、2 回目からは先頭に出します。").pack(anchor="w", pady=(2, 6))
         self.user_auto_var = tk.BooleanVar(value=app.settings["user_words_auto"])
         row = ttk.Frame(f)
         row.pack(fill="x")

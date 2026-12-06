@@ -37,6 +37,7 @@ class UserWords:
     def __init__(self, path):
         self.path = path
         self.lock = threading.RLock()
+        self.version = 0  # 変わるたびに増やす(変換の結果のキャッシュを作り直すため)
         try:
             with open(path, encoding="utf-8") as f:
                 self.data = json.load(f)
@@ -48,6 +49,11 @@ class UserWords:
         with self.lock:
             words = self.data.get(reading) or {}
             return sorted(((w, v["n"]) for w, v in words.items()), key=lambda x: -x[1])
+
+    def within(self, reading):
+        """読みの中に現れる登録した語 [(読み, 語)](AI の候補の網に足す)。"""
+        with self.lock:
+            return [(r, w) for r, ws in self.data.items() if r in reading for w in ws]
 
     def how(self, reading, word):
         """登録のしかた: "auto"(組み立てを見て自動で)か "manual"(設定画面で手で)。"""
@@ -96,6 +102,7 @@ class UserWords:
 
     def save(self):
         with self.lock:
+            self.version += 1
             data = json.dumps(self.data, ensure_ascii=False, indent=1)
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)
