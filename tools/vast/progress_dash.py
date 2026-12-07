@@ -30,7 +30,7 @@ def total_cost(run, current):
 def vast(label):
     """label の付いた今のマシン(交代しても同じ label で借りる)。"""
     try:
-        req = urllib.request.Request("https://console.vast.ai/api/v0/instances/", headers={"Authorization": "Bearer x"})
+        req = urllib.request.Request("https://console.vast.ai/api/v1/instances/", headers={"Authorization": "Bearer x"})  # v0 は 2026-12-07 に廃止(410)
         ds = [d for d in json.load(urllib.request.urlopen(req, timeout=30))["instances"] if d.get("label") == label]
         if not ds:
             return {"machine": "借りているマシンなし", "machine_status": "なし"}

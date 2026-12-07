@@ -19,9 +19,10 @@ config の wait_for(HF のパス)があれば、それが HF に現れるまで�
   python tools/vast/autopilot.py --run run-33-d500k --env RUN=run-33 --env BRANCH_FROM=500000 \
       --state /mnt/project-files/vast-autopilot/run-33-d500k.json
 """
-import argparse, datetime, json, os, time, urllib.request
+import argparse, datetime, json, os, time, urllib.error, urllib.parse, urllib.request
 
 API = "https://console.vast.ai/api/v0"
+API_V1 = "https://console.vast.ai/api/v1"
 REPO = "miyamoto9265/exner-broca-train"
 IMAGE = "pytorch/pytorch:2.5.1-cuda12.4-cudnn9-devel"
 BOOT = """#!/bin/bash
@@ -35,10 +36,27 @@ DEFAULTS = dict(mode="both", max_bid=0.30, max_ondemand=0.40, min_cores=32, min_
                 outbid_min=20, sync_min=30, exclude_cc=["CN"])
 
 
-def call(method, path, body=None):
-    req = urllib.request.Request(API + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+def call(method, path, body=None, api=API):
+    req = urllib.request.Request(api + path, method=method, data=json.dumps(body).encode() if body is not None else None,
                                  headers={"Authorization": "Bearer x", "Content-Type": "application/json"})
-    return json.load(urllib.request.urlopen(req, timeout=60))
+    try:
+        return json.load(urllib.request.urlopen(req, timeout=60))
+    except urllib.error.HTTPError as e:
+        # vast は v0 の一部を廃止して 410 を返す(2026-12-07、GET /instances/)。そのときは v1 で同じ呼び出しをする
+        if e.code == 410 and api == API:
+            return call(method, path, body, API_V1)
+        raise
+
+
+def list_instances():
+    """借りているインスタンスの一覧(v1、ページ分け)。"""
+    out, tok = [], None
+    while True:
+        r = call("GET", "/instances/" + (f"?next_token={urllib.parse.quote(tok)}" if tok else ""), api=API_V1)
+        out += r.get("instances") or []
+        tok = r.get("next_token")
+        if not tok:
+            return out
 
 
 def log(st, msg):
@@ -177,7 +195,7 @@ def main():
     c = {**DEFAULTS, **st["config"]}
     if not c.get("enabled", True):
         print("autopilot disabled"); return
-    ds = sorted((d for d in call("GET", "/instances/")["instances"] if d.get("label") == label),
+    ds = sorted((d for d in list_instances() if d.get("label") == label),
                 key=lambda d: d["start_date"])
     total = spent(st, ds)
     if hf_exists(f"runs/{a.run}/DONE"):
