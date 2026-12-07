@@ -106,7 +106,7 @@ sync_up() {
   if hf upload "$REPO" $O "runs/$RUN" --repo-type dataset --exclude "*.tmp" --commit-message "$RUN sync" -q; then
     python $W/hf/code/werni/hf_prune.py "$REPO" --yes || echo "[onstart] prune failed $(date -u)"
   else
-    echo "[onstart] upload failed $(date -u)"
+    echo "[onstart] upload failed $(date -u)"; return 1
   fi
 }
 ulimit -n 1048576 2>/dev/null || ulimit -n $(ulimit -Hn)
@@ -119,7 +119,15 @@ echo "[onstart] $(date -u) training with $NW workers"
     --warmup $WARMUP --schedule wsd --decay-start $DECAY_START --decay-shape sqrt ${READ_VAR:+--read-var $READ_VAR} ${SOFT_PAIRS:+--soft-pairs $SOFT_PAIRS} \
     >> $O/train.log 2>&1; echo "exit $? $(date -u)" > $O/EXIT ) &
 TRAIN_PID=$!
-( while sleep $((SYNC_MIN*60)); do [ -f $O/EXIT ] || sync_up; done ) &
+# 同期の時計は再起動をまたいで持ち越す(印のファイルは $W に残る)。入札で 15〜30 分ごとに止められる機では、
+# 起動ごとに SYNC_MIN を数え直すと一度も同期されなかった(run-33、12/7)。5 分ごとに見て、前の同期から
+# SYNC_MIN 分たち、その後に保存した train_state があれば上げる。
+( m=$W/synced.mark; [ -f $m ] || touch -d @0 $m
+  while sleep 300; do [ -f $O/EXIT ] && break
+    if [ $O/train_state.pt -nt $m ] && [ $(( $(date +%s) - $(stat -c %Y $m) )) -ge $((SYNC_MIN * 60)) ]; then
+      touch $m.new; sync_up && mv $m.new $m
+    fi
+  done ) &
 SYNC_PID=$!
 ( while sleep 300; do echo "[$RUN] $(grep -E '^[0-9]+/|dev|再開' $O/train.log | tail -1)"; nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader; done ) &
 MON_PID=$!
