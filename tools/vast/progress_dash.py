@@ -18,12 +18,14 @@ STATE = {"training": "学習中", "preparing": "準備中", "done": "完了", "f
 PRIOR_USD = {"run-33": 6.36}  # 自動の借り手より前に手で借りたマシンの実費(台帳、1〜3 台目と二重借り)
 
 
-def total_cost(run, current):
-    """この学習の費用の合計: 手で借りた分 + 自動の借り手が破棄したマシンの分(状態ファイルの spent_usd) + 今のマシン。"""
+def total_cost(run, current, instance_id=None):
+    """この学習の費用の合計: 手で借りた分 + 自動の借り手が借りたほかのマシンの分 + 今のマシン。
+    状態ファイルの instances には今のマシンも入っているので、そこからは今のマシンを除いて足す(二重に数えない)。"""
     try:
-        spent = json.load(open(f"/mnt/project-files/vast-autopilot/{run}.json")).get("spent_usd", 0.0)
+        insts = json.load(open(f"/mnt/project-files/vast-autopilot/{run}.json")).get("instances", {})
     except Exception:  # noqa: BLE001
         return None
+    spent = sum(e.get("cost", 0) for k, e in insts.items() if k != str(instance_id))
     return round(PRIOR_USD.get(run, 0.0) + spent + (current or 0.0), 2)
 
 
@@ -38,7 +40,8 @@ def vast(label):
         hours = (datetime.datetime.now().timestamp() - d["start_date"]) / 3600
         return {"machine": f"vast {instance}（{d.get('geolocation') or '?'}、{d.get('gpu_name')}、{d.get('cpu_name') or ''}）",
                 "price_per_hour": round(d["dph_total"], 3), "hours_rented": round(hours, 1),
-                "machine_cost": round(hours * d["dph_total"], 2), "machine_status": d.get("actual_status")}
+                "machine_cost": round(hours * d["dph_total"], 2), "machine_status": d.get("actual_status"),
+                "instance_id": instance}
     except Exception as e:  # noqa: BLE001
         return {"machine": "?", "machine_status": f"取得できず: {type(e).__name__}"}
 
@@ -75,7 +78,7 @@ def main():
            "kept": "、".join(p.get("kept") or []) or "まだなし"}
     row.update(vast(a.label or a.run))
     # 「これまでの費用」は学習全体の合計(マシンを替えても 0 に戻らない)。今のマシンだけの分は machine_cost
-    row["cost_so_far"] = total_cost(a.run, row.get("machine_cost"))
+    row["cost_so_far"] = total_cost(a.run, row.get("machine_cost"), row.pop("instance_id", None))
     try:  # 最後に HF へ同期できた時刻(train_state.pt の更新)。満杯などで同期が止まっても学習マシンの報告には出ないため
         from huggingface_hub import HfApi
         i = HfApi().get_paths_info(REPO, [f"runs/{a.run}/train_state.pt"], repo_type="dataset", expand=True)
