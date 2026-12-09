@@ -107,9 +107,15 @@ def rent(c, st, run, label, dry, extra_env=None):
              "ondemand_first": ["on-demand", "bid"]}[c["mode"]]
     for kind in kinds:
         cand = offers(c, kind, set(st["bad_machines"]))
-        if not cand:
-            continue
-        price, o = cand[0]
+        # 一覧の先頭が借りられないことがある(400、2026-12-09)。そのときは次の候補を試す
+        for price, o in cand[:5]:
+            if _rent_one(c, st, run, label, dry, extra_env, kind, price, o):
+                return
+    log(st, "no offer matches")
+
+
+def _rent_one(c, st, run, label, dry, extra_env, kind, price, o):
+    if True:
         body = {"client_id": "me", "image": IMAGE, "disk": c["disk"], "label": label, "runtype": "ssh_direct",
                 "onstart": BOOT.format(repo=REPO), "env": {"RUN": run, "SYNC_MIN": str(c["sync_min"]), **(extra_env or {})}}
         if kind == "bid":
@@ -120,13 +126,16 @@ def rent(c, st, run, label, dry, extra_env=None):
                 f"price {body.get('price', price):.3f}/h (+storage)")
         if dry:
             log(st, "would rent " + desc)
-            return
-        r = call("PUT", f"/asks/{o['id']}/", body)
+            return True
+        try:
+            r = call("PUT", f"/asks/{o['id']}/", body)
+        except urllib.error.HTTPError as e:
+            log(st, f"rent failed {e.code} {e.read()[:200]!r} " + desc)
+            return False
         log(st, f"rented {r.get('new_contract')} " + desc)
         st["instances"][str(r.get("new_contract"))] = {"machine": o.get("machine_id"), "kind": kind, "strikes": 0,
                                                        "rented": time.time()}
-        return
-    log(st, "no offer matches")
+        return True
 
 
 def destroy(st, d, why, blacklist, dry):
