@@ -73,6 +73,10 @@ rm -rf $W/code; mkdir -p $W/code && tar -xzf $W/hf/$CODE -C $W/code || exit 1
 touch $W/code/nul
 O=$W/out/$RUN; [ "$RESET" = 1 ] && rm -rf $O
 mkdir -p $O
+# 別の機で枝を続けるとき(12/9、d1500k)は、枝の保存が HF にあればそちらから続ける(本線の分かれ目から始め直さない)
+if [ -n "$BRANCH_FROM" ] && [ ! -f $O/train_state.pt ] && [ ! -f $O/started ] && python -c "import sys; from huggingface_hub import HfApi; sys.exit(0 if HfApi().file_exists('$REPO', 'runs/$RUN/train_state.pt', repo_type='dataset') else 1)"; then
+  echo "[onstart] branch $RUN already has a checkpoint on HF; continuing it"; touch $O/started
+fi
 if [ -n "$BRANCH_FROM" ] && [ ! -f $O/train_state.pt ] && [ ! -f $O/started ]; then
   HF_HUB_DISABLE_XET=${DL_NO_XET:-1} hf download "$REPO" --repo-type dataset --local-dir $W/hfrun --include "runs/$MAIN_RUN/step$BRANCH_FROM-train_state.pt" -q || exit 1
   mv $W/hfrun/runs/$MAIN_RUN/step$BRANCH_FROM-train_state.pt $O/train_state.pt || exit 1; rm -rf $W/hfrun
