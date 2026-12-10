@@ -57,6 +57,10 @@ pip install -q -U "huggingface_hub[hf_xet]>=1.5,<2.0"  # transformers 5.9 needs 
 # 進み具合: 10 分ごとに小さな JSON を HF runs/$RUN/progress.json に置く(準備中から。ページはこれを写して表示する)
 hf download "$REPO" code/werni/progress.py --repo-type dataset --local-dir $W/boot -q
 PRUN=$RUN; [ "$TEST_MIN" -gt 0 ] && PRUN=colab-test  # 試運転は runs/$RUN に何も書かない
+# HF に書けるトークンか先に確かめる(読み取り専用だと保存が全部失敗する。12/10 の試運転で起きた)
+echo "$(date -u +%FT%TZ)" > $W/ping.txt
+hf upload "$REPO" $W/ping.txt runs/colab-test/ping.txt --repo-type dataset -q >/dev/null 2>&1 \
+  || { echo "[onstart] STOP: HF_TOKEN cannot write to $REPO (read-only token?). Put a token with write access in the Colab secret"; exit 4; }
 # 二重学習の防止: 別の機(vast など)が同じ RUN を学習中なら止まる
 if [ "$TEST_MIN" = 0 ] && [ "$FORCE" != 1 ]; then
   python - "$REPO" "runs/$RUN" "$OWNER" <<'PY' || { echo "[onstart] STOP: $RUN is being trained elsewhere (FORCE=1 to override)"; exit 3; }
