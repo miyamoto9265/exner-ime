@@ -80,6 +80,13 @@ mark{background:var(--bad-soft);color:var(--bad);border-radius:2px;padding:0 1px
 .more{display:flex;flex-wrap:wrap;gap:10px;align-items:center;font-size:12px;color:var(--muted)}
 .more summary{cursor:pointer}
 .reasons[hidden]{display:none}
+.pill.ai{color:var(--accent);border-color:var(--accent);background:var(--accent-soft)}
+.pill.ai.low{color:var(--warn);border-color:var(--warn);background:var(--warn-soft)}
+.ai-note{font-size:12px;color:var(--accent);display:flex;flex-wrap:wrap;gap:6px;align-items:baseline}
+.ai-note.low{color:var(--warn)}
+.ai-note .orig{color:var(--muted);font-family:var(--f-text)}
+.btn.bulk{border-color:var(--accent);color:var(--accent)}
+.btn.bulk.armed{background:var(--warn-soft);border-color:var(--warn);color:var(--warn)}
 input.note{flex:1;min-width:8em;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font-size:13px}
 code{font-family:var(--f-mono);font-size:12px}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
@@ -98,7 +105,9 @@ code{font-family:var(--f-mono);font-size:12px}
       <option value="all">すべて</option>
       <option value="done">確認済みだけ</option>
       <option value="check">要確認の印つき</option>
+      <option value="doubt">Claude 案が要確認のもの</option>
     </select>
+    <button class="btn bulk" id="bulk" hidden>確信のある案をまとめて採用</button>
     <span class="count" id="count">読み込み中…</span>
     <div class="meter" aria-hidden="true"><i id="meter"></i></div>
   </div>
@@ -123,6 +132,11 @@ gsel.innerHTML=Object.entries(GENRES).map(([k,v])=>`<option value="${k}">${v}</o
 try{const b=localStorage.getItem("mck-batch");if(b!==null&&BATCHES.some(x=>x[0]===b)){bsel.value=b;BATCH=b}const g=localStorage.getItem("mck-genre");if(g&&GENRES[g])gsel.value=g;const f=localStorage.getItem("mck-filter");if(f)$("#filter").value=f}catch(e){}
 
 let db=null,me=null,items=[],reviews={},allItems=[],allReviews={},unsubI=null,unsubR=null;
+// Claude の修正案(proposals_<id>: ジャンルごとの文書 items{id:{kind,confidence,reason,text,context,reading,answers}})。確認者の記録(reviews)とは別に置き、未確認の問だけに表示する
+let proposals={},allProposals={},unsubP=null,bulkArmed=0;
+const propOf=it=>reviews[it.id]?null:(proposals[it.id]||null);
+const setProps=u=>u.map(propOf).filter(Boolean);
+const setConf=u=>{const ps=setProps(u);return ps.length?(ps.some(p=>p.confidence==="low")?"low":"high"):null};
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 
 function units(){
@@ -135,10 +149,14 @@ function render(){
   const f=$("#filter").value;
   let us=units();
   const total=us.length,done=us.filter(u=>u.every(i=>stOf(i)!=="draft")).length;
-  $("#count").textContent=`${GENRES[gsel.value]} 確認済み ${done} / ${total}`;
+  const todo=us.filter(u=>!u.every(i=>stOf(i)!=="draft"));
+  const sure=todo.filter(u=>setConf(u)==="high"),doubt=todo.filter(u=>setConf(u)==="low");
+  $("#count").textContent=`${GENRES[gsel.value]} 確認済み ${done} / ${total}`+(sure.length||doubt.length?`　Claude 案: 確信あり ${sure.length} 組・要確認 ${doubt.length} 組`:"");
+  const bulk=$("#bulk");bulk.hidden=!sure.length;if(!bulkArmed)bulk.textContent=`確信のある案 ${sure.length} 組をまとめて採用`;
   $("#meter").style.width=total?`${100*done/total}%`:"0";
   us=us.filter(u=>{const d=u.every(i=>stOf(i)!=="draft");
-    return f==="all"||(f==="todo"&&!d)||(f==="done"&&d)||(f==="check"&&u.some(i=>i.needs_check))});
+    return f==="all"||(f==="todo"&&!d)||(f==="done"&&d)||(f==="check"&&u.some(i=>i.needs_check))||(f==="doubt"&&!d&&setConf(u)==="low")});
+  if(f==="todo")us.sort((a,b)=>(setConf(a)==="low"?0:1)-(setConf(b)==="low"?0:1)); // 要確認の案を先に
   const list=$("#list");
   if(!items.length){list.innerHTML=`<div class="empty">このジャンルの下書きはまだありません。Claude が下書きを入れると、ここに並びます。</div>`;return}
   if(!us.length){list.innerHTML=`<div class="empty">この条件に合う文はありません。表示を「すべて」に切り替えてください。</div>`;return}
@@ -161,16 +179,19 @@ function diffMark(a,b){ // b のうち a と違う所に印(最長共通部分�
   fl();return out;
 }
 function sideHTML(it){
-  const r=reviews[it.id]||{};const v=k=>r[k]??it[k];
-  const text=v("text");const extra=(r.answers??it.answers??[]).filter(a=>a!==text);
+  const r=reviews[it.id]||{};const p=propOf(it);const pe=p&&p.kind==="edit"?p:null;const v=k=>r[k]??pe?.[k]??it[k];
+  const text=v("text");const extra=(r.answers??pe?.answers??it.answers??[]).filter(a=>a!==text);
+  const dropped=r.status==="dropped"||(!r.status&&p?.kind==="drop");
+  const aiLine=!p||p.kind==="reject"?"":p.kind==="edit"?`<div class="ai-note ${p.confidence}"><span class="pill ai ${p.confidence}">Claude 案${p.confidence==="low"?"（要確認）":""}</span><span>${esc(p.reason)}</span><span class="orig">元: ${esc(it.text)}</span></div>`:p.kind==="drop"?`<div class="ai-note ${p.confidence}"><span class="pill ai ${p.confidence}">Claude 案</span><span>この問は外す — ${esc(p.reason)}</span></div>`:p.reason?`<div class="ai-note ${p.confidence}"><span class="pill ai ${p.confidence}">Claude 案${p.confidence==="low"?"（要確認）":""}</span><span>${esc(p.reason)}</span></div>`:"";
   const mz=it.mozc_real??(it.mozc||[])[0];
   const tags=r.tags??it.tags??[];
-  return `<div class="side" data-id="${it.id}" data-dropped="${r.status==="dropped"?1:0}">
-    ${it.side?`<div class="meta"><b>${it.side.toUpperCase()}</b><span class="seed">「${esc(it.seed_word)}」</span></div>`:it.set_id?`<div class="meta"><span class="seed">正解「${esc(it.seed_word)}」</span><label class="drop"><input type="checkbox" id="x-${it.id}" ${r.status==="dropped"?"checked":""}><span>この問は外す</span></label></div>`:""}
+  return `<div class="side" data-id="${it.id}" data-dropped="${dropped?1:0}">
+    ${it.side?`<div class="meta"><b>${it.side.toUpperCase()}</b><span class="seed">「${esc(it.seed_word)}」</span></div>`:it.set_id?`<div class="meta"><span class="seed">正解「${esc(it.seed_word)}」</span><label class="drop"><input type="checkbox" id="x-${it.id}" ${dropped?"checked":""}><span>この問は外す</span></label></div>`:""}
+    ${aiLine}
     <textarea class="ctx" id="c-${it.id}" rows="1" aria-label="文脈" placeholder="文脈">${esc(v("context"))}</textarea>
     <textarea class="text" id="t-${it.id}" rows="1" aria-label="対象文">${esc(text)}</textarea>
     <textarea class="reading" id="r-${it.id}" rows="1" aria-label="読み">${esc(v("reading"))}</textarea>
-    ${mz?`<div class="mz ${nfkc(mz)===nfkc(it.text)?"ok":""}"><span class="k">Mozc </span>${nfkc(mz)===nfkc(it.text)?"同じ":diffMark(nfkc(it.text),nfkc(mz))}</div>`:""}
+    ${mz?`<div class="mz ${nfkc(mz)===nfkc(it.text)?"ok":""}"><span class="k">Mozc${pe?"（元の文で）":""} </span>${nfkc(mz)===nfkc(it.text)?"同じ":diffMark(nfkc(it.text),nfkc(mz))}</div>`:""}
     <details class="more" ${extra.length||tags.length?"open":""}><summary>別解・タグ</summary>
       <textarea class="reading" id="a-${it.id}" rows="1" aria-label="別解（1行に1つ）" placeholder="別解（1行に1つ）">${esc(extra.join("\n"))}</textarea>
       <div class="tags" role="group" aria-label="難しさのタグ">${TAGS.map((t,i)=>`<label><input type="checkbox" id="g-${it.id}-${i}" value="${t}" ${tags.includes(t)?"checked":""}><span>${t}</span></label>`).join("")}</div>
@@ -183,18 +204,22 @@ function cardHTML(u){
   const st=!live.length?"rejected":sts.includes("edited")&&sts.every(x=>x==="edited"||x==="accepted")?"edited":sts[0]; // 大問はどれか1問でも直せば「修正して採用」
   const notes=[...new Set(u.flatMap(i=>i.notes||[]))];
   const rs=r.reasons||[];
+  const ps=setProps(u);const pr=ps.find(p=>p.kind==="reject");const pc=setConf(u);
+  const aiPill=st!=="draft"?"":pr?`<span class="pill ai ${pr.confidence}">Claude 案: 却下</span><span class="ai-note ${pr.confidence}">${esc(pr.reason)}</span>`:pc==="low"?`<span class="pill ai low">Claude 案 要確認</span>`:pc==="high"?`<span class="pill ai">Claude 案 確信あり</span>`:"";
+  const noteDefault=r.note||(st==="draft"&&pr?"Claude 案: "+pr.reason:"");
   return `<article class="card ${isPair||isSet?"pair":""}" data-status="${st}" data-key="${esc(it.set_id||it.pair_id||it.id)}">
     <div class="meta">
       ${st!=="draft"?`<span class="pill st-${st}">${ST[st]}</span>`:""}
       ${isSet?`<span class="seed">大問 「${esc((it.set_words||it.seed_pair).join("／"))}」 ${u.length}問</span>${it.review_note?`<span class="seed">書き直し（前回のメモ: ${esc(it.review_note)}）</span>`:""}`:it.seed_pair&&!isPair?`<span class="seed">${esc(it.seed_word||"")}${it.confusable||it.seed_pair?`（×${esc(it.confusable||it.seed_pair.find(w=>w!==it.seed_word)||"")}）`:""}</span>`:""}
       ${notes.length?`<span class="pill check" title="${esc(notes.join("\n"))}">要確認</span>`:""}
+      ${aiPill}
     </div>
     ${u.map(sideHTML).join("")}
     <div class="actions">
       <button class="btn ok" data-act="accept">採用</button>
       <button class="btn no" data-act="reject">却下</button>
       ${st!=="draft"?`<button class="btn" data-act="reset">戻す</button>`:""}
-      <input class="note" id="n-${it.id}" aria-label="メモ" placeholder="メモ（直した点・却下の理由）" value="${esc(r.note||"")}">
+      <input class="note" id="n-${it.id}" aria-label="メモ" placeholder="メモ（直した点・却下の理由）" value="${esc(noteDefault)}">
       <span class="saved">${r.at?new Date(r.at).toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"}):""}</span>
     </div>
   </article>`;
@@ -231,6 +256,7 @@ document.addEventListener("click",async e=>{
           draft:{text:it.text,context:it.context||"",reading:it.reading,answers:it.answers}};
       }
       rec.item_id=it.id;rec.genre=it.genre;rec.reviewer=me;
+      const p=proposals[it.id];if(p&&act!=="reset")rec.proposal=propMark(p,rec); // Claude 案があった問は、案のとおりか(applied)を記録に残す
       for(const id of [...dirty])if(id.endsWith(it.id)||id.includes("-"+it.id+"-"))dirty.delete(id);
       await db.doc(col("reviews")+"/"+it.id).set(rec);
       await db.collection("history").add(rec);
@@ -239,7 +265,39 @@ document.addEventListener("click",async e=>{
     const s=card.querySelector(".saved");s.textContent=err?.code==="not_granted"?"保存できません：この確認台を編集する権限がありません":`保存できませんでした（${err?.code||"不明なエラー"}）。もう一度押してください`;
   }finally{busy=false;b.disabled=false}
 });
-function pick(){const g=gsel.value;items=allItems.filter(i=>i.genre===g);reviews={};for(const i of items)if(allReviews[i.id])reviews[i.id]=allReviews[i.id]}
+function propMark(p,rec){
+  const same=rec.status==="rejected"?p.kind==="reject":rec.status==="dropped"?p.kind==="drop":(p.kind==="edit"||p.kind==="accept")&&rec.text===p.text&&rec.context===p.context&&rec.reading===p.reading&&JSON.stringify(rec.answers)===JSON.stringify(p.answers);
+  return {by:p.by||"claude",kind:p.kind,confidence:p.confidence,reason:p.reason||"",applied:same};
+}
+// 確信のある案(大問の全問が high)をまとめて保存する。2回押しで実行(誤操作防止)。記録には proposal.bulk=true を付ける
+$("#bulk").addEventListener("click",async()=>{
+  if(busy)return;
+  const us=units().filter(u=>!u.every(i=>stOf(i)!=="draft")&&setConf(u)==="high");
+  if(!us.length)return;
+  const b=$("#bulk");
+  if(bulkArmed!==us.length){bulkArmed=us.length;b.classList.add("armed");b.textContent=`もう一度押すと ${us.length} 組を保存します（却下 ${us.filter(u=>setProps(u).some(p=>p.kind==="reject")).length} 組を含む）`;setTimeout(()=>{if(bulkArmed){bulkArmed=0;b.classList.remove("armed");render()}},8000);return}
+  bulkArmed=0;b.classList.remove("armed");busy=true;b.disabled=true;let n=0;
+  try{
+    const at=new Date().toISOString();
+    for(const u of us){
+      const ps=setProps(u);const rej=ps.some(p=>p.kind==="reject");
+      const reasons=[...new Set(ps.map(p=>p.reason).filter(Boolean))];
+      const note="Claude 案: "+(reasons.length?reasons.join("／"):"直さず採用");
+      for(const it of u){
+        const p=proposals[it.id];
+        const status=rej?"rejected":p.kind==="drop"?"dropped":p.kind==="edit"?"edited":"accepted";
+        const rec={context:p.context,text:p.text,reading:p.reading,answers:p.answers,tags:it.tags||[],status,at,note,reasons:[],batch:BATCH,model:it.model||null,
+          draft:{text:it.text,context:it.context||"",reading:it.reading,answers:it.answers},item_id:it.id,genre:it.genre,reviewer:me};
+        rec.proposal={...propMark(p,rec),bulk:true};
+        await db.doc(col("reviews")+"/"+it.id).set(rec);
+        await db.collection("history").add(rec);
+      }
+      n++;b.textContent=`保存中… ${n} / ${us.length} 組`;
+    }
+  }catch(err){$("#count").textContent=`保存できませんでした（${err?.code||"不明なエラー"}）。${n} 組まで保存済み`}
+  finally{busy=false;b.disabled=false;render()}
+});
+function pick(){const g=gsel.value;items=allItems.filter(i=>i.genre===g);reviews={};for(const i of items)if(allReviews[i.id])reviews[i.id]=allReviews[i.id];proposals={};for(const i of items)if(allProposals[i.id])proposals[i.id]=allProposals[i.id]}
 function stats(){
   // 確認台の数字: 下書きとの差ではなく保存された status で数える(正式な集計は tools/mck/review_stats.py)
   const rows=new Map();const add=(k,st)=>{if(!rows.has(k))rows.set(k,{n:0,accepted:0,edited:0,rejected:0,dropped:0});const r=rows.get(k);r.n++;if(st!=="draft")r[st]++};
@@ -252,12 +310,13 @@ function stats(){
   $("#statsBody").innerHTML=`<div class="scroll"><table><thead><tr><th></th><th>文</th><th>確認済み</th><th>採用</th><th>直して採用</th><th>却下</th><th>外す</th><th>採用率</th></tr></thead><tbody>${tr}</tbody></table></div>${rc.size?`<p>理由の内訳(旧): ${rs}</p>`:""}`;
 }
 function subscribe(){
-  unsubI&&unsubI();unsubR&&unsubR();items=[];reviews={};allItems=[];allReviews={};
+  unsubI&&unsubI();unsubR&&unsubR();unsubP&&unsubP();items=[];reviews={};allItems=[];allReviews={};proposals={};allProposals={};bulkArmed=0;
   let got=false;
   const timer=setTimeout(()=>{if(!got)$("#list").innerHTML=`<div class="empty">読み込みに時間がかかっています。ページを開き直してください。</div>`},10000);
   unsubI=db.collection(col("items")).onSnapshot(s=>{got=true;clearTimeout(timer);allItems=s.docs.map(d=>({id:d.id,...d.data()}));pick();render();stats()},
     e=>{clearTimeout(timer);$("#list").innerHTML=`<div class="empty">読み込めませんでした（${esc(e.code)}）。</div>`});
   unsubR=db.collection(col("reviews")).onSnapshot(s=>{allReviews={};s.docs.forEach(d=>allReviews[d.id]=d.data());pick();render();stats()});
+  unsubP=db.collection(col("proposals")).onSnapshot(s=>{allProposals={};s.docs.forEach(d=>{for(const [k,v] of Object.entries(d.data().items||{}))allProposals[k]=v});pick();render()},()=>{});
 }
 gsel.addEventListener("change",()=>{try{localStorage.setItem("mck-genre",gsel.value)}catch(e){}pick();render()});
 bsel.addEventListener("change",()=>{BATCH=bsel.value;try{localStorage.setItem("mck-batch",BATCH)}catch(e){}subscribe()});
