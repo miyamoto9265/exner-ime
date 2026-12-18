@@ -32,24 +32,30 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("dir"); ap.add_argument("cnt")
     ap.add_argument("--C", type=float, default=3.0); ap.add_argument("--workers", type=int, default=mp.cpu_count())
+    ap.add_argument("--heads", help="学習済みの heads-C*.pkl で dev だけ測る(train の特徴は読まない)")
     a = ap.parse_args()
     t0 = time.time()
-    Xt = np.load(f"{a.dir}/train.raw.npy"); Mt = json.load(open(f"{a.dir}/train.meta.json"))
     Xd = np.load(f"{a.dir}/dev.raw.npy"); Md = json.load(open(f"{a.dir}/dev.meta.json"))
     cnt = pickle.load(open(a.cnt, "rb"))
-    mu = Xt[:50000].astype(np.float32).mean(0)
+    if a.heads:
+        d = pickle.load(open(a.heads, "rb")); mu, heads = d["mu"], d["heads"]; Mt, byr = [], {}
+    else:
+        Xt = np.load(f"{a.dir}/train.raw.npy"); Mt = json.load(open(f"{a.dir}/train.meta.json"))
+        mu = Xt[:50000].astype(np.float32).mean(0)
 
     def norm(X):
         X = X.astype(np.float32) - mu
         return X / (np.linalg.norm(X, axis=-1, keepdims=True) + 1e-6)
-    G.update(X=Xt, M=Mt, norm=norm)
-    byr = collections.defaultdict(list)
-    for i, m in enumerate(Mt):
-        byr[m["r"]].append(i)
-    jobs = [(r, ii, a.C) for r, ii in byr.items() if len({Mt[i]["w"] for i in ii}) >= 2]
-    with mp.get_context("fork").Pool(a.workers) as pool:
-        heads = dict(pool.imap_unordered(fit_one, jobs, chunksize=4))
-    out = open(f"{a.dir}/fit-C{a.C:g}.txt", "w", encoding="utf-8")
+    if not a.heads:
+        G.update(X=Xt, M=Mt, norm=norm)
+        byr = collections.defaultdict(list)
+        for i, m in enumerate(Mt):
+            byr[m["r"]].append(i)
+        jobs = [(r, ii, a.C) for r, ii in byr.items() if len({Mt[i]["w"] for i in ii}) >= 2]
+        with mp.get_context("fork").Pool(a.workers) as pool:
+            heads = dict(pool.imap_unordered(fit_one, jobs, chunksize=4))
+    tag = f"C{a.C:g}" + ("-eval" if a.heads else "")
+    out = open(f"{a.dir}/fit-{tag}.txt", "w", encoding="utf-8")
 
     def say(s):
         print(s, flush=True); out.write(s + "\n")
@@ -60,7 +66,9 @@ def main():
         par = np.array([m["cs"][w] for w in ws])
         h = heads.get(m["r"])
         lp = logp(h, norm(Xd[i])) if h else {}
-        pb = np.array([lp.get(w, 0.0) for w in ws]); has = bool(h) and all(w in lp for w in ws)
+        has = bool(h) and all(w in lp for w in ws)
+        # 変換(train_werni.Converter の heads)と同じく、頭が組の語を全部知っているときだけ log(K p) を足す
+        pb = np.array([lp[w] + np.log(len(h[0])) for w in ws]) if has else np.zeros(len(ws))
         pri = np.array([np.log(cnt.get((m["r"], w), 0) + 1.0) for w in ws])
         rows.append(dict(r=m["r"], w=m["w"], g=g, par=par, pb=pb, pri=pri, has=has, rare=pri[g] < pri.max()))
     nd = collections.Counter((x["r"], x["w"]) for x in rows)
@@ -94,9 +102,10 @@ def main():
         res[name] = {"eq": 100 * b1.mean(), "nat": 100 * (wn * b1).sum() / wn.sum()}
         say(f"{name:28s} 同数 {100 * b1.mean():.2f} ({ci(b0, b1, one)}) | 自然 {100 * (wn * b1).sum() / wn.sum():.3f} ({ci(b0, b1, wn)}) | "
             f"少ない側 {100 * b1[rare].mean():.2f} 多い側 {100 * b1[~rare].mean():.2f} | 直す {int(((b0 == 0) & (b1 == 1)).sum())} 壊す {int(((b0 == 1) & (b1 == 0)).sum())}")
-    pickle.dump({"mu": mu.astype(np.float32), "heads": heads}, open(f"{a.dir}/heads-C{a.C:g}.pkl", "wb"))
+    if not a.heads:
+        pickle.dump({"mu": mu.astype(np.float32), "heads": heads}, open(f"{a.dir}/heads-C{a.C:g}.pkl", "wb"))
     json.dump({"base": {"eq": 100 * b0.mean(), "nat": 100 * (wn * b0).sum() / wn.sum()}, **res},
-              open(f"{a.dir}/fit-C{a.C:g}.json", "w"), ensure_ascii=False, indent=1)
+              open(f"{a.dir}/fit-{tag}.json", "w"), ensure_ascii=False, indent=1)
     say(f"終わり {time.time() - t0:.0f} 秒")
 
 

@@ -302,9 +302,9 @@ class Model(torch.nn.Module):
         m = word_mask.unsqueeze(-1).to(emb.dtype)
         return self.word_proj((emb * m).sum(1) / m.sum(1).clamp(min=1))
 
-    def edge_scores(self, batch, with_raw=False):
+    def edge_scores(self, batch, with_raw=False, with_ends=False):
         """辺の点数。with_raw なら (点数, encoder 由来の部分, Mozc のコスト項を抜いた点数) を返す
-        (点数の 2 乗の罰則と、コスト無しの損失に使う)。"""
+        (点数の 2 乗の罰則と、コスト無しの損失に使う)。with_ends なら (点数, 辺ごとの [h_start; h_end]) を返す(補正の頭用)。"""
         x = self.tok_embeddings()(batch["input_ids"]) + self.align(batch["align"])
         h = self.enc(inputs_embeds=x, attention_mask=batch["attention_mask"]).last_hidden_state
         hs = h[batch["edge_b"], batch["edge_s_tok"]]
@@ -319,6 +319,8 @@ class Model(torch.nn.Module):
         out = nocost - self.cost_scale.exp() * batch["edge_cost"] / 1000
         if free is not None:
             out, nocost = out * free, nocost * free
+        if with_ends:
+            return out, torch.cat([hs, he], -1)
         return (out, score, nocost) if with_raw else out
 
 
@@ -669,11 +671,21 @@ def distill_loss(batch, scores):
 class Converter:
     """学習したモデルで変換する(tools/eval_sentence.py の werni:<フォルダー> から使う)。"""
 
-    def __init__(self, model_dir, device=None, passes=1, cost_mult=1.0, max_reading=None):
+    def __init__(self, model_dir, device=None, passes=1, cost_mult=1.0, max_reading=None, heads=None, head_alpha=1.0):
         """model_dir はフォルダー(model.pt を使う)か、その中の重みのファイル(例: models/x/ema.pt)。
         cost_mult は Mozc のコスト項の倍率(分析用。0 で頭だけの採点)。
-        max_reading は読みを分ける上限の字数(既定は学習の設定。--split-long で学習したモデルだけ分ける。0 で分けない)。"""
+        max_reading は読みを分ける上限の字数(既定は学習の設定。--split-long で学習したモデルだけ分ける。0 で分けない)。
+        heads は補正の頭(tools/cajal/head_fit.py の heads-C*.pkl)。区間の読みに頭があり、その区間の頭の語の辺が 2 本以上あれば、
+        それらの辺に head_alpha × log(K × p(語 | 区間のベクトル)) を足す(K は頭の語の数。一様なら 0 で、ほかの辺の点はそのまま)。"""
         self.passes, self.cost_mult = passes, cost_mult
+        self.heads, self.head_alpha = None, head_alpha
+        if heads:
+            import pickle
+            with open(heads, "rb") as f:
+                d = pickle.load(f)
+            self.head_mu = torch.tensor(d["mu"])
+            self.heads = {r: (cls, {w: i for i, w in enumerate(cls)}, torch.tensor(W.astype(np.float32)), torch.tensor(b))
+                          for r, (cls, W, b) in d["heads"].items()}
         weights = os.path.join(model_dir, "model.pt")
         if model_dir.endswith(".pt"):
             weights, model_dir = model_dir, os.path.dirname(model_dir)
@@ -733,8 +745,42 @@ class Converter:
                 if not path or path[-1][1] != len(reading):
                     break
                 ex = dict(ex, draft=path)
-            out = decode(self.model, self.coll, [ex], self.dev, k)[0]
+            if self.heads:
+                out = self.decode_with_heads(ex, k)
+            else:
+                out = decode(self.model, self.coll, [ex], self.dev, k)[0]
         return out or [(0.0, reading)]
+
+    def head_bonus(self, ex, ends):
+        """補正の頭の足し分(辺ごと)。ends は辺ごとの [h_start; h_end]。"""
+        bonus = torch.zeros(len(ex["edges"]))
+        spans = {}
+        for k, ed in enumerate(ex["edges"]):
+            s, e, w = ed[0], ed[1], ed[2]
+            h = self.heads.get(ex["reading"][s:e])
+            if h and w in h[1]:
+                spans.setdefault((s, e), []).append(k)
+        for (s, e), ks in spans.items():
+            if len(ks) < 2:
+                continue
+            cls, idx, W, b = self.heads[ex["reading"][s:e]]
+            x = ends[ks[0]].float().cpu() - self.head_mu
+            z = W @ (x / (x.norm() + 1e-6)) + b
+            if len(cls) == 2:
+                z = torch.cat([torch.zeros(1), z])
+            lp = torch.log_softmax(z, 0) + math.log(len(cls))
+            for k in ks:
+                bonus[k] = self.head_alpha * lp[idx[ex["edges"][k][2]]]
+        return bonus
+
+    def decode_with_heads(self, ex, k):
+        sc, ends = self.model.edge_scores(to_device(self.coll([ex]), self.dev), with_ends=True)
+        sc = (sc.float().cpu() + self.head_bonus(ex, ends)).numpy()
+        st = np.array([e[0] for e in ex["edges"]]); en = np.array([e[1] for e in ex["edges"]])
+        words = [e[2] for e in ex["edges"]]
+        if k == 1:
+            return [(0.0, viterbi(len(ex["reading"]), st, en, words, sc))]
+        return kbest(len(ex["reading"]), st, en, words, sc, k)
 
 
 def main():
