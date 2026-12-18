@@ -44,10 +44,12 @@ export OMP_NUM_THREADS=1
 NW=$(( NPROC - 2 )); [ $NW -gt 30 ] && NW=30; [ $NW -lt 4 ] && NW=4
 ulimit -n 1048576 2>/dev/null || ulimit -n $(ulimit -Hn)
 for P in dev train; do
+  if [ -f $O/$P.raw.npy ] && [ -f $O/$P.meta.json ]; then echo "[head] features $P already done"; continue; fi
   echo "[head] $(date -u) features $P with $NW workers"
   ( cd $W/code && PYTHONIOENCODING=utf-8 python tools/cajal/head_feats.py $W/hf/$INIT $W/mine/head-$P.pkl $O/$P --device cuda --workers $NW --batch 128 ) || fail feats-$P
 done
-unset OMP_NUM_THREADS
+# 分類器は読みごとに 1 プロセス 1 スレッドで並べる(BLAS のスレッドを掛け合わせると数千本になり進まない)
+export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 for C in $CS; do
   echo "[head] $(date -u) fit C=$C"
   ( cd $W/code && PYTHONIOENCODING=utf-8 python tools/cajal/head_fit.py $O $O/head-train-cnt.pkl --C $C --workers $NPROC ) || fail fit

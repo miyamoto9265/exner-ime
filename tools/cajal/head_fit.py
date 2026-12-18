@@ -52,8 +52,13 @@ def main():
         for i, m in enumerate(Mt):
             byr[m["r"]].append(i)
         jobs = [(r, ii, a.C) for r, ii in byr.items() if len({Mt[i]["w"] for i in ii}) >= 2]
+        jobs.sort(key=lambda j: -len(j[1]))  # 大きい読みから始める
+        heads = {}
         with mp.get_context("fork").Pool(a.workers) as pool:
-            heads = dict(pool.imap_unordered(fit_one, jobs, chunksize=4))
+            for n, (r, h) in enumerate(pool.imap_unordered(fit_one, jobs, chunksize=1), 1):
+                heads[r] = h
+                if n % 200 == 0:
+                    print(f"分類器 {n}/{len(jobs)} {time.time() - t0:.0f} 秒", flush=True)
     tag = f"C{a.C:g}" + ("-eval" if a.heads else "")
     out = open(f"{a.dir}/fit-{tag}.txt", "w", encoding="utf-8")
 
