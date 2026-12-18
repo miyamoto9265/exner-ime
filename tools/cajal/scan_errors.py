@@ -74,12 +74,14 @@ def main():
     ap.add_argument("--max-reading", type=int, default=20)
     ap.add_argument("--batch", type=int, default=64)
     ap.add_argument("--max-docs", type=int, default=0)
+    ap.add_argument("--heads", help="補正の頭(heads-C*.pkl)を足して変換する")
+    ap.add_argument("--head-alpha", type=float, default=0.25)
     a = ap.parse_args()
     import torch
     torch.set_num_threads(1)
-    from train_werni import Converter, decode
+    from train_werni import Converter
     from notation import Normalizer
-    c = Converter(a.model)
+    c = Converter(a.model, heads=a.heads, head_alpha=a.head_alpha)
     norm = Normalizer()
     K, N = map(int, a.part.split("/"))
     words = collections.defaultdict(lambda: [0, 0])
@@ -100,7 +102,7 @@ def main():
     def run(part):
         try:
             with torch.inference_mode(), torch.autocast("cuda", dtype=torch.bfloat16, enabled=c.dev == "cuda"):
-                return decode(c.model, c.coll, [x[3] for x in part], c.dev)
+                return c.decode_batch([x[3] for x in part])
         except torch.OutOfMemoryError:  # GPU を他のプロセスと分け合うので、あふれたら半分にしてやり直す
             torch.cuda.empty_cache()
             if len(part) == 1:

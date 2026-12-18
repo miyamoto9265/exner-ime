@@ -774,13 +774,26 @@ class Converter:
         return bonus
 
     def decode_with_heads(self, ex, k):
-        sc, ends = self.model.edge_scores(to_device(self.coll([ex]), self.dev), with_ends=True)
-        sc = (sc.float().cpu() + self.head_bonus(ex, ends)).numpy()
-        st = np.array([e[0] for e in ex["edges"]]); en = np.array([e[1] for e in ex["edges"]])
-        words = [e[2] for e in ex["edges"]]
-        if k == 1:
-            return [(0.0, viterbi(len(ex["reading"]), st, en, words, sc))]
-        return kbest(len(ex["reading"]), st, en, words, sc, k)
+        return self.decode_batch([ex], k)[0]
+
+    def decode_batch(self, exs, k=1):
+        """decode と同じ [[(点数, 文)]]。補正の頭があれば足してから解く。"""
+        if not self.heads:
+            return decode(self.model, self.coll, exs, self.dev, k)
+        batch = to_device(self.coll(exs), self.dev)
+        sc, ends = self.model.edge_scores(batch, with_ends=True)
+        sc, eb = sc.float().cpu(), batch["edge_b"].cpu().numpy()
+        out = []
+        for b, ex in enumerate(exs):
+            sel = np.nonzero(eb == b)[0]
+            s = (sc[sel] + self.head_bonus(ex, ends[torch.as_tensor(sel, device=ends.device)])).numpy()
+            st = np.array([e[0] for e in ex["edges"]]); en = np.array([e[1] for e in ex["edges"]])
+            words = [e[2] for e in ex["edges"]]
+            if k == 1:
+                out.append([(0.0, viterbi(len(ex["reading"]), st, en, words, s))])
+            else:
+                out.append(kbest(len(ex["reading"]), st, en, words, s, k))
+        return out
 
 
 def main():

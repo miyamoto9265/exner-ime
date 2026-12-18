@@ -9,6 +9,8 @@ REPO=${HF_REPO:-miyamoto9265/exner-broca-train}
 GATE=${GATE:-d500k}
 MODELS=${MODELS:-"v1-cj1-5000k/ema.pt:d4 run-33-d500k/ema.pt:d500k"}
 P=${P:-8}; DOCS=${DOCS:-28000}
+# HEADS（HF のパス、例 runs/head-r2/heads-C3.pkl）があれば補正の頭を HEAD_ALPHA の強さで足して走査する
+HEADS=${HEADS:-}; HEAD_ALPHA=${HEAD_ALPHA:-0.25}
 W=/workspace; mkdir -p $W && cd $W
 exec > >(tee -a $W/scan.log) 2>&1
 echo "[scan] $(date -u) start gate=$GATE models=$MODELS P=$P docs=$DOCS"
@@ -19,6 +21,11 @@ for t in 1 2 3; do pip install -q --retries 10 --timeout 60 --extra-index-url ht
 python -c "import torch, transformers; print('[scan] torch', torch.__version__, torch.cuda.is_available())" || { echo '[scan] pip failed'; exit 1; }
 until hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "code/werni/werni-scan-code.tar.gz" --include "cajal-v2/dev-0000.jsonl.gz" -q; do sleep 30; done
 mkdir -p $W/code && tar -xzf $W/hf/code/werni/werni-scan-code.tar.gz -C $W/code
+HOPT=""
+if [ -n "$HEADS" ]; then
+  until hf download "$REPO" "$HEADS" --repo-type dataset --local-dir $W/hf -q; do sleep 30; done
+  HOPT="--heads $W/hf/$HEADS --head-alpha $HEAD_ALPHA"
+fi
 up() { cp $W/scan.log $W/scan-log.txt; hf upload "$REPO" $W/scan-log.txt runs/run-33-gate/scan-$GATE.log --repo-type dataset -q; }
 for m in $MODELS; do
   src=${m%%:*}; name=${m##*:}; run=${src%%/*}; wt=${src#*/}
@@ -28,7 +35,7 @@ for m in $MODELS; do
   until hf download "$REPO" --repo-type dataset --local-dir $W/hf --include "runs/$run/$wt" --include "runs/$run/*.json" --include "runs/$run/*.txt" -q; do sleep 30; done
   mkdir -p $W/scan/$name; pids=""
   for k in $(seq 0 $((P - 1))); do
-    ( cd $W/code && PYTHONIOENCODING=utf-8 python tools/cajal/scan_errors.py $W/hf/runs/$run/$wt $W/hf/cajal-v2/dev-0000.jsonl.gz $W/scan/$name/part-$k.json --part $k/$P --max-docs $((DOCS / P)) > $W/scan/$name/log-$k 2>&1 ) &
+    ( cd $W/code && PYTHONIOENCODING=utf-8 python tools/cajal/scan_errors.py $W/hf/runs/$run/$wt $W/hf/cajal-v2/dev-0000.jsonl.gz $W/scan/$name/part-$k.json --part $k/$P --max-docs $((DOCS / P)) $HOPT > $W/scan/$name/log-$k 2>&1 ) &
     pids="$pids $!"
   done
   wait $pids
