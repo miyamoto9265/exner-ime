@@ -597,8 +597,7 @@ class SettingsWindow:
         y = self.card(x, y, w, [self.srow("AI で変換する", "文脈から同じ読みの言葉を選び分けます。",
                                           st["ai_enabled"], flip("ai_enabled")), model])
         y = self.label(x, y + 14, "入力")
-        y = self.card(x, y, w, [self.srow("ライブ変換", "Space を押さなくても、打つそばから漢字かな交じりに変わります。"
-                                          "Enter で確定、Space で候補。かなのままは F6、カタカナは F7。",
+        y = self.card(x, y, w, [self.srow("ライブ変換", "打つそばから変換します。Enter で確定、Space で候補。",
                                           st["live_conversion"], flip("live_conversion"))])
         y = self.label(x, y + 14, "学習")
 
