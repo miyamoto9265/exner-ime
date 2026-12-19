@@ -100,7 +100,7 @@ class CandidateWindow:
         self.fonts = {
             "text": (FONT, -self.px(14)),
             "emoji": (EMOJI_FONT, -self.px(13)),
-            "num": (NUM_FONT, -self.px(9.5), "bold"),
+            "num": (NUM_FONT, -self.px(11), "bold"),
             "small": (FONT, -self.px(8.5)),
         }
         self.images = {}  # 作った画像を覚えておく(大きさごと)
