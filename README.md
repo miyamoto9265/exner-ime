@@ -44,17 +44,17 @@ Exner IME は、Windows・macOS（Apple Silicon）・Linux（IBus）用の日本
 - **macOS（Apple Silicon、macOS 13 以上）**: `exner-ime-1.0.0-macos-arm64.tar.gz` を展開して `./packaging/macos/build_macos.sh --install` を実行し、「システム設定 → キーボード → テキスト入力」から「Exner IME」を追加する
 - **Linux（IBus、Wayland / X11）**: `exner-ime-1.0.0-linux.tar.gz` を展開して `./install.sh` を実行し、入力ソースから「日本語 (Exner IME)」を追加する
 
-### 2. 変換モデル Exner LM の配置
+### 2. 変換モデル Exner LM
 
-[Releases](https://github.com/miyamoto9265/exner-ime/releases) から `exner-lm-v1.0-int8.zip` を取得し、次のフォルダーに展開します（`model.int8.onnx`・`tokenizer.json`・`exner-lm.json` が直下に入るように置く）。
+Exner LM はインストーラーに同梱されているので、別に入れる必要はありません。インストールすると、そのまま Exner LM で変換します。
 
-| OS | Exner LM の配置先 |
+自分で作ったモデルなどに差し替えるときは、次のフォルダーに置くと同梱のものより優先されます（`model.int8.onnx`・`tokenizer.json`・`exner-lm.json` が直下に入るように置く）。
+
+| OS | 差し替えるときの置き場所 |
 |---|---|
 | Windows | `%LOCALAPPDATA%\Exner IME\models\exner-lm` |
 | macOS | `~/Library/Application Support/ExnerIME/models/exner-lm` |
 | Linux | `~/.local/share/exner-ime/models/exner-lm` |
-
-モデルが無いときは、同梱の **exner-rerank-gpt2-small-ja-int8**（[rinna/japanese-gpt2-small](https://huggingface.co/rinna/japanese-gpt2-small)、MIT License、を変換候補の比較でファインチューニングし int8 にしたもの。rinna 社の公式モデルではありません）または Mozc の辞書変換で動きます。
 
 | キー | 動作 |
 |---|---|

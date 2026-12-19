@@ -5,8 +5,8 @@
 - 変換モデルを Exner LM v1.0（累計 1,000 万ステップ学習）に更新し、語彙埋め込みの int8 量子化と未使用の外国語・コード語彙の削減により、精度を保ったまま配布サイズを約 562MB から約 299MB に縮小した
 - Windows（TSF）に加えて、macOS（Apple Silicon、InputMethodKit ＋ 非アクティブ候補パネル）と Linux（IBus、Wayland / X11 対応）に対応した
 - 開発中の版にあった変換の記録（`history` フォルダー、設定 `history_enabled`、集計の `tools/exner_history_stats.py`）を、コードごと外した。配布版は入力の記録を一切残さない。前面のウィンドウ名やアプリ名も調べない
-- コードおよび別配布の変換モデル Exner LM の重みを MIT License で公開した
-- 変換モデルの名前を Exner LM にした。置き場所は `models\exner-lm`、設定の項目は `lm_device`、配布ファイルは `exner-lm-v1.0-int8.zip`
+- コードおよび変換モデル Exner LM の重みを MIT License で公開した
+- 変換モデルの名前を Exner LM にした。インストーラーに同梱し、別に入れる必要をなくした（差し替えるときの置き場所は `%LOCALAPPDATA%\Exner IME\models\exner-lm`）。設定の項目は `lm_device`
 - ユーザー辞書の一覧から、使った回数の列を外した
 - 候補の右の「ひらがな」「カタカナ」「絵文字」の説明を出さないようにした（記号の名前や自動登録の印は残す）
 - 候補ウィンドウの絵文字が □ になっていたのを直した（絵文字だけ Segoe UI Emoji で描く。白黒）
