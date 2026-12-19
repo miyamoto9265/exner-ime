@@ -135,7 +135,8 @@ try{const b=localStorage.getItem("mck-batch");if(b!==null&&BATCHES.some(x=>x[0]=
 let db=null,me=null,items=[],reviews={},allItems=[],allReviews={},unsubI=null,unsubR=null;
 // Claude の修正案(proposals_<id>: ジャンルごとの文書 items{id:{kind,confidence,reason,text,context,reading,answers}})。確認者の記録(reviews)とは別に置き、未確認の問だけに表示する
 let proposals={},allProposals={},unsubP=null,bulkArmed=0;
-const propOf=it=>reviews[it.id]?null:(proposals[it.id]||null);
+// 「戻す」は status:"draft" の review を残すので、未確認かどうかは status で見る(Claude 案が消えないように)
+const propOf=it=>(reviews[it.id]&&reviews[it.id].status!=="draft")?null:(proposals[it.id]||null);
 const setProps=u=>u.map(propOf).filter(Boolean);
 const setConf=u=>{const ps=setProps(u);return ps.length?(ps.some(p=>p.confidence==="low")?"low":"high"):null};
 const esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
