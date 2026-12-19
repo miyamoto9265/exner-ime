@@ -83,11 +83,12 @@ class CandidateWindow:
     """
 
     W, ROW, PAD_TOP, PAD_BOTTOM, MARGIN, INSET, NUM_W, GAP, RIGHT = 104, 22, 4, 5, 2.5, 4, 14, 5, 5
+    ZOOM = 1.2  # 窓全体の大きさ(上の数字は 1 倍のときの px)。1.0 では小さすぎた
 
     def __init__(self, root, on_settings=None):
         self.root = root
         self.on_settings = on_settings
-        self.s = root.winfo_fpixels("1i") / 96  # 画面の拡大率
+        self.s = root.winfo_fpixels("1i") / 96 * self.ZOOM  # 画面の拡大率 × 窓の大きさ
         self.win = tk.Toplevel(root, bg=LINE)
         self.hwnd = win32.make_floating(self.win, click_through=False)
         body = tk.Frame(self.win, bg="#ffffff")
