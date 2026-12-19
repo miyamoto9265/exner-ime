@@ -261,7 +261,8 @@ class Engine:
 
     def live_text(self):
         """ライブ変換の表示。今の読みの変換が出ていればそれを、まだなら前の変換のうち今も読みが合う文節を
-        (最後の文節は打ち足しで変わりやすいので、かなに戻して)見せ、残りはかなのまま見せる。"""
+        変換のまま見せ、残り(打ち足した分)はかなで見せる。打ち足すたびに最後の文節をかなに戻すと、
+        変換→かな→変換 とちらつくので戻さない(変わるのは新しい変換が届いたときの 1 回だけ)。"""
         kana, pending = self.romaji.kana, self.romaji.pending
         if self.live is None:
             return kana + pending
@@ -274,8 +275,6 @@ class Engine:
                 break
             done.append(s)
             at += len(s.reading)
-        if done and (at < len(kana) or pending):  # 打ち足している: 最後の文節は変わりやすいのでかなで見せる
-            at -= len(done.pop().reading)
         return "".join(s.text for s in done) + kana[at:] + pending
 
     def view(self):
