@@ -25,6 +25,10 @@ from .config import LOCAL, resource_path
 from .romaji import is_alnum_run
 from .lattice import FALLBACK_COST, LatticeBuilder, add_number_edges
 
+# numpy の OpenBLAS は CPU のスレッドの数だけ作業用のメモリを確保する(20 スレッドで約 600MB)。行列計算には
+# 使わないので 1 本にする。numpy を読み込む前に決める必要がある(local_lm.py と同じ。入口によらず効くようにここでも)
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+
 log = logging.getLogger(__name__)
 
 MAX_SEG = 64          # 対応の埋め込みの数(下書きの語の数の上限)。学習と同じ
