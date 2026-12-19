@@ -269,7 +269,7 @@ namespace ExnerSetup
         bool restartMode;
         readonly Button close;
         double barTarget, barNow;
-        bool busy;
+        bool busy, upgrade;
         string workDir;
 
         public SetupWindow()
@@ -465,6 +465,9 @@ namespace ExnerSetup
         void Install()
         {
             SetNote("");
+            // 前の版の入力方式が入っていたら上書き。各アプリに読み込まれた古い DLL は再起動まで入れ替わらず、
+            // 入力方式の一覧のアイコンなども再起動（サインインし直し）で切り替わるので、上書きでは必ず再起動を勧める
+            upgrade = WasInstalled();
             string core, log;
             try
             {
@@ -543,7 +546,7 @@ namespace ExnerSetup
             if (code == 0)
             {
                 barTarget = 1;
-                if (needRestart) ShowRestart();
+                if (needRestart || upgrade) ShowRestart();
                 Show(done);
                 Cleanup(false);
             }
@@ -584,6 +587,22 @@ namespace ExnerSetup
             if (page == "restart") ShowRestart();
             if (page == "done" || page == "restart") { barTarget = 1; Show(done); }
             else if (page == "run") Show(run);
+        }
+
+        static bool WasInstalled()
+        {
+            try
+            {
+                using (var hk = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                {
+                    using (var k = hk.OpenSubKey(@"Software\ExnerIME"))
+                        if (k != null && k.GetValue("InstallDir") != null) return true;
+                    using (var k = hk.OpenSubKey(@"SOFTWARE\Microsoft\CTF\TIP\{E65CA52F-D7D2-40B8-ABA6-A7FE331EF14B}"))
+                        if (k != null) return true;
+                }
+            }
+            catch (Exception) { }
+            return false;
         }
 
         void LaunchApp()
