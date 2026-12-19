@@ -28,7 +28,7 @@ echo "==> 2. 仮想環境と依存パッケージの導入 ($VENV_DIR)"
 mkdir -p "$SHARE_DIR" "$LIBEXEC_DIR" "$IBUS_COMP_DIR" "$SHARE_DIR/models/exner-lm"
 "$PY_BIN" -m venv --system-site-packages "$VENV_DIR"
 "$VENV_DIR/bin/pip" install --upgrade pip
-"$VENV_DIR/bin/pip" install "mozcpy==0.3.0" "mecab-python3>=1.0.9" "numpy>=2.0" "onnxruntime>=1.20.1" "tokenizers>=0.21.0" "sentencepiece>=0.2.0"
+"$VENV_DIR/bin/pip" install -r "$REPO_ROOT/requirements.txt"
 
 echo "==> 3. Exner IME 本体の配置 ($SHARE_DIR/app)"
 rm -rf "$SHARE_DIR/app"

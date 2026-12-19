@@ -1,0 +1,11 @@
+#!/bin/sh
+# 古い版の入力方式と変換の常駐プロセスを止め、ログイン中の人の入力ソースとして登録する。
+APP="/Library/Input Methods/ExnerIME.app"
+pkill -f "$APP/Contents/MacOS/ExnerIME" >/dev/null 2>&1 || true
+pkill -f "exner.posix_ipc" >/dev/null 2>&1 || true
+USER_NAME="$(stat -f %Su /dev/console 2>/dev/null)"
+if [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
+  USER_ID="$(id -u "$USER_NAME")"
+  launchctl asuser "$USER_ID" sudo -u "$USER_NAME" "$APP/Contents/MacOS/ExnerIME" --register >/dev/null 2>&1 || true
+fi
+exit 0

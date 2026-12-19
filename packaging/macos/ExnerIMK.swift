@@ -1,8 +1,9 @@
 // macOS (Apple Silicon) 用 Exner IME InputMethodKit フロントエンド。
 // Xcode プロジェクト不要、swiftc 1 コマンドでビルドできる単一ファイル構成。
-// Python 側の変換デーモン(exner.posix_ipc)と ~/Library/Application Support/ExnerIME/exner.sock で通信する。
+// Python 側の変換デーモン(exner.posix_ipc、アプリに同梱)と ~/Library/Application Support/ExnerIME/exner.sock で通信する。
 
 import Cocoa
+import Carbon
 import InputMethodKit
 
 // MARK: - UNIX ドメインソケット通信 & デーモン自動起動
@@ -55,8 +56,12 @@ final class EngineSocket {
             persistentFD = fd
             return fd
         }
-        let launcher = "\(supportDir)/libexec/exner-daemon"
-        guard FileManager.default.isExecutableFile(atPath: launcher) else { return -1 }
+        // .pkg で入れた版はアプリの中 (Contents/Resources/exner-daemon)、開発用の導入は supportDir/libexec
+        let candidates = [
+            Bundle.main.resourceURL?.appendingPathComponent("exner-daemon").path,
+            "\(supportDir)/libexec/exner-daemon",
+        ].compactMap { $0 }
+        guard let launcher = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return -1 }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: launcher)
         proc.standardOutput = FileHandle.nullDevice
@@ -602,7 +607,8 @@ final class ExnerInputController: IMKInputController {
             }
             CandidatePanel.shared.render(view: view, caretRect: rect)
 
-            if allowPoll, EngineSocket.shared.request(clientID: clientID, line: "PENDING") == "1" {
+            // キーの返事と変換結果の到着が行き違うことがあるので、待ちが無くても 1 回は取りに行く
+            if allowPoll {
                 schedulePendingPoll(client: client, lastDisp: disp, gen: gen, remaining: 40)
             }
         } else {
@@ -639,6 +645,23 @@ final class ExnerInputController: IMKInputController {
 }
 
 // MARK: - エントリポイント
+
+// インストーラー (.pkg の postinstall) から「--register」で呼ばれたら、入力ソースとして登録して有効にし、すぐ終わる。
+// これで「システム設定 → キーボード → 入力ソース → ＋」の一覧に、ログアウトせずに出る。
+if CommandLine.arguments.contains("--register") {
+    let url = Bundle.main.bundleURL as CFURL
+    let st = TISRegisterInputSource(url)
+    if let list = TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource] {
+        let myID = Bundle.main.bundleIdentifier ?? "jp.exner.inputmethod.ExnerIME"
+        for src in list {
+            guard let raw = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) else { continue }
+            let sid = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+            if sid.hasPrefix(myID) { TISEnableInputSource(src) }
+        }
+    }
+    print("register: \(st)")
+    exit(st == noErr ? 0 : 1)
+}
 
 signal(SIGPIPE, SIG_IGN)
 let app = NSApplication.shared
