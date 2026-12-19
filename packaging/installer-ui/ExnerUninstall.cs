@@ -113,7 +113,7 @@ namespace ExnerSetup
         readonly Loader loader = new Loader();
         readonly TextBlock note, runNote, doneNote;
         readonly CheckBox keepDict;
-        readonly Button close;
+        readonly Button close, go;
         bool busy;
 
         public UninstallWindow(string[] args)
@@ -185,7 +185,7 @@ namespace ExnerSetup
             Canvas.SetLeft(keepBox, 0); Canvas.SetTop(keepBox, 212);
             start.Children.Add(keepBox);
 
-            var go = Theme.Pill("アンインストール", 222, 42, 14.5);
+            go = Theme.Pill("アンインストール", 222, 42, 14.5);
             go.Click += delegate { Begin(); };
             Canvas.SetLeft(go, 109); Canvas.SetTop(go, 242);
             start.Children.Add(go);
@@ -289,8 +289,10 @@ namespace ExnerSetup
             catch (Exception) { return null; }
         }
 
+        // 押したらすぐボタンを止める。終わるか、失敗・UAC を断って戻るまで、もう一度は始めない
         void Begin()
         {
+            if (busy) return;
             string uninstaller = appDir == null ? null : System.IO.Path.Combine(appDir, "unins000.exe");
             if (uninstaller == null || !File.Exists(uninstaller))
             {
@@ -299,6 +301,7 @@ namespace ExnerSetup
             }
             bool keep = keepDict.IsChecked == true;
             busy = true;
+            go.IsEnabled = false;
             close.Visibility = Visibility.Collapsed;
             Show(run);
             var th = new Thread(delegate() { Work(uninstaller, keep); }) { IsBackground = true };
@@ -339,13 +342,13 @@ namespace ExnerSetup
                 string msg = ex.NativeErrorCode == 1223
                     ? "アンインストールには管理者の許可が必要です。もう一度「アンインストール」を押してください。"
                     : "アンインストーラーを起動できませんでした: " + ex.Message;
-                Dispatcher.Invoke(new Action(delegate { busy = false; close.Visibility = Visibility.Visible; Show(start); SetError(msg); }));
+                Dispatcher.Invoke(new Action(delegate { busy = false; go.IsEnabled = true; close.Visibility = Visibility.Visible; Show(start); SetError(msg); }));
                 return;
             }
             if (File.Exists(uninstaller))
             {
                 int c = code;
-                Dispatcher.Invoke(new Action(delegate { busy = false; close.Visibility = Visibility.Visible; Show(start); SetError("アンインストールできませんでした（コード " + c + "）。"); }));
+                Dispatcher.Invoke(new Action(delegate { busy = false; go.IsEnabled = true; close.Visibility = Visibility.Visible; Show(start); SetError("アンインストールできませんでした（コード " + c + "）。"); }));
                 return;
             }
 

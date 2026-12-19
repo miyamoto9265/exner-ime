@@ -5,6 +5,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows;
@@ -32,13 +33,21 @@ namespace ExnerSetup
             Array.Copy(args, 1, rest, 0, rest.Length);
             int pre = Uninstall.Prepare(rest);
             if (pre >= 0) return pre;
+            // 「設定 → アプリ」で 2 回押されても窓は 1 つ。2 つ目は先の窓を前に出して終わる
+            var uonly = SingleInstance.Acquire("ExnerIME-Uninstall", delegate(string t) { return t == Uninstall.AppName + " のアンインストール"; });
+            if (uonly == null) return 0;
             var uapp = new Application();
             uapp.ShutdownMode = ShutdownMode.OnMainWindowClose;
             var uwin = new UninstallWindow(rest);
             foreach (var a in rest)
                 if (a.StartsWith("/preview:", StringComparison.OrdinalIgnoreCase)) uwin.Preview(a.Substring(9).ToLowerInvariant());
-            return uapp.Run(uwin);
+            int ucode = uapp.Run(uwin);
+            GC.KeepAlive(uonly);
+            return ucode;
 #else
+            // インストーラーを 2 つ同時に動かさない（2 回起動すると UAC も 2 回出る）。2 つ目は先の窓を前に出して終わる
+            var only = SingleInstance.Acquire("ExnerIME-Setup", delegate(string t) { return t.StartsWith("Exner IME ") && t.EndsWith(" セットアップ"); });
+            if (only == null) return 0;
             TempFiles.SweepOld(null);
             var app = new Application();
             app.ShutdownMode = ShutdownMode.OnMainWindowClose;
@@ -49,8 +58,40 @@ namespace ExnerSetup
                 // 自動更新（ExnerIME.exe が新しい版を取ってきて /update で起動する）: はじめの画面を飛ばしてすぐ入れる
                 if (a.Equals("/update", StringComparison.OrdinalIgnoreCase)) win.StartOnLoad();
             }
-            return app.Run(win);
+            int code = app.Run(win);
+            GC.KeepAlive(only);
+            return code;
 #endif
+        }
+    }
+
+    // 多重起動の防止。名前付きミューテックス（このサインインの中だけ）を取れなければ、先に動いている窓を前に出して null を返す
+    static class SingleInstance
+    {
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+
+        public static Mutex Acquire(string name, Func<string, bool> isOurWindow)
+        {
+            bool created;
+            var m = new Mutex(true, @"Local\" + name, out created);
+            if (created) return m;
+            m.Dispose();
+            int self = Process.GetCurrentProcess().Id;
+            foreach (var p in Process.GetProcesses())
+            {
+                try
+                {
+                    if (p.Id == self || p.MainWindowHandle == IntPtr.Zero || !isOurWindow(p.MainWindowTitle)) continue;
+                    if (IsIconic(p.MainWindowHandle)) ShowWindow(p.MainWindowHandle, 9);   // SW_RESTORE
+                    SetForegroundWindow(p.MainWindowHandle);
+                    break;
+                }
+                catch (Exception) { }
+                finally { p.Dispose(); }
+            }
+            return null;
         }
     }
 
@@ -321,7 +362,7 @@ namespace ExnerSetup
         readonly Loader loader = new Loader(), restLoader = new Loader();
         readonly Border bar = new Border();
         readonly TextBlock runNote, startNote, doneTitle, doneNote;
-        Button doneBtn, laterBtn;
+        Button doneBtn, laterBtn, installBtn;
         bool restartMode;
         readonly Button close;
         double barTarget, barNow;
@@ -387,7 +428,7 @@ namespace ExnerSetup
             Canvas.SetLeft(exnerInk, 220 - 6 - exW); Canvas.SetTop(exnerInk, 209 - exH + exH / 67);
             face.Children.Add(exnerInk);
             AddImage(face, nihongo, 220 + 6, 209 - jaH + jaDrop, jaW, jaH);
-            var installBtn = Theme.Pill("インストール", 222, 42, 14.5);
+            installBtn = Theme.Pill("インストール", 222, 42, 14.5);
             installBtn.Click += delegate { Install(); };
             Canvas.SetLeft(installBtn, 109); Canvas.SetTop(installBtn, 231);
             face.Children.Add(installBtn);
@@ -525,12 +566,27 @@ namespace ExnerSetup
             ContentRendered += delegate { Install(); };
         }
 
+        // 押したらすぐボタンを止めて「インストール中」の画面にする。中身（約 400MB）の展開は裏で行う。
+        // （以前は展開が終わるまで画面が固まり、押せたように見えないので 2 回押すと UAC が 2 回出た）
         void Install()
         {
+            if (busy) return;
+            busy = true;
+            installBtn.IsEnabled = false;
+            close.Visibility = Visibility.Collapsed;
             SetNote("");
+            runNote.Text = "準備しています…";
+            barTarget = 0.03;
+            Show(run);
             // 前の版の入力方式が入っていたら上書き。各アプリに読み込まれた古い DLL は再起動まで入れ替わらず、
             // 入力方式の一覧のアイコンなども再起動（サインインし直し）で切り替わるので、上書きでは必ず再起動を勧める
             upgrade = WasInstalled();
+            var th = new Thread(delegate() { Extract(); }) { IsBackground = true };
+            th.Start();
+        }
+
+        void Extract()
+        {
             string core, log;
             try
             {
@@ -543,34 +599,47 @@ namespace ExnerSetup
             }
             catch (Exception ex)
             {
-                SetNote("インストーラーを一時フォルダーに展開できませんでした: " + ex.Message);
+                string msg = ex.Message;
+                Dispatcher.Invoke(new Action(delegate { Fail("インストーラーを一時フォルダーに展開できませんでした: " + msg); }));
                 return;
             }
+            Dispatcher.BeginInvoke(new Action(delegate { Elevate(core, log); }));
+        }
 
+        // UAC は窓の上に出す（親の窓を渡さないと後ろに隠れることがある）
+        void Elevate(string core, string log)
+        {
+            runNote.Text = "管理者の許可を待っています…";
             Process p;
             try
             {
                 var psi = new ProcessStartInfo(core, "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /LOG=\"" + log + "\"")
                 {
-                    UseShellExecute = true, Verb = "runas", WorkingDirectory = workDir
+                    UseShellExecute = true, Verb = "runas", WorkingDirectory = workDir,
+                    ErrorDialogParentHandle = new System.Windows.Interop.WindowInteropHelper(this).Handle
                 };
                 p = Process.Start(psi);
             }
             catch (Win32Exception ex)
             {
-                SetNote(ex.NativeErrorCode == 1223
+                Fail(ex.NativeErrorCode == 1223
                     ? "インストールには管理者の許可が必要です。もう一度「インストール」を押してください。"
                     : "インストーラーを起動できませんでした: " + ex.Message);
-                Cleanup(false);
                 return;
             }
-
-            busy = true;
-            close.Visibility = Visibility.Collapsed;
-            barTarget = 0.03;
-            Show(run);
+            runNote.Text = "準備しています…";
             var th = new Thread(delegate() { Watch(p, log); }) { IsBackground = true };
             th.Start();
+        }
+
+        // 始められなかった: はじめの画面に戻し、もう一度押せるようにする
+        void Fail(string message)
+        {
+            busy = false;
+            installBtn.IsEnabled = true;
+            close.Visibility = Visibility.Visible;
+            Cleanup(false);
+            SetNote(message);
         }
 
         // Inno の記録を読んで、置いたファイルの数から進み具合を出す
@@ -617,6 +686,7 @@ namespace ExnerSetup
             }
             else
             {
+                installBtn.IsEnabled = true;
                 Show(start);
                 SetNote("インストールできませんでした（コード " + code + "）。記録: " + log);
                 Cleanup(true);
