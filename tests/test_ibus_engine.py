@@ -162,6 +162,16 @@ class IBusDaemonFrontendTest(unittest.TestCase):
         eng.do_property_activate("exner.ai", IBus.PropState.UNCHECKED)
         self.assertFalse(self.daemon.settings["ai_enabled"])
 
+    def test_feedback_opens_browser_with_version_only(self):
+        from unittest import mock
+        eng = self.im.ExnerIBusEngine()
+        _capture(eng)
+        with mock.patch.object(self.im.subprocess, "Popen") as popen:
+            eng.do_property_activate("exner.feedback", IBus.PropState.UNCHECKED)
+        args = popen.call_args[0][0]
+        self.assertEqual(args[0], "xdg-open")
+        self.assertEqual(args[1], "https://exner.jp/feedback?v=1.0.0&os=linux")
+
     def test_no_daemon_passes_keys_through(self):
         self.daemon.server.sock.close()
         os.unlink(self.sock_path)

@@ -433,6 +433,9 @@ final class ExnerInputController: IMKInputController {
         let openItem = NSMenuItem(title: "モデル・設定フォルダーを開く…", action: #selector(openSupportDir(_:)), keyEquivalent: "")
         openItem.target = self
         m.addItem(openItem)
+        let feedbackItem = NSMenuItem(title: "ご意見・不具合の報告…", action: #selector(openFeedback(_:)), keyEquivalent: "")
+        feedbackItem.target = self
+        m.addItem(feedbackItem)
         return m
     }
 
@@ -442,6 +445,14 @@ final class ExnerInputController: IMKInputController {
 
     @objc func toggleLive(_ sender: Any?) {
         _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_LIVE")
+    }
+
+    /// ご意見のページを既定のブラウザーで開くだけ (IME 自身は通信しない)。付けるのは版と OS だけで、入力した内容は付けない
+    @objc func openFeedback(_ sender: Any?) {
+        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        var c = URLComponents(string: "https://exner.jp/feedback")!
+        c.queryItems = [URLQueryItem(name: "v", value: ver), URLQueryItem(name: "os", value: "mac")]
+        if let url = c.url { NSWorkspace.shared.open(url) }
     }
 
     @objc func openSupportDir(_ sender: Any?) {

@@ -17,7 +17,7 @@ import gi
 gi.require_version("IBus", "1.0")
 from gi.repository import GLib, IBus  # noqa: E402
 
-from exner import APP_NAME  # noqa: E402
+from exner import APP_NAME, __version__  # noqa: E402
 from exner.config import LOCAL, setup_logging  # noqa: E402
 
 # Engine と同じ値(tests/test_ibus_engine.py で一致を確かめる)。
@@ -228,6 +228,23 @@ class DaemonCore:
             return None
 
 
+FEEDBACK_URL = "https://exner.jp/feedback"
+
+
+def feedback_url():
+    """ご意見のページの URL。付けるのは版と OS だけ (入力した内容は付けない)。"""
+    return f"{FEEDBACK_URL}?v={__version__}&os=linux"
+
+
+def open_feedback():
+    """既定のブラウザーで開くだけ。IME 自身は通信しない。"""
+    try:
+        subprocess.Popen(["xdg-open", feedback_url()], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        logging.exception("feedback page")
+
+
 class ExnerIBusEngine(IBus.Engine):
     __gtype_name__ = "ExnerIBusEngine"
     daemon_launcher = None  # main() で --daemon が渡されたら、常駐プロセスに頼む
@@ -279,8 +296,15 @@ class ExnerIBusEngine(IBus.Engine):
             True, True,
             IBus.PropState.CHECKED if info.get("live_conversion") else IBus.PropState.UNCHECKED, None,
         )
+        self.prop_feedback = IBus.Property.new(
+            "exner.feedback", IBus.PropType.NORMAL,
+            IBus.Text.new_from_string("ご意見・不具合の報告…"), None,
+            IBus.Text.new_from_string("ブラウザーで報告のページを開きます"),
+            True, True, IBus.PropState.UNCHECKED, None,
+        )
         self.props.append(self.prop_ai)
         self.props.append(self.prop_live)
+        self.props.append(self.prop_feedback)
 
     def _refresh_props(self):
         info = self._info()
@@ -305,6 +329,9 @@ class ExnerIBusEngine(IBus.Engine):
             self._ask(f"SET_AI\t{on}")
         elif prop_name == "exner.live":
             self._ask(f"SET_LIVE\t{on}")
+        elif prop_name == "exner.feedback":
+            open_feedback()
+            return
         self._refresh_props()
 
     def do_focus_out(self):
