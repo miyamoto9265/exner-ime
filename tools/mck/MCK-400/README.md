@@ -1,10 +1,30 @@
 # MCK-Bench 400
 
-MCK-Bench（Multi-domain Contextual Kana Conversion）は、かな入力の変換（漢字・カタカナ・かな書き）が文脈を汲めるかを測る日本語 IME のベンチマークです。この版は 400 大問・931 文です。
+**文脈を読めないと解けない、日本語かな漢字変換のベンチマーク。**
 
-- 8 ジャンル × 50 大問: chat / sns / mail / news / encyclopedia / tech / official / fiction
-- 大問は 2〜4 文（2 文 275・3 文 119・4 文 6）。同じ読みが文脈によって別の表記になる文を組にしてあり、**組の全文が 1 位で正解のときだけ 1 点**です。
-- 文はすべてこのベンチのために新しく書いたもので、全文を人（作者）が確認しています。
+MCK-Bench（Multi-domain Contextual Kana Conversion）は、日本語 IME の変換エンジンと変換モデルのための評価セットです。400 大問・931 文、8 つの分野。すべての文が、このベンチのために新しく書かれ、人の目で 1 文ずつ確かめられています。
+
+> *MCK-Bench is a benchmark for Japanese kana-to-kanji conversion (IME). 400 contrast sets / 931 items across 8 domains. Each set asks the same reading in different contexts, where the correct output differs; a set scores only if every item in it is right. All items are newly written and human-verified. A widely used dictionary-based IME (Mozc) solves 6.5% of the sets.*
+
+## なぜ作ったか
+
+日本語 IME の精度は、長いあいだ「よく出る語を当てられるか」で測られてきました。けれども実際に使っていて困るのは、読みが同じで、前に何を書いたかで答えが変わる場面です。
+
+- 「**いがい**」は、「それ**以外**なら」か「**意外**だった」か。
+- 「**でなおします**」は、「明日また**出直します**」か「こちら**で直します**」か。
+- 「**かんきょうしょう**」は、「**環境省**が発表した」か「**環境賞**を受賞した」か。
+
+どれも、読みだけを見ていては決まりません。MCK-Bench は、この「文脈で決まる変換」だけを集めました。
+
+## 3 つの特徴
+
+**1. 大問で採点する。** 同じ読みを、答えが違う 2〜4 個の文脈で出し、**全部当てたときだけ 1 点**にします。いちばんよく出る表記をいつも返す方式は、大問の片方を必ず落とすので点になりません。文脈を使えているかどうかが、そのまま点に出ます。
+
+**2. 難しく、まだ伸びしろがある。** 辞書と統計で変換する代表的な IME（Mozc）は、大問の 6.5% しか解けません。文脈を読むニューラルの変換モデルでも 76% で、上は空いています（下の基準値）。
+
+**3. 新しく書き、全部確かめた。** 文は Web や既存のコーパスから取っていません。931 文すべてを新しく書き、人が 1 文ずつ採用・編集・却下を決めました。学習データに混ざっている心配が少なく、正解に誤りが残りにくい作りです。
+
+分野は、チャット・SNS・メール・ニュース・百科・技術文書・公用文・小説の 8 つで、各 50 大問です。くだけた話し言葉から条文まで、同じ物差しで測れます。
 
 ## 大問の型
 | 型 | 大問 | 例 |
@@ -14,7 +34,7 @@ MCK-Bench（Multi-domain Contextual Kana Conversion）は、かな入力の変�
 | 複合語（部品が同じ読み） | 26 | 環境省／環境賞、使用上／仕様上 |
 | 活用・口語（活用形や口語と同じ読みの名詞） | 17 | 拭こう／不幸、金ない／（事故になり）かねない |
 
-区切り・複合語・活用/口語の 3 つは、IME を実際に使っていて外れた例から立てた型です。
+区切り・複合語・活用/口語の 3 つは、IME を毎日使っていて実際に外れた例から立てた型です。同音異義語だけを追うベンチでは見えない失敗を拾います。
 
 ## 形式（items.jsonl、1 行 1 文）
 ```
@@ -52,6 +72,13 @@ python score.py items.jsonl predictions.jsonl [--json out.json]
 Exner LM は Exner IME 1.0 に入っている変換モデルで、アプリと同じ onnxruntime の経路で測った値です。
 
 Mozc は mozc_emacs_helper に読みを打ち、スペースで変換した 1 位（pred_mozc.jsonl）。読みに英字が入る 3 文は打ち方が決まらないため変換できず、不正解に数えています。
+
+## 使い方
+```python
+from datasets import load_dataset
+ds = load_dataset("xoughn/mck-bench", split="test")
+```
+各文の `reading` を変換し（文脈ありの条件では `context` を前置きにして）、1 位から順に `candidates` に入れた jsonl を作って `score.py` に渡します。結果を載せたい方は、Community タブからお知らせください。
 
 ## 既知の限界
 - 400 大問はすべて公開で、秘匿版はまだありません。
