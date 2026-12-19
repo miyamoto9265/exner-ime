@@ -47,9 +47,14 @@ def sha256(path):
     return h.hexdigest()
 
 
-def aws(*args, capture=False):
-    r = subprocess.run(["aws", *args], check=not capture, capture_output=capture, text=True)
-    return r
+def aws(*args, capture=False, tries=3):
+    """aws CLI を呼ぶ。大きいファイルの s3 cp は 1 回目に失敗することがあったので、3 回まで試す。"""
+    for i in range(tries):
+        r = subprocess.run(["aws", *args], capture_output=capture, text=True)
+        if r.returncode == 0 or capture:
+            return r
+        print(f"aws {args[0]} {args[1]} が失敗（{i + 1} 回目）", file=sys.stderr)
+    raise SystemExit(f"aws {' '.join(args[:2])} が {tries} 回とも失敗しました")
 
 
 def main():
