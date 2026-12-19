@@ -232,6 +232,8 @@ class Engine:
             if cmd == "MODE":  # 日本語入力がオンか(入力方式が Windows のタスクバーの「あ/A」に知らせる)
                 return "1" if self.enabled else "0"
             if cmd == "SETMODE":  # タスクバーの「あ/A」を押されたなど、Windows の側でオン/オフが変わった
+                if parts[1:2] == ["1"]:
+                    exner_lm.touch()
                 self.set_enabled(parts[1:2] == ["1"])
                 return "OK"
             if cmd == "STATE":
@@ -241,6 +243,8 @@ class Engine:
                     self.rect = tuple(int(v) for v in parts[1:5])
                     self.on_change("view")
                 return "OK"
+            if cmd == "FOCUS":
+                exner_lm.touch()  # 入力欄に移った: 打ち始める前に、手放したモデルを裏で読み直し始める
             if cmd in ("FOCUS", "ENDED"):
                 if client == self.client and not self.composing():
                     # 組み立ての直後に別の入力欄へ移った: ここまでで組み立ては終わり

@@ -18,6 +18,8 @@ from .ui import CandidateWindow, ModeFlash, SettingsWindow
 log = logging.getLogger(__name__)
 MUTEX_NAME = "ExnerIMESingleInstance"
 CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_UPDATE, CMD_LIVE, CMD_FEEDBACK, CMD_QUIT = 1, 2, 3, 4, 5, 6, 9
+# 更新を確かめられなかったとき(つながらない・サーバーが答えないなど、原因は分けない)
+UPDATE_FAILED = "確かめられませんでした。時間をおいてもう一度お試しください。"
 UPDATE_EVERY = 20 * 3600  # 新しい版を確かめる間隔(秒)。起動のたびではなく 1 日 1 回くらい
 POLL_MS = 1000  # 念のための見回りの間隔。ふだんは WakeQueue が知らせた時だけ動く
 
@@ -161,11 +163,14 @@ class App:
             self.settings_window.win.lift()
             self.settings_window.win.focus_force()
             return
+        if self.update_state in (UPDATE_FAILED, "最新の版です"):  # 前に開いたときの結果は残さない
+            self.update_state = ""
         self.settings_window = SettingsWindow(self.root, self, welcome)
 
     # ---- 更新(通信は updater.py だけ)
     def maybe_check_update(self, force=False):
-        self.root.after(3600_000, self.maybe_check_update)
+        if not force:  # 「今すぐ確かめる」のたびに 1 時間ごとの確認を増やさない
+            self.root.after(3600_000, self.maybe_check_update)
         if not force and (not self.settings["update_check"]
                           or time.time() - (self.settings["update_checked_at"] or 0) < UPDATE_EVERY):
             return
@@ -177,7 +182,7 @@ class App:
             try:
                 self.queue.put(("update", updater.check()))
             except OSError:
-                self.queue.put(("update_state", "確かめられませんでした（インターネットにつながっていないかもしれません）"))
+                self.queue.put(("update_state", UPDATE_FAILED))
         threading.Thread(target=run, daemon=True, name="update-check").start()
 
     def on_update_found(self, info):
@@ -234,6 +239,8 @@ def main():
         return
     if not win32.single_instance(MUTEX_NAME):
         return  # 入力方式から何度か起動されることがあるので、黙って終わる
+    if not win32.run_at_full_speed():
+        log.info("could not turn off power throttling")
     try:
         App().run()
     except Exception:

@@ -406,6 +406,27 @@ def single_instance(name):
     return ctypes.get_last_error() != 183  # ERROR_ALREADY_EXISTS
 
 
+class PROCESS_POWER_THROTTLING_STATE(ctypes.Structure):
+    _fields_ = [("Version", wintypes.ULONG), ("ControlMask", wintypes.ULONG), ("StateMask", wintypes.ULONG)]
+
+
+def run_at_full_speed():
+    """Windows に、このプロセスを省電力(EcoQoS)扱いにしないよう伝える。
+    ExnerIME.exe は前面の窓を持たないので、P コアと E コアのある CPU では E コアに回されていた。
+    i5-14600K で変換 1 回の中央値 59.1 → 27.1ms(P コア固定の 25.7ms とほぼ同じ、2026-12-20)。
+    コアの指定(affinity)は変えない。対応していない Windows では何もしない。"""
+    try:
+        kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+        kernel32.SetProcessInformation.restype = wintypes.BOOL
+        kernel32.SetProcessInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
+        st = PROCESS_POWER_THROTTLING_STATE(1, 0x1, 0)  # 版 1、EXECUTION_SPEED を、オフに
+        ok = kernel32.SetProcessInformation(kernel32.GetCurrentProcess(), 4,  # ProcessPowerThrottling
+                                            ctypes.byref(st), ctypes.sizeof(st))
+        return bool(ok)
+    except (AttributeError, OSError):
+        return False
+
+
 def message_box(text, title, flags=0x40):
     user32.MessageBoxW(None, text, title, flags)
 

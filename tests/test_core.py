@@ -233,6 +233,18 @@ class EngineTest(unittest.TestCase):
         self.assertEqual((self.app.doc, self.app.comp), ("テスト", ""))
         self.assertEqual(self.e.context, "テスト")
 
+    def test_focus_and_mode_on_start_reloading_the_model(self):
+        """入力欄に移ったとき・日本語入力をオンにしたときに、手放したモデルの読み直しを始める(打ち始めより前に)。"""
+        calls, saved = [], engine_mod.exner_lm.touch
+        engine_mod.exner_lm.touch = lambda: calls.append(1)
+        try:
+            self.e.handle("1:1", "FOCUS")
+            self.e.handle("1:1", "SETMODE\t0")
+            self.e.handle("1:1", "SETMODE\t1")
+        finally:
+            engine_mod.exner_lm.touch = saved
+        self.assertEqual(len(calls), 2)
+
     def test_escape_clears_composition(self):
         self.app.type("abc")
         self.app.key(0x1B)
