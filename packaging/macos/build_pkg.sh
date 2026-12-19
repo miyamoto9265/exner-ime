@@ -9,7 +9,8 @@
 # 利用者の Mac に Python・Homebrew・Xcode は要らない。
 #
 # 使い方 (Mac で): packaging/macos/build_pkg.sh [--exner-lm DIR]
-#   --exner-lm DIR  Exner LM (model.int8.onnx・tokenizer.json・exner-lm.json) を同梱する (既定は同梱しない)
+#   --exner-lm DIR  同梱する Exner LM (model.int8.onnx・tokenizer.json・exner-lm.json) の場所。
+#                   既定は models/exner-lm。無ければ同梱せずに作る (Mozc の辞書と並べ替えモデルで動く)
 # 署名 (任意): 環境変数 EXNER_APP_SIGN_ID (Developer ID Application) と EXNER_PKG_SIGN_ID (Developer ID Installer)
 #   があればそれで署名する。無ければアプリは ad-hoc 署名、.pkg は署名なし。
 # 前提: macOS (arm64)・Xcode Command Line Tools (swiftc, pkgbuild, productbuild)・uv・インターネット
@@ -17,7 +18,7 @@ set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PY_VERSION="${EXNER_PY_VERSION:-3.12}"
-EXNER_LM_DIR=""
+EXNER_LM_DIR="$REPO_ROOT/models/exner-lm"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --exner-lm) EXNER_LM_DIR="$2"; shift 2 ;;
@@ -68,10 +69,13 @@ if [ -f "$REPO_ROOT/models/lm/model.onnx" ]; then
 else
   echo "    注意: models/lm (同梱の並べ替えモデル) がないので入れません (Mozc の辞書変換だけで動きます)"
 fi
-if [ -n "$EXNER_LM_DIR" ]; then
+if [ -f "$EXNER_LM_DIR/exner-lm.json" ]; then
+  echo "    Exner LM を同梱します ($EXNER_LM_DIR)"
   mkdir -p "$RES/app/models/exner-lm"
   cp "$EXNER_LM_DIR"/{model.int8.onnx,tokenizer.json,exner-lm.json} "$RES/app/models/exner-lm/"
   [ -f "$EXNER_LM_DIR/LICENSE.txt" ] && cp "$EXNER_LM_DIR/LICENSE.txt" "$RES/app/models/exner-lm/"
+else
+  echo "    注意: Exner LM ($EXNER_LM_DIR) がないので入れません"
 fi
 "$PY" -m compileall -q "$RES/app/src" "$RES/python/lib" >/dev/null || true
 

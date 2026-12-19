@@ -12,13 +12,14 @@
 # ディストリビューションの Python の版 (Ubuntu 22.04 の 3.10 など) に左右されない。
 #
 # 使い方: packaging/linux/build_deb.sh [--exner-lm DIR]
-#   --exner-lm DIR  Exner LM (model.int8.onnx・tokenizer.json・exner-lm.json) を同梱する (既定は同梱しない)
+#   --exner-lm DIR  同梱する Exner LM (model.int8.onnx・tokenizer.json・exner-lm.json) の場所。
+#                   既定は models/exner-lm。無ければ同梱せずに作る (Mozc の辞書と並べ替えモデルで動く)
 # 前提: uv・dpkg-deb・インターネット (Python と PyPI の部品の取得)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PY_VERSION="${EXNER_PY_VERSION:-3.12}"
-EXNER_LM_DIR=""
+EXNER_LM_DIR="$REPO_ROOT/models/exner-lm"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --exner-lm) EXNER_LM_DIR="$2"; shift 2 ;;
@@ -66,13 +67,13 @@ if [ -f "$REPO_ROOT/models/lm/model.onnx" ]; then
 else
   echo "    注意: models/lm (同梱の並べ替えモデル) がないので入れません (Mozc の辞書変換だけで動きます)"
 fi
-if [ -n "$EXNER_LM_DIR" ]; then
-  for f in model.int8.onnx tokenizer.json exner-lm.json; do
-    [ -f "$EXNER_LM_DIR/$f" ] || { echo "エラー: $EXNER_LM_DIR/$f がありません" >&2; exit 1; }
-  done
+if [ -f "$EXNER_LM_DIR/exner-lm.json" ]; then
+  echo "    Exner LM を同梱します ($EXNER_LM_DIR)"
   mkdir -p "$LIB/app/models/exner-lm"
   cp "$EXNER_LM_DIR"/{model.int8.onnx,tokenizer.json,exner-lm.json} "$LIB/app/models/exner-lm/"
   [ -f "$EXNER_LM_DIR/LICENSE.txt" ] && cp "$EXNER_LM_DIR/LICENSE.txt" "$LIB/app/models/exner-lm/"
+else
+  echo "    注意: Exner LM ($EXNER_LM_DIR) がないので入れません"
 fi
 # 同梱の Python で一度コンパイルしておく (初回の起動を速くする。消すときは postrm で一緒に消える)
 "$PY" -m compileall -q "$LIB/app/src" "$LIB/python/lib" >/dev/null || true

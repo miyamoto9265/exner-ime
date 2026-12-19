@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-  <title>Exner 日本語入力 __VERSION__</title>
-  <welcome file="welcome.html" mime-type="text/html"/>
+  <title>Exner IME __VERSION__</title>
   <conclusion file="conclusion.html" mime-type="text/html"/>
   <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
   <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>

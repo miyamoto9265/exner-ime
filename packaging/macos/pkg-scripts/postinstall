@@ -7,5 +7,10 @@ USER_NAME="$(stat -f %Su /dev/console 2>/dev/null)"
 if [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
   USER_ID="$(id -u "$USER_NAME")"
   launchctl asuser "$USER_ID" sudo -u "$USER_NAME" "$APP/Contents/MacOS/ExnerIME" --register >/dev/null 2>&1 || true
+  # macOS は他社の入力方式をアプリから有効にするのを受け付けないことがある (macOS 27 で確認) ので、
+  # 「テキスト入力」の設定を開いて、＋ で Exner IME を足してもらう
+  if ! launchctl asuser "$USER_ID" sudo -u "$USER_NAME" defaults read com.apple.HIToolbox AppleEnabledInputSources 2>/dev/null | grep -q "jp.exner.inputmethod.ExnerIME"; then
+    launchctl asuser "$USER_ID" sudo -u "$USER_NAME" open "x-apple.systempreferences:com.apple.Keyboard-Settings.extension" >/dev/null 2>&1 || true
+  fi
 fi
 exit 0
