@@ -355,11 +355,11 @@ namespace ExnerSetup
             Canvas.SetLeft(installBtn, 109); Canvas.SetTop(installBtn, 231);
             face.Children.Add(installBtn);
             var footInner = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
-            var licBtn = Theme.Link("ライセンス", Theme.Sub);
+            var licBtn = Theme.Link("ライセンス", Theme.Ink);
             ((TextBlock)licBtn.Content).FontSize = 11;
             licBtn.Click += delegate { license.Visibility = Visibility.Visible; };
             footInner.Children.Add(licBtn);
-            var ver = new TextBlock { Text = "v" + version, FontSize = 11, Foreground = Hex("#8A9099"), FontFamily = new FontFamily("Segoe UI, Yu Gothic UI"), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            var ver = new TextBlock { Text = "v" + version, FontSize = 11, Foreground = Theme.Ink, FontFamily = new FontFamily("Segoe UI, Yu Gothic UI"), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             footInner.Children.Add(ver);
             var footBox = new Grid { Width = 440 };
             footBox.Children.Add(footInner);
@@ -381,7 +381,7 @@ namespace ExnerSetup
             bar.Width = 0; bar.Height = 4; bar.CornerRadius = new CornerRadius(2); bar.Background = Theme.Gradient(); bar.HorizontalAlignment = HorizontalAlignment.Left;
             track.Child = bar;
             run.Children.Add(track);
-            runNote = Theme.Label("準備しています…", 11, Theme.Faint, FontWeights.Normal);
+            runNote = Theme.Label("準備しています…", 11, Theme.Ink, FontWeights.Normal);
             runNote.Margin = new Thickness(0, 9, 0, 0);
             run.Children.Add(runNote);
 
@@ -394,7 +394,7 @@ namespace ExnerSetup
             done.Children.Add(restLoader);
             doneTitle = Theme.Label("準備ができました", 18, Theme.Ink, FontWeights.Bold);
             done.Children.Add(doneTitle);
-            doneNote = Theme.Label("Win ＋ Space で入力方法を切り替えて、\n" + AppName + " を選んでください。", 11.5, Theme.Sub, FontWeights.Normal);
+            doneNote = Theme.Label("Win ＋ Space で入力方法を切り替えて、\n" + AppName + " を選んでください。", 11.5, Theme.Ink, FontWeights.Normal);
             doneNote.Margin = new Thickness(0, 8, 0, 0);
             doneNote.LineHeight = 18;
             done.Children.Add(doneNote);
@@ -407,7 +407,7 @@ namespace ExnerSetup
             };
             done.Children.Add(doneBtn);
             // 再起動が要るときだけ出す
-            laterBtn = Theme.Link("あとで", Theme.Sub);
+            laterBtn = Theme.Link("あとで", Theme.Ink);
             ((TextBlock)laterBtn.Content).FontSize = 11;
             laterBtn.Margin = new Thickness(0, 12, 0, 0);
             laterBtn.Visibility = Visibility.Collapsed;
@@ -428,7 +428,7 @@ namespace ExnerSetup
             lic.Children.Add(new ScrollViewer
             {
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Content = new TextBlock { Text = Theme.Text("License.txt"), FontSize = 11, Foreground = Theme.Sub, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Yu Gothic UI") }
+                Content = new TextBlock { Text = Theme.Text("License.txt"), FontSize = 11, Foreground = Theme.Ink, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Yu Gothic UI") }
             });
             license.Children.Add(lic);
 

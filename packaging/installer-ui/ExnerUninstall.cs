@@ -167,7 +167,7 @@ namespace ExnerSetup
             Canvas.SetLeft(ja, 220 + 5); Canvas.SetTop(ja, base_ - jaH + jaH * 5 / 73);
             start.Children.Add(ja);
 
-            note = Theme.Label(AppName + " と、モデル・設定・覚えた変換をこのパソコンから削除します。", 11.5, Theme.Sub, FontWeights.Normal);
+            note = Theme.Label(AppName + " と、モデル・設定・覚えた変換をこのパソコンから削除します。", 11.5, Theme.Ink, FontWeights.Normal);
             note.TextWrapping = TextWrapping.Wrap;
             note.Width = 392;
             Canvas.SetLeft(note, 24); Canvas.SetTop(note, 184);
@@ -175,7 +175,7 @@ namespace ExnerSetup
 
             keepDict = new CheckBox
             {
-                Content = new TextBlock { Text = "ユーザー辞書を残す", FontSize = 11.5, Foreground = Theme.Sub },
+                Content = new TextBlock { Text = "ユーザー辞書を残す", FontSize = 11.5, Foreground = Theme.Ink },
                 IsChecked = false, VerticalContentAlignment = VerticalAlignment.Center, Cursor = Cursors.Hand
             };
             var keepBox = new Grid { Width = 440 };
@@ -189,7 +189,7 @@ namespace ExnerSetup
             Canvas.SetLeft(go, 109); Canvas.SetTop(go, 242);
             start.Children.Add(go);
 
-            var cancel = Theme.Link("キャンセル", Theme.Sub);
+            var cancel = Theme.Link("キャンセル", Theme.Ink);
             ((TextBlock)cancel.Content).FontSize = 11;
             cancel.Click += delegate { Close(); };
             var cancelBox = new Grid { Width = 440 };
@@ -203,14 +203,16 @@ namespace ExnerSetup
             loader.HorizontalAlignment = HorizontalAlignment.Center;
             run.Children.Add(loader);
             run.Children.Add(Theme.Label("アンインストール中", 15, Theme.Ink, FontWeights.Bold));
-            runNote = Theme.Label("準備しています…", 11, Theme.Faint, FontWeights.Normal);
+            runNote = Theme.Label("準備しています…", 11, Theme.Ink, FontWeights.Normal);
             runNote.Margin = new Thickness(0, 12, 0, 0);
             run.Children.Add(runNote);
 
             // 完了
             done.VerticalAlignment = VerticalAlignment.Center;
             done.Children.Add(Theme.Label("アンインストールが完了しました", 18, Theme.Ink, FontWeights.Bold));
-            doneNote = Theme.Label(AppName + " をご利用いただき、ありがとうございました。", 11.5, Theme.Sub, FontWeights.Normal);
+            // あいさつ文は出さない。残した辞書の場所や、消せなかったものがあるときだけ出す
+            doneNote = Theme.Label("", 11.5, Theme.Ink, FontWeights.Normal);
+            doneNote.Visibility = Visibility.Collapsed;
             doneNote.Margin = new Thickness(24, 10, 24, 0);
             doneNote.TextWrapping = TextWrapping.Wrap;
             done.Children.Add(doneNote);
@@ -355,6 +357,7 @@ namespace ExnerSetup
             {
                 busy = false;
                 close.Visibility = Visibility.Visible;
+                if (failed > 0 || keep) doneNote.Visibility = Visibility.Visible;
                 if (failed > 0) doneNote.Text = "一部のファイルは使用中のため削除できませんでした。パソコンの再起動後に、次のフォルダーを削除してください。\n" + localDir;
                 else if (keep) doneNote.Text = "ユーザー辞書は次の場所に残しました。\n" + System.IO.Path.Combine(roamingDir, Uninstall.KeepFile);
                 Show(done);
