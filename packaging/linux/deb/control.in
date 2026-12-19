@@ -1,0 +1,13 @@
+Package: exner-ime
+Version: __VERSION__
+Architecture: __ARCH__
+Maintainer: xoughn <https://exner.jp>
+Installed-Size: __SIZE__
+Depends: ibus (>= 1.5), python3 (>= 3.8), python3-gi, gir1.2-ibus-1.0, libc6 (>= 2.28)
+Section: utils
+Priority: optional
+Homepage: https://exner.jp
+Description: Exner IME - context-aware Japanese input method (IBus)
+ Exner 日本語入力。かな漢字変換の候補を Mozc の辞書から作り、
+ どれを選ぶかを変換モデル Exner LM が前後の文脈を読んで決める。
+ 変換は端末の中 (CPU) だけで行い、入力した文章を外部に送らない。

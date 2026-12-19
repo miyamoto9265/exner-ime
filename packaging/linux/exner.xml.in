@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<component>
+  <name>jp.exner.IBus.ExnerIME</name>
+  <description>Exner IME Input Method</description>
+  <exec>__EXNER_LIBEXEC__/exner-ibus-launcher --ibus</exec>
+  <version>1.0.0</version>
+  <author>xoughn</author>
+  <license>MIT</license>
+  <homepage>https://exner.jp</homepage>
+  <textdomain>exner-ime</textdomain>
+  <engines>
+    <engine>
+      <name>exner</name>
+      <language>ja</language>
+      <license>MIT</license>
+      <author>xoughn</author>
+      <icon>__EXNER_ICON__</icon>
+      <layout>default</layout>
+      <longname>Exner IME</longname>
+      <description>文脈で選ぶ日本語入力</description>
+      <rank>80</rank>
+    </engine>
+  </engines>
+</component>

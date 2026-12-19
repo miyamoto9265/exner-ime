@@ -1,14 +1,15 @@
-"""Werni(推敲方式)で変換する。学習は研究用リポジトリ(非公開)、ここは変換だけ(torch は使わない)。
+"""Exner LM(推敲方式)で変換する。学習は研究用リポジトリ(非公開)、ここは変換だけ(torch は使わない)。
 
 Mozc の第1候補(下書き)と読みを encoder(ModernBERT-Ja)に読ませ、Mozc の辞書のラティスの全部の辺に点数を付けて、
-点数の合計がいちばん高い道筋を選ぶ。encoder と辺の採点は ONNX(研究用リポジトリの export_werni.py で作る)で、
+点数の合計がいちばん高い道筋を選ぶ。encoder と辺の採点は ONNX(研究用リポジトリで作る)で、
 GPU があれば DirectML、無ければ CPU で動かす。文節の候補は、同じ点数から文節の区間の中の上位の道筋として出す
 (encoder は 1 回の変換で 1 回しか動かさない)。
 
-モデルの場所(上から順に探す): 環境変数 EXNER_WERNI、%LOCALAPPDATA%\\Exner IME\\models\\werni、同梱の models\\werni。
-  model.int8.onnx(CPU 用。無ければ model.onnx)、GPU なら model.fp16.onnx か model.onnx、tokenizer.json、werni.json、blind.json
-モデルはアプリと別のファイルにしておく(ライセンスが別。インストーラーには入れない)。
+モデルの場所(上から順に探す): 環境変数 EXNER_LM、%LOCALAPPDATA%\\Exner IME\\models\\exner-lm、同梱の models\\exner-lm。
+  model.int8.onnx(CPU 用。無ければ model.onnx)、GPU なら model.fp16.onnx か model.onnx、tokenizer.json、exner-lm.json、blind.json
+モデルはインストーラーに同梱する(models\\exner-lm、CPU 用の int8 だけ)。%LOCALAPPDATA% に置いたものは差し替え用として優先する。
 """
+import gc
 import json
 import logging
 import math
@@ -21,7 +22,12 @@ import MeCab
 
 from . import converter as converter_mod
 from .config import LOCAL, resource_path
+from .romaji import is_alnum_run
 from .lattice import FALLBACK_COST, LatticeBuilder, add_number_edges
+
+# numpy の OpenBLAS は CPU のスレッドの数だけ作業用のメモリを確保する(20 スレッドで約 600MB)。行列計算には
+# 使わないので 1 本にする。numpy を読み込む前に決める必要がある(local_lm.py と同じ。入口によらず効くようにここでも)
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 log = logging.getLogger(__name__)
 
@@ -29,11 +35,12 @@ MAX_SEG = 64          # 対応の埋め込みの数(下書きの語の数の上�
 MAX_WORD_TOKENS = 8   # 表記のベクトルに使うトークンの数の上限。学習と同じ
 KBEST = 8             # 文節ごとにモデルの点数で並べる候補の数
 PUNCT = "、。！？ー・「」（）"
+USER_COST = 5000      # 登録した語を網に足すとき、同じ区間に辞書の語が無ければ使うコスト
 
 
 def model_dir():
-    for d in (os.environ.get("EXNER_WERNI"), os.path.join(LOCAL, "models", "werni"), resource_path("models", "werni")):
-        if d and os.path.exists(os.path.join(d, "werni.json")):
+    for d in (os.environ.get("EXNER_LM"), os.path.join(LOCAL, "models", "exner-lm"), resource_path("models", "exner-lm")):
+        if d and os.path.exists(os.path.join(d, "exner-lm.json")):
             return d
     return None
 
@@ -101,7 +108,7 @@ class Analysis:
         bounds, prev = [], ""
         for s, e, w in self.path:
             glue = self.reading[s:e] in converter_mod.FUNCTION_WORDS and is_kana(w)
-            glue = glue or (w.isascii() and prev.isascii() and w.isalnum() and prev.isalnum())  # 2024 や ABC は 1 つに
+            glue = glue or (is_alnum_run(w) and is_alnum_run(prev))  # 2024 や ABC・ＡＢＣ は 1 つに
             if bounds and glue:
                 bounds[-1] = (bounds[-1][0], e)
             else:
@@ -110,13 +117,13 @@ class Analysis:
         return bounds or [(0, len(self.reading))]
 
 
-class Werni:
+class ExnerLM:
     def __init__(self, directory, device="auto"):
         import numpy as np
         import onnxruntime as ort
         from tokenizers import Tokenizer
         self.np = np
-        with open(os.path.join(directory, "werni.json"), encoding="utf-8") as f:
+        with open(os.path.join(directory, "exner-lm.json"), encoding="utf-8") as f:
             cfg = json.load(f)
         self.cfg, self.name = cfg, cfg.get("name", os.path.basename(directory))
         self.ctx_tokens, self.ctx_chars = cfg["ctx_tokens"], cfg["ctx_chars"]
@@ -124,7 +131,7 @@ class Werni:
         self.cls, self.sep, self.pad, self.unk = cfg["cls"], cfg["sep"], cfg["pad"], cfg["unk"]
         self.cost_scale = math.exp(cfg["cost_scale"])
         self.fallback_bias, self.draft_bias = cfg["fallback_bias"], cfg["draft_bias"]
-        # 学習で一度も見ていない「読み→表記」の組(tools/make_werni_blind.py)。その辺の点数はモデルに任せない
+        # 学習で一度も見ていない「読み→表記」の組(研究用リポジトリで作る)。その辺の点数はモデルに任せない
         self.blind = set()
         if os.path.exists(os.path.join(directory, "blind.json")):
             with open(os.path.join(directory, "blind.json"), encoding="utf-8") as f:
@@ -134,11 +141,14 @@ class Werni:
         self.tok.no_truncation()
         self.ids_cache = OrderedDict()
         self.lattice = LatticeBuilder()
-        self.tagger = MeCab.Tagger("-d " + converter_mod._dict_dir().replace("\\", "\\\\") + " -r " + os.devnull)
+        self.tagger = converter_mod.tagger()
         self.lock = threading.Lock()   # MeCab と ONNX の実行を 1 本ずつにする
         self.cache = OrderedDict()     # (文脈, 読み) → Analysis
         ort.disable_telemetry_events() if hasattr(ort, "disable_telemetry_events") else None
+        self.ort, self.directory, self.device = ort, directory, device
         self.session, self.provider = self.open(ort, directory, device)
+        self.last_used = time.monotonic()
+        self.reloading = False
         t = time.monotonic()
         self.analyze("", "きょうはいいてんきです")  # 最初の 1 回は遅いので、読み込みのうちに済ませる
         self.warmup_ms = round((time.monotonic() - t) * 1000)
@@ -162,16 +172,56 @@ class Werni:
                 opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
             if provider == "CPUExecutionProvider":
                 opts.intra_op_num_threads = min(8, max(1, (os.cpu_count() or 2) // 2))
+                # アリーナ(使い終えた作業用メモリを返さずにため込む仕組み)を使わない。常駐のプライベートメモリが
+                # 約 900MB → 約 430MB。短い読みの中央値は 16.5 → 17.7ms、1 位の結果は同じ(2026-12-20 PC、262 入力)
+                opts.enable_cpu_mem_arena = False
             try:
                 s = ort.InferenceSession(path, opts, providers=[provider] if provider == "CPUExecutionProvider"
                                          else [provider, "CPUExecutionProvider"])
                 if s.get_providers()[0] == provider:
                     return s, provider
             except Exception:
-                log.exception("could not start Werni on %s", provider)
-        raise RuntimeError("Werni のモデルを読み込めませんでした")
+                log.exception("could not start Exner LM on %s", provider)
+        raise RuntimeError("Exner LM のモデルを読み込めませんでした")
 
-    # ---- 入力の組み立て(tools/train_werni.py の Collator と同じ並べ方)
+    # ---- しばらく使わないときに手放す(メモリを返す)
+    def ensure(self):
+        """セッションが無ければ読み直す。self.lock を持って呼ぶ。"""
+        self.last_used = time.monotonic()
+        if self.session is None:
+            t = time.monotonic()
+            self.session, self.provider = self.open(self.ort, self.directory, self.device)
+            log.info("Exner LM reloaded (%d ms)", (time.monotonic() - t) * 1000)
+
+    def release_if_idle(self, idle_seconds):
+        """idle_seconds の間使っていなければセッションを手放す。手放したら True。"""
+        if self.session is None or time.monotonic() - self.last_used < idle_seconds:
+            return False
+        with self.lock:
+            if self.session is None or time.monotonic() - self.last_used < idle_seconds:
+                return False
+            self.session = None
+        gc.collect()
+        log.info("Exner LM released after %d s idle", idle_seconds)
+        return True
+
+    def touch(self):
+        """キーが来た: 手放していれば裏で読み直し始める(変換キーを押すまでに読み終わるように)。"""
+        self.last_used = time.monotonic()
+        if self.session is None and not self.reloading:
+            self.reloading = True
+            threading.Thread(target=self.preload, daemon=True, name="exner-lm-reload").start()
+
+    def preload(self):
+        try:
+            with self.lock:
+                self.ensure()
+        except Exception:
+            log.exception("could not reload Exner LM")
+        finally:
+            self.reloading = False
+
+    # ---- 入力の組み立て(学習と同じ並べ方)
     def ids(self, s):
         v = self.ids_cache.get(s)
         if v is None:
@@ -193,10 +243,29 @@ class Werni:
             node = node.next
         return segs
 
-    def score(self, context, reading):
-        """読み 1 つ(分けた断片)の (辺, 点数)。"""
+    def score(self, context, reading, extra=(), bonus=0.0):
+        """読み 1 つ(分けた断片)の (辺, 点数)。extra: 網に足す登録した語 [(読み, 表記)]。
+        bonus: 足した語の辺に上乗せする点数(モデルが学習で見ていない語は低く出やすいので)。"""
         np = self.np
         edges = add_number_edges(self.lattice.build(reading))
+        user = set()
+        if extra:
+            have = {(s, e, w) for s, e, w, _ in edges}
+            span_cost = {}
+            for s, e, _, c in edges:
+                if c < FALLBACK_COST:
+                    span_cost[(s, e)] = min(c, span_cost.get((s, e), c))
+            for r, w in extra:
+                at = reading.find(r)
+                while at >= 0:
+                    key = (at, at + len(r), w)
+                    if key not in have:
+                        # 同じ区間のいちばん安い語と同じコストにする(コストで不利にも有利にもしない)
+                        edges.append(key + (span_cost.get(key[:2], USER_COST),))
+                        have.add(key)
+                    user.add(key)
+                    at = reading.find(r, at + 1)
+            edges.sort()
         draft = self.draft(reading)
         ctx = self.ids(context)[-self.ctx_tokens:] if context else []
         seq = [self.cls] + ctx + [self.sep]
@@ -243,6 +312,8 @@ class Werni:
             "input_ids": np.array([seq], np.int64), "align": np.array([align], np.int64),
             "edge_s": es, "edge_e": ee, "word_ids": word_ids, "word_mask": word_mask, "edge_w": ew})[0]
         nocost = raw.astype(np.float32) * free + self.fallback_bias * fb + self.draft_bias * dr
+        if user and bonus:
+            nocost = nocost + np.array([bonus if (s, e, w) in user else 0.0 for s, e, w, _ in edges], np.float32)
         self.lift_blind(reading, edges, nocost, in_draft)
         return edges, (nocost - self.cost_scale * cost / 1000) * free
 
@@ -282,20 +353,23 @@ class Werni:
         out.append(reading[start:])
         return out
 
-    def analyze(self, context, reading):
-        """長い読みは断片に分け、前から順に 1 位で確定して文脈に足しながら採点する。"""
+    def analyze(self, context, reading, extra=(), bonus=0.0):
+        """長い読みは断片に分け、前から順に 1 位で確定して文脈に足しながら採点する。
+        extra・bonus: 網に足す登録した語と上乗せ(score)。"""
         context = context[-self.ctx_chars:] if self.ctx_chars else ""
-        key = (context, reading)
+        extra = tuple(sorted((r, w) for r, w in extra if r in reading))
+        key = (context, reading, extra, bonus)
         with self.lock:
             an = self.cache.get(key)
             if an is not None:
                 self.cache.move_to_end(key)
                 return an
+            self.ensure()
             edges, scores, head, base = [], [], "", 0
             for part in self.chunks(reading):
                 if not part:
                     continue
-                e, sc = self.score(context + head, part)
+                e, sc = self.score(context + head, part, extra, bonus)
                 part_an = Analysis(part, e, sc)
                 head += part_an.text()
                 edges += [(s + base, t + base, w, c) for s, t, w, c in e]
@@ -307,12 +381,12 @@ class Werni:
                 self.cache.popitem(last=False)
             return an
 
-    def convert(self, mozc, context, readings, auto=True):
+    def convert(self, mozc, context, readings, auto=True, extra=(), bonus=0.0):
         """engine 用。([(読み, [候補...])], [{候補: 確率}]) を返す。
         候補の先頭は Mozc の 1 位のままにして、確率を別に返す(engine が確率の順に並べ替え、Mozc の 1 位から
         動いたかどうかを記録する)。モデルの点数で並べた候補の後ろに、Mozc の候補・かな・記号などが続く。"""
         reading = "".join(readings)
-        an = self.analyze(context, reading)
+        an = self.analyze(context, reading, extra, bonus)
         if auto and len(readings) == 1:
             bounds = an.bunsetsu()
         else:
@@ -343,26 +417,45 @@ _model = None
 _loading = threading.Lock()
 
 
-def load(device="auto"):
-    """モデルを読み込む(数秒かかるので、起動時に別スレッドから呼ぶ)。無い・読めないときは False。"""
+def load(device="auto", release_minutes=0):
+    """モデルを読み込む(数秒かかるので、起動時に別スレッドから呼ぶ)。無い・読めないときは False。
+    release_minutes: これだけの分使わなければセッションを手放す(0 なら手放さない)。"""
     global _model
     with _loading:
         if _model is not None:
             return _model
         d = model_dir()
         if not d:
-            log.info("Werni model not found")
+            log.info("Exner LM model not found")
             _model = False
             return _model
         try:
             t = time.monotonic()
-            _model = Werni(d, device)
-            log.info("Werni %s on %s (load %d ms, first run %d ms)", _model.name, _model.provider,
+            _model = ExnerLM(d, device)
+            log.info("Exner LM %s on %s (load %d ms, first run %d ms)", _model.name, _model.provider,
                      (time.monotonic() - t) * 1000, _model.warmup_ms)
+            if release_minutes and release_minutes > 0:
+                threading.Thread(target=_release_loop, args=(_model, release_minutes * 60), daemon=True,
+                                 name="exner-lm-release").start()
         except Exception:
-            log.exception("could not load Werni")
+            log.exception("could not load Exner LM")
             _model = False
         return _model
+
+
+def _release_loop(model, idle_seconds):
+    while True:
+        time.sleep(min(30, idle_seconds))
+        try:
+            model.release_if_idle(idle_seconds)
+        except Exception:
+            log.exception("could not release Exner LM")
+
+
+def touch():
+    """キーが来たことを知らせる(手放していれば裏で読み直す)。"""
+    if _model:
+        _model.touch()
 
 
 def get():
@@ -375,5 +468,5 @@ def loading():
 
 
 def describe():
-    """記録用: 使っているモデルの名前と実行先(例: werni:v1-dj3-2000k-ema@DmlExecutionProvider)。Werni が無ければ None。"""
-    return f"werni:{_model.name}@{_model.provider}" if _model else None
+    """記録用: 使っているモデルの名前と実行先(例: exner-lm:Exner LM v1.0@CPUExecutionProvider)。モデルが無ければ None。"""
+    return f"exner-lm:{_model.name}@{_model.provider}" if _model else None

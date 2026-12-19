@@ -16,6 +16,7 @@ namespace {
 
 const wchar_t *kMsgWndClass = L"ExnerTipMessageWindow";
 const UINT WM_EXNER_REFRESH = WM_APP + 1;
+const UINT WM_EXNER_MODE = WM_APP + 2;
 const DWORD kCallTimeoutMs = 800;
 const int kContextChars = 120;
 
@@ -211,6 +212,11 @@ void LaunchBackend() {
     if (last && now - last < 10000) return;
     last = now;
     if (IsAppContainer() || IsAboveMediumIntegrity()) return;
+    if (GetSystemMetrics(SM_SHUTTINGDOWN)) return;  // ログオフ・シャットダウン中は起動しない
+    wchar_t self[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH);
+    if (n >= 13 && _wcsicmp(self + n - 13, L"\\ExnerIME.exe") == 0) return;  // ExnerIME.exe 自身の窓からは起動しない
+    // 同時に複数のアプリから起動しても、ExnerIME.exe 側の多重起動の防止(ミューテックス)で 1 つだけ残る
     wchar_t dir[MAX_PATH];
     DWORD size = sizeof(dir);
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\ExnerIME", L"InstallDir", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
@@ -334,6 +340,130 @@ private:
 
 // ------------------------------------------------------------------ テキストサービス
 
+// ------------------------------------------------------------------ 言語バーの「入力モード」の項目
+// Windows 8 以降のタスクバーの入力インジケーターと入力方式の一覧(Win+Space)は、この項目のアイコンを使う。
+// 無いと言語の略号(「日本」)が出る。アイコンは tip.rc の 2 番(あ、日本語)と 3 番(A、英字)。押すと切り替わる。
+
+// {2C77A81E-41CC-4178-A3A7-5F8A987568E6}
+const GUID GUID_LBI_INPUTMODE_ = {0x2c77a81e, 0x41cc, 0x4178, {0xa3, 0xa7, 0x5f, 0x8a, 0x98, 0x75, 0x68, 0xe6}};
+
+#ifndef TF_LBI_ICON
+#define TF_LBI_ICON 0x00000001
+#define TF_LBI_TOOLTIP 0x00000004
+#endif
+
+// llvm-mingw の ctfutb.h には言語バーのボタンの宣言が無いので、Windows SDK と同じ並びで書く
+#ifndef TF_LBI_STYLE_BTN_BUTTON
+#define TF_LBI_STYLE_SHOWNINTRAY 0x00000002
+#define TF_LBI_STYLE_BTN_BUTTON 0x00010000
+typedef enum { TF_LBI_CLK_RIGHT = 1, TF_LBI_CLK_LEFT = 2 } TfLBIClick;
+struct ITfMenu : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE AddMenuItem(UINT uId, DWORD dwFlags, HBITMAP hbmp, HBITMAP hbmpMask,
+                                                  const WCHAR *pch, ULONG cch, ITfMenu **ppMenu) = 0;
+};
+// {28C7F1D0-DE25-11D2-AFDD-00105A2799B5}
+static const IID IID_ITfLangBarItemButton_ = {0x28c7f1d0, 0xde25, 0x11d2, {0xaf, 0xdd, 0x00, 0x10, 0x5a, 0x27, 0x99, 0xb5}};
+#define IID_ITfLangBarItemButton IID_ITfLangBarItemButton_
+struct ITfLangBarItemButton : public ITfLangBarItem {
+    virtual HRESULT STDMETHODCALLTYPE OnClick(TfLBIClick click, POINT pt, const RECT *prcArea) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InitMenu(ITfMenu *pMenu) = 0;
+    virtual HRESULT STDMETHODCALLTYPE OnMenuSelect(UINT wID) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetIcon(HICON *phIcon) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetText(BSTR *pbstrText) = 0;
+};
+#endif
+
+class InputModeItem : public ITfLangBarItemButton, public ITfSource {
+public:
+    explicit InputModeItem(class TextService *ts) : ts_(ts) { InterlockedIncrement(&g_refs); }
+    // 日本語入力のオン/オフが変わった: 表示を あ/A に描き直してもらう
+    void SetOn(bool on) {
+        if (on == on_) return;
+        on_ = on;
+        if (sink_) sink_->OnUpdate(TF_LBI_ICON | TF_LBI_TOOLTIP);
+    }
+    virtual ~InputModeItem() {
+        if (sink_) sink_->Release();
+        InterlockedDecrement(&g_refs);
+    }
+    STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override {
+        if (riid == IID_IUnknown || riid == IID_ITfLangBarItem || riid == IID_ITfLangBarItemButton)
+            *ppv = static_cast<ITfLangBarItemButton *>(this);
+        else if (riid == IID_ITfSource)
+            *ppv = static_cast<ITfSource *>(this);
+        else {
+            *ppv = nullptr;
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        LONG r = InterlockedDecrement(&refs_);
+        if (!r) delete this;
+        return r;
+    }
+    // ITfLangBarItem
+    STDMETHODIMP GetInfo(TF_LANGBARITEMINFO *info) override {
+        if (!info) return E_INVALIDARG;
+        info->clsidService = CLSID_Exner;
+        info->guidItem = GUID_LBI_INPUTMODE_;
+        info->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY;
+        info->ulSort = 0;
+        lstrcpynW(info->szDescription, L"Exner IME", TF_LBI_DESC_MAXLEN);
+        return S_OK;
+    }
+    STDMETHODIMP GetStatus(DWORD *status) override {
+        if (!status) return E_INVALIDARG;
+        *status = 0;
+        return S_OK;
+    }
+    STDMETHODIMP Show(BOOL) override { return S_OK; }
+    STDMETHODIMP GetTooltipString(BSTR *tip) override {
+        if (!tip) return E_INVALIDARG;
+        *tip = SysAllocString(on_ ? L"Exner IME — 日本語" : L"Exner IME — 英字");
+        return *tip ? S_OK : E_OUTOFMEMORY;
+    }
+    // ITfLangBarItemButton
+    STDMETHODIMP OnClick(TfLBIClick click, POINT, const RECT *) override;
+    STDMETHODIMP InitMenu(ITfMenu *) override { return E_NOTIMPL; }
+    STDMETHODIMP OnMenuSelect(UINT) override { return E_NOTIMPL; }
+    STDMETHODIMP GetIcon(HICON *icon) override {
+        if (!icon) return E_INVALIDARG;
+        int cx = GetSystemMetrics(SM_CXSMICON), cy = GetSystemMetrics(SM_CYSMICON);
+        *icon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(on_ ? 2 : 3), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
+        return *icon ? S_OK : E_FAIL;
+    }
+    STDMETHODIMP GetText(BSTR *text) override {
+        if (!text) return E_INVALIDARG;
+        *text = SysAllocString(L"Exner IME");
+        return *text ? S_OK : E_OUTOFMEMORY;
+    }
+    // ITfSource
+    STDMETHODIMP AdviseSink(REFIID riid, IUnknown *punk, DWORD *cookie) override {
+        if (riid != IID_ITfLangBarItemSink) return CONNECT_E_CANNOTCONNECT;
+        if (sink_) return CONNECT_E_ADVISELIMIT;
+        if (!punk || !cookie) return E_INVALIDARG;
+        if (FAILED(punk->QueryInterface(IID_ITfLangBarItemSink, (void **)&sink_))) return E_NOINTERFACE;
+        *cookie = kCookie;
+        return S_OK;
+    }
+    STDMETHODIMP UnadviseSink(DWORD cookie) override {
+        if (cookie != kCookie || !sink_) return CONNECT_E_NOCONNECTION;
+        sink_->Release();
+        sink_ = nullptr;
+        return S_OK;
+    }
+
+private:
+    static const DWORD kCookie = 0x45786e72;
+    LONG refs_ = 1;
+    ITfLangBarItemSink *sink_ = nullptr;
+    class TextService *ts_;
+    bool on_ = false;
+};
+
 class TextService;
 
 // 文書に手を加えるのは TSF が渡す edit cookie の中でしかできないので、操作ごとに小さなクラスにする
@@ -369,6 +499,7 @@ class TextService : public ITfTextInputProcessorEx_,
                     public ITfThreadMgrEventSink,
                     public ITfKeyEventSink,
                     public ITfCompositionSink,
+                    public ITfCompartmentEventSink,
                     public ITfDisplayAttributeProvider_ {
 public:
     TextService() { InterlockedIncrement(&g_refs); }
@@ -384,6 +515,8 @@ public:
             *ppv = static_cast<ITfKeyEventSink *>(this);
         else if (riid == IID_ITfCompositionSink)
             *ppv = static_cast<ITfCompositionSink *>(this);
+        else if (riid == IID_ITfCompartmentEventSink)
+            *ppv = static_cast<ITfCompartmentEventSink *>(this);
         else if (riid == IID_ITfDisplayAttributeProvider_)
             *ppv = static_cast<ITfDisplayAttributeProvider_ *>(this);
         else {
@@ -426,9 +559,20 @@ public:
             cat->RegisterGUID(GUID_ExnerAttrInput, &attrAtom_);
             cat->Release();
         }
+        ITfLangBarItemMgr *lbm = nullptr;
+        if (SUCCEEDED(tm_->QueryInterface(IID_ITfLangBarItemMgr, (void **)&lbm))) {
+            modeItem_ = new InputModeItem(this);
+            if (FAILED(lbm->AddItem(modeItem_))) {
+                modeItem_->Release();
+                modeItem_ = nullptr;
+            }
+            lbm->Release();
+        }
         CreateMessageWindow();
         if (!disabled_) {
-            if (!EnsureConnected()) LaunchBackend();
+            EnsureConnected();  // つながらなければ中で ExnerIME.exe を起動する
+            SyncMode();
+            AdviseOpenClose(true);
             stopEvents_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             AddRef();
             eventsThread_ = CreateThread(nullptr, 0, EventsThread, this, 0, nullptr);
@@ -437,6 +581,7 @@ public:
     }
 
     STDMETHODIMP Deactivate() override {
+        AdviseOpenClose(false);
         if (stopEvents_) SetEvent(stopEvents_);
         if (eventsThread_) {
             WaitForSingleObject(eventsThread_, 2000);
@@ -466,6 +611,15 @@ public:
             source->UnadviseSink(tmCookie_);
             source->Release();
             tmCookie_ = TF_INVALID_COOKIE;
+        }
+        if (modeItem_) {
+            ITfLangBarItemMgr *lbm = nullptr;
+            if (tm_ && SUCCEEDED(tm_->QueryInterface(IID_ITfLangBarItemMgr, (void **)&lbm))) {
+                lbm->RemoveItem(modeItem_);
+                lbm->Release();
+            }
+            modeItem_->Release();
+            modeItem_ = nullptr;
         }
         if (msgWnd_) {
             DestroyWindow(msgWnd_);
@@ -528,6 +682,21 @@ public:
         return S_OK;
     }
 
+    // ITfCompartmentEventSink: タスクバーの「あ/A」を押されたなど、外から日本語入力のオン/オフが変わった
+    STDMETHODIMP OnChange(REFGUID guid) override {
+        if (guid != GUID_COMPARTMENT_KEYBOARD_OPENCLOSE_ || syncing_ || disabled_) return S_OK;
+        bool open = GetOpenClose();
+        if (open == modeOn_) return S_OK;
+        modeOn_ = open;
+        if (EnsureConnected()) {
+            std::wstring resp;
+            pipe_.Call(std::wstring(L"SETMODE\t") + (open ? L"1" : L"0"), resp);
+        }
+        SetConversion(open);
+        if (modeItem_) modeItem_->SetOn(open);
+        return S_OK;
+    }
+
     // ITfDisplayAttributeProvider
     STDMETHODIMP EnumDisplayAttributeInfo(IEnumTfDisplayAttributeInfo **ppEnum) override {
         *ppEnum = new ::EnumDisplayAttributeInfo();
@@ -546,8 +715,59 @@ public:
     void Apply(TfEditCookie ec, ITfContext *ctx, const std::wstring &commit, const std::wstring &text, bool hasText);
     std::wstring ReadContext(TfEditCookie ec, ITfContext *ctx);
     void Refresh();
+    void SyncMode();
+    void ToggleMode();
 
 private:
+    ITfCompartment *Compartment(REFGUID guid) {
+        ITfCompartmentMgr *mgr = nullptr;
+        ITfCompartment *c = nullptr;
+        if (tm_ && SUCCEEDED(tm_->QueryInterface(IID_ITfCompartmentMgr, (void **)&mgr))) {
+            mgr->GetCompartment(guid, &c);
+            mgr->Release();
+        }
+        return c;
+    }
+    void SetCompartment(REFGUID guid, LONG value) {
+        ITfCompartment *c = Compartment(guid);
+        if (!c) return;
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_I4;
+        v.lVal = value;
+        c->SetValue(cid_, &v);
+        c->Release();
+    }
+    bool GetOpenClose() {
+        ITfCompartment *c = Compartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE_);
+        if (!c) return modeOn_;
+        VARIANT v;
+        VariantInit(&v);
+        bool open = modeOn_;
+        if (c->GetValue(&v) == S_OK && v.vt == VT_I4) open = v.lVal != 0;
+        c->Release();
+        return open;
+    }
+    void SetConversion(bool on) {
+        // かな入力ではなくローマ字・全角・ひらがな(TF_CONVERSIONMODE_NATIVE | FULLSHAPE | ROMAN)
+        SetCompartment(GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION_, on ? 0x0019 : 0x0000);
+    }
+    void AdviseOpenClose(bool on) {
+        if (on == (ocCookie_ != TF_INVALID_COOKIE)) return;
+        ITfCompartment *c = Compartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE_);
+        if (!c) return;
+        ITfSource *src = nullptr;
+        if (SUCCEEDED(c->QueryInterface(IID_ITfSource, (void **)&src))) {
+            if (on)
+                src->AdviseSink(IID_ITfCompartmentEventSink, static_cast<ITfCompartmentEventSink *>(this), &ocCookie_);
+            else
+                src->UnadviseSink(ocCookie_);
+            if (!on) ocCookie_ = TF_INVALID_COOKIE;
+            src->Release();
+        }
+        c->Release();
+    }
+
     static DWORD WINAPI EventsThread(void *param);
     static LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
@@ -569,7 +789,10 @@ private:
         DWORD now = GetTickCount();
         if (lastConnect_ && now - lastConnect_ < 1000) return false;  // 起動していないときに毎キー試さない
         lastConnect_ = now;
-        if (!pipe_.Connect()) return false;
+        if (!pipe_.Connect()) {
+            LaunchBackend();  // 途中で止まった(インストールで入れ替えたなど)ときも、打てば起動し直す。10 秒に 1 回まで
+            return false;
+        }
         std::wstring resp;
         return pipe_.Call(L"HELLO\t" + clientId_, resp);
     }
@@ -599,6 +822,9 @@ private:
     HWND msgWnd_ = nullptr;
     HANDLE eventsThread_ = nullptr, stopEvents_ = nullptr;
     bool disabled_ = false;
+    InputModeItem *modeItem_ = nullptr;
+    DWORD ocCookie_ = TF_INVALID_COOKIE;
+    bool modeOn_ = false, syncing_ = false;
     std::wstring clientId_;
 };
 
@@ -782,10 +1008,36 @@ void TextService::Refresh() {
     s->Release();
 }
 
+// ExnerIME.exe の日本語入力のオン/オフを聞いて、Windows に知らせる(タスクバーの「あ/A」)
+void TextService::SyncMode() {
+    std::wstring resp;
+    if (!EnsureConnected() || !pipe_.Call(L"MODE", resp)) return;
+    modeOn_ = resp == L"1";
+    syncing_ = true;
+    SetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE_, modeOn_ ? 1 : 0);
+    SetConversion(modeOn_);
+    syncing_ = false;
+    if (modeItem_) modeItem_->SetOn(modeOn_);
+}
+
+// タスクバーの あ/A を左クリック: 日本語入力のオン/オフを切り替える
+void TextService::ToggleMode() {
+    std::wstring resp;
+    if (disabled_ || !EnsureConnected()) return;
+    pipe_.Call(std::wstring(L"SETMODE\t") + (modeOn_ ? L"0" : L"1"), resp);
+    SyncMode();
+}
+
+STDMETHODIMP InputModeItem::OnClick(TfLBIClick click, POINT, const RECT *) {
+    if (click == TF_LBI_CLK_LEFT && ts_) ts_->ToggleMode();
+    return S_OK;
+}
+
 LRESULT CALLBACK TextService::MsgWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_EXNER_REFRESH) {
+    if (msg == WM_EXNER_REFRESH || msg == WM_EXNER_MODE) {
         auto *ts = (TextService *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-        if (ts) ts->Refresh();
+        if (ts && msg == WM_EXNER_REFRESH) ts->Refresh();
+        if (ts && msg == WM_EXNER_MODE) ts->SyncMode();
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -807,6 +1059,7 @@ DWORD WINAPI TextService::EventsThread(void *param) {
         std::wstring msg;
         if (!events.Receive(msg, 5000, ts->stopEvents_)) continue;
         if (msg == L"REFRESH" && ts->msgWnd_) PostMessageW(ts->msgWnd_, WM_EXNER_REFRESH, 0, 0);
+        if (msg == L"MODE" && ts->msgWnd_) PostMessageW(ts->msgWnd_, WM_EXNER_MODE, 0, 0);
     }
     ts->Release();
     return 0;
@@ -861,7 +1114,8 @@ std::wstring GuidString(REFGUID g) {
 }
 
 const GUID kCategories[] = {GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-                            GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT_, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT_};
+                            GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT_, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT_,
+                            GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT_};
 
 }  // namespace
 
@@ -935,5 +1189,15 @@ STDAPI DllUnregisterServer() {
     }
     if (SUCCEEDED(init)) CoUninitialize();
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, (L"Software\\Classes\\CLSID\\" + GuidString(CLSID_Exner)).c_str());
+    // 上の登録解除は Category と LanguageProfile のキーを空のまま残すので、TIP のキーごと消す(64・32 ビットの両方の見え方)
+    for (REGSAM view : {KEY_WOW64_64KEY, KEY_WOW64_32KEY}) {
+        HKEY ctf = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\CTF\\TIP", 0, KEY_ALL_ACCESS | view, &ctf) ==
+            ERROR_SUCCESS) {
+            RegDeleteTreeW(ctf, GuidString(CLSID_Exner).c_str());
+            RegDeleteKeyExW(ctf, GuidString(CLSID_Exner).c_str(), view, 0);
+            RegCloseKey(ctf);
+        }
+    }
     return S_OK;
 }

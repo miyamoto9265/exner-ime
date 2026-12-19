@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>ja</string>
+  <key>CFBundleLocalizations</key>
+  <array>
+    <string>ja</string>
+    <string>en</string>
+  </array>
+  <key>CFBundleExecutable</key>
+  <string>ExnerIME</string>
+  <key>CFBundleIdentifier</key>
+  <string>jp.exner.inputmethod.ExnerIME</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Exner IME</string>
+  <key>CFBundleDisplayName</key>
+  <string>Exner IME</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0.0</string>
+  <key>CFBundleVersion</key>
+  <string>1.0.0</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>13.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>LSBackgroundOnly</key>
+  <true/>
+  <key>InputMethodConnectionName</key>
+  <string>ExnerIME_1_Connection</string>
+  <key>InputMethodServerControllerClass</key>
+  <string>ExnerInputController</string>
+  <key>NSPrincipalClass</key>
+  <string>NSApplication</string>
+  <key>TISInputSourceID</key>
+  <string>jp.exner.inputmethod.ExnerIME</string>
+  <key>TISIntendedLanguage</key>
+  <string>ja</string>
+  <!-- 入力モードの一覧。これが無いと「入力ソース → ＋ → 日本語」の一覧に出ない -->
+  <key>ComponentInputModeDict</key>
+  <dict>
+    <key>tsInputModeListKey</key>
+    <dict>
+      <key>jp.exner.inputmethod.ExnerIME.Japanese</key>
+      <dict>
+        <key>TISInputSourceID</key>
+        <string>jp.exner.inputmethod.ExnerIME.Japanese</string>
+        <key>TISIntendedLanguage</key>
+        <string>ja</string>
+        <key>tsInputModeCharacterRepertoireKey</key>
+        <array>
+          <string>Hira</string>
+          <string>Kana</string>
+          <string>Hani</string>
+          <string>Latn</string>
+        </array>
+        <key>tsInputModeDefaultStateKey</key>
+        <true/>
+        <key>tsInputModeIsVisibleKey</key>
+        <true/>
+        <key>tsInputModeMenuIconFileKey</key>
+        <string>menu.tiff</string>
+        <key>tsInputModeAlternateMenuIconFileKey</key>
+        <string>menu.tiff</string>
+        <key>tsInputModePaletteIconFileKey</key>
+        <string>menu.tiff</string>
+        <key>TISIconIsTemplate</key>
+        <true/>
+        <key>tsInputModePrimaryInScriptKey</key>
+        <true/>
+        <key>tsInputModeScriptKey</key>
+        <string>smJapanese</string>
+      </dict>
+    </dict>
+    <key>tsVisibleInputModeOrderedArrayKey</key>
+    <array>
+      <string>jp.exner.inputmethod.ExnerIME.Japanese</string>
+    </array>
+  </dict>
+  <key>tsInputMethodCharacterRepertoireKey</key>
+  <array>
+    <string>Hira</string>
+    <string>Kana</string>
+    <string>Hani</string>
+    <string>Latn</string>
+  </array>
+  <key>tsInputMethodIconFileKey</key>
+  <string>list.tiff</string>
+</dict>
+</plist>

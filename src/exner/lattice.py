@@ -1,14 +1,13 @@
-"""読みの文から、Mozc の辞書で引ける語をすべて並べたラティス(候補の網)を作る(Werni の変換で使う)。
+"""読みの文から、Mozc の辞書で引ける語をすべて並べたラティス(候補の網)を作る(Exner LM の変換で使う)。
 
 辺は (読みの開始位置, 終了位置, 表記, Mozc の語のコスト)。位置は読みの文字単位。
 同じ区間・同じ表記の辺は、コストのいちばん小さいものだけ残す。辞書にない部分を通れるように、
 1文字をそのまま(ひらがな)とカタカナにする辺も必ず入れる(コストは FALLBACK_COST)。
 """
-import os
 
 import MeCab
 
-from . import converter
+from . import converter, dictfix
 
 FALLBACK_COST = 20000
 
@@ -19,8 +18,7 @@ def to_katakana(s):
 
 class LatticeBuilder:
     def __init__(self):
-        d = converter._dict_dir()
-        self.tagger = MeCab.Tagger("-d " + d.replace("\\", "\\\\") + " -r " + os.devnull)
+        self.tagger = converter.tagger()
 
     def build(self, reading):
         """[(開始, 終了, 表記, コスト)]。開始・終了の順に並べる。"""
@@ -51,7 +49,7 @@ class LatticeBuilder:
         for i, ch in enumerate(reading):
             for w in {ch, to_katakana(ch)}:
                 best.setdefault((i, i + 1, w), FALLBACK_COST)
-        return sorted((s, e, w, c) for (s, e, w), c in best.items())
+        return dictfix.fix_edges(reading, sorted((s, e, w, c) for (s, e, w), c in best.items()))
 
 
 KANJI_DIGIT = {c: i for i, c in enumerate("〇一二三四五六七八九")}

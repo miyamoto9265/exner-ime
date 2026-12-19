@@ -185,6 +185,13 @@ class PipeServer(threading.Thread):
                 kernel32.DisconnectNamedPipe(h)
                 kernel32.CloseHandle(h)
 
+    def push_all(self, message):
+        """つながっている入力方式すべてに知らせる(日本語入力のオン/オフが変わったときなど)。"""
+        with self.lock:
+            clients = list(self.events)
+        for client in clients:
+            self.push(client, message)
+
     def push(self, client, message="REFRESH"):
         """入力方式に知らせる(状態を取りに来てもらう)。"""
         with self.lock:
@@ -208,6 +215,28 @@ def install_layout(remove=False):
     fn = ctypes.WinDLL("input").InstallLayoutOrTip
     fn.argtypes = [wintypes.LPCWSTR, wintypes.DWORD]
     return bool(fn(TIP, 1 if remove else 0))
+
+
+def forget_tip_user_settings():
+    """一覧から外したあとに HKCU に残る TIP のキー(Enable=0)を消す。アンインストール時(本人として)。"""
+    def delete_tree(sub):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub) as k:
+                children = []
+                while True:
+                    try:
+                        children.append(winreg.EnumKey(k, len(children)))
+                    except OSError:
+                        break
+            for child in children:
+                delete_tree(sub + "\\" + child)
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, sub)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            log.warning("could not delete HKCU\\%s", sub, exc_info=True)
+
+    delete_tree(rf"Software\Microsoft\CTF\TIP\{CLSID}")
 
 
 # ---------------------------------------------------------------- キャレット位置 (入力方式から位置が届かないとき用)
@@ -282,22 +311,59 @@ WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST = 0x08000000, 0x80, 0x8
 WS_EX_LAYERED, WS_EX_TRANSPARENT = 0x80000, 0x20
 
 
-def make_floating(win):
-    """Tk の窓を、フォーカスを奪わずマウスも素通しする最前面の窓にする。"""
+def make_floating(win, click_through=True):
+    """Tk の窓を、フォーカスを奪わない最前面の窓にする。click_through ならマウスも素通しする。"""
     before = user32.GetForegroundWindow()
     win.overrideredirect(True)
     win.attributes("-topmost", True)
-    win.attributes("-alpha", 0.99)  # レイヤードウィンドウにする(クリック素通しに必要)
+    if click_through:
+        win.attributes("-alpha", 0.99)  # レイヤードウィンドウにする(クリック素通しに必要)
     win.update_idletasks()
     hwnd = int(win.wm_frame(), 16)
     style = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
-    user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
-                             | WS_EX_LAYERED | WS_EX_TRANSPARENT)
+    extra = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+    if click_through:
+        extra |= WS_EX_LAYERED | WS_EX_TRANSPARENT
+    user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | extra)
+    try:  # Windows 11 では角を丸める(DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUNDSMALL)
+        pref = ctypes.c_int(3)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
+    except (AttributeError, OSError):
+        pass
     user32.ShowWindow(hwnd, SW_HIDE)
     # Tk は作った窓を一度前面に出すので、打っている最中のアプリに前面を返す
     if before and user32.GetForegroundWindow() != before:
         user32.SetForegroundWindow(before)
     return hwnd
+
+
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD)]
+
+
+user32.MonitorFromPoint.restype = wintypes.HANDLE
+user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+
+
+def monitor_at(x, y):
+    """(x, y) のあるモニターの作業領域 (左, 上, 右, 下) と拡大率 (1.0 = 96 dpi)。
+    タスクバーを除いた範囲。マルチディスプレイでは、メインのモニターではなくそのモニターの値を返す。"""
+    mon = user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2)  # MONITOR_DEFAULTTONEAREST
+    info = MONITORINFO()
+    info.cbSize = ctypes.sizeof(MONITORINFO)
+    if not mon or not user32.GetMonitorInfoW(mon, ctypes.byref(info)):
+        return None, None
+    r = info.rcWork
+    scale = None
+    try:
+        dx, dy = wintypes.UINT(), wintypes.UINT()
+        if ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(dx), ctypes.byref(dy)) == 0:  # MDT_EFFECTIVE_DPI
+            scale = dx.value / 96
+    except (AttributeError, OSError):
+        pass
+    return (r.left, r.top, r.right, r.bottom), scale
 
 
 def place(hwnd, x, y, w, h):
@@ -364,7 +430,8 @@ class WNDCLASSW(ctypes.Structure):
 shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
 user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
-NIF_MESSAGE, NIF_ICON, NIF_TIP = 1, 2, 4
+NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 1, 2, 4, 0x10
+NIN_BALLOONUSERCLICK = 0x405
 WM_TRAY = WM_APP + 10
 WM_LBUTTONUP, WM_RBUTTONUP = 0x0202, 0x0205
 MF_STRING, MF_SEPARATOR, MF_CHECKED = 0x0, 0x800, 0x8
@@ -379,6 +446,7 @@ class TrayIcon(threading.Thread):
         super().__init__(daemon=True, name="tray")
         self.icons = {k: user32.LoadImageW(None, p, 1, 0, 0, 0x10 | 0x40) for k, p in icon_paths.items()}
         self.menu, self.on_command, self.on_click = menu, on_command, on_click
+        self.on_balloon = lambda: None
         self.proc = WNDPROC(self.wndproc)
         self.state, self.tip = "off", ""
         self.ready = threading.Event()
@@ -407,6 +475,15 @@ class TrayIcon(threading.Thread):
         if self.ready.is_set():
             self._notify(NIM_MODIFY)
 
+    def balloon(self, title, text, on_click=lambda: None):
+        """Windows の通知を出す。押されたら on_click。"""
+        self.on_balloon = on_click
+        if not self.ready.is_set():
+            return
+        nid = NOTIFYICONDATAW(cbSize=ctypes.sizeof(NOTIFYICONDATAW), hWnd=self.hwnd, uID=1, uFlags=NIF_INFO,
+                              szInfo=text[:255], szInfoTitle=title[:63], dwInfoFlags=0x4)  # NIIF_USER: 自分のアイコン
+        shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
+
     def remove(self):
         if self.ready.is_set():
             self._notify(NIM_DELETE)
@@ -417,6 +494,8 @@ class TrayIcon(threading.Thread):
                 self.on_click()
             elif lparam == WM_RBUTTONUP:
                 self._show_menu()
+            elif lparam == NIN_BALLOONUSERCLICK:
+                self.on_balloon()
             return 0
         if msg == self.taskbar_created:  # エクスプローラーが再起動したら付け直す
             self._notify(NIM_ADD)

@@ -1,0 +1,5 @@
+/* 入力ソースの一覧・メニューに出る名前 */
+"CFBundleName" = "Exner IME";
+"CFBundleDisplayName" = "Exner IME";
+"jp.exner.inputmethod.ExnerIME" = "Exner IME";
+"jp.exner.inputmethod.ExnerIME.Japanese" = "Exner IME";
