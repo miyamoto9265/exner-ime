@@ -1,6 +1,7 @@
 #include <winver.h>
 
-1 ICON "../assets/tray_on.ico"
+// 入力方式の一覧(Win+Space)に出すアイコン(登録の IconIndex 0)。ロゴのアプリ形 A
+1 ICON "../assets/app.ico"
 
 VS_VERSION_INFO VERSIONINFO
 FILEVERSION 0,3,3,0
@@ -12,7 +13,8 @@ BEGIN
   BEGIN
     BLOCK "041104b0"
     BEGIN
-      VALUE "CompanyName", "Exner IME"
+      VALUE "CompanyName", "xoughn"
+      VALUE "LegalCopyright", "(c) 2026 xoughn"
       VALUE "FileDescription", "Exner IME"
       VALUE "FileVersion", "0.3.3"
       VALUE "ProductName", "Exner IME"

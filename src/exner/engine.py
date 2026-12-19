@@ -16,7 +16,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from . import local_lm, symbols, werni
+from . import exner_lm, local_lm, symbols
 if sys.platform == "win32":
     from . import win32
 else:
@@ -101,13 +101,10 @@ class Segment:
         return self.cands[self.idx]
 
     def note(self, cand):
-        """候補の説明(記号の名前、[全]・[半]、絵文字、ひらがな・カタカナなど)。"""
+        """候補の説明(記号の名前、[全]・[半]、自動登録など)。見れば分かる「ひらがな」「カタカナ」「絵文字」は出さない。"""
         note = self.extras.notes.get(cand, "")
-        if not note and cand != self.cands[0]:
-            if cand == self.reading:
-                note = "ひらがな"
-            elif cand == to_katakana(self.reading):
-                note = "カタカナ"
+        if note == "絵文字":
+            note = ""
         if not note and self.user and cand == self.user[0]:
             note = self.user[4]  # 自動登録・手動登録
         return note
@@ -217,6 +214,11 @@ class Engine:
                 eat = self.on_key(vk, mods, ch)
                 self.after_key(client, vk, mods)
                 return self.state(eat)
+            if cmd == "MODE":  # 日本語入力がオンか(入力方式が Windows のタスクバーの「あ/A」に知らせる)
+                return "1" if self.enabled else "0"
+            if cmd == "SETMODE":  # タスクバーの「あ/A」を押されたなど、Windows の側でオン/オフが変わった
+                self.set_enabled(parts[1:2] == ["1"])
+                return "OK"
             if cmd == "STATE":
                 return self.state(True) if client == self.client else "0\t\t"
             if cmd == "RECT":
@@ -421,9 +423,9 @@ class Engine:
                 while len(self.cache) > 300:
                     self.cache.popitem(last=False)
                 self.pool.submit(self.fetch_job, key, entry, readings, context, auto)
-            elif self.ai_enabled and entry["cands"] and entry.get("engine") != "werni" and werni.get() \
-                    and entry.get("error") != "werni":
-                # AI を切っている間や Werni の読み込み中に作った結果: Werni で変換し直す
+            elif self.ai_enabled and entry["cands"] and entry.get("engine") != "exner-lm" and exner_lm.get() \
+                    and entry.get("error") != "exner-lm":
+                # AI を切っている間や Exner LM の読み込み中に作った結果: Exner LM で変換し直す
                 entry = {"cands": None, "ai": None, "ai_on": True, "t0": time.monotonic()}
                 self.cache[key] = entry
                 self.pool.submit(self.fetch_job, key, entry, readings, context, auto)
@@ -433,18 +435,18 @@ class Engine:
         return key, entry
 
     def fetch_job(self, key, entry, readings, context, auto):
-        model = werni.get() if entry["ai_on"] else None
-        if model:  # Werni: 区切りと候補の順をまとめて決める(並べ替えを後から足さない)
+        model = exner_lm.get() if entry["ai_on"] else None
+        if model:  # Exner LM: 区切りと候補の順をまとめて決める(並べ替えを後から足さない)
             try:
                 # 登録した語も網に足して、文脈で採点させる(自動ユーザー辞書登録)
                 extra = self.user_words.within("".join(readings))
                 cands, entry["ai"] = model.convert(self.converter, context, readings, auto, extra)
-                entry["engine"] = "werni"
+                entry["engine"] = "exner-lm"
                 entry["ai_ms"] = round((time.monotonic() - entry["t0"]) * 1000, 1)
                 entry["cands"] = cands
             except Exception:
-                log.exception("Werni failed")
-                entry["error"] = "werni"
+                log.exception("Exner LM failed")
+                entry["error"] = "exner-lm"
         try:
             if not entry["cands"]:
                 entry["cands"] = self.converter.convert(readings, auto)
@@ -455,8 +457,8 @@ class Engine:
             entry["error"] = "convert"
         entry["cands_ms"] = round((time.monotonic() - entry["t0"]) * 1000, 1)
         self.on_result(key)
-        if entry["ai_on"] and entry.get("engine") != "werni" and not werni.get():
-            self.ai_job(key, entry, context)  # Werni が無いときだけ、前の方式(GPT-2 で並べ替え)を使う
+        if entry["ai_on"] and entry.get("engine") != "exner-lm" and not exner_lm.get():
+            self.ai_job(key, entry, context)  # Exner LM が無いときだけ、前の方式(GPT-2 で並べ替え)を使う
 
     def ai_job(self, key, entry, context):
         if local_lm.loading():  # 起動直後: 読み込みが終わってから、次に同じ変換をしたときに並べ替える
@@ -752,8 +754,8 @@ class Engine:
             "app": self.history.app(t["client"]), "client": t["client"], "chained": t.get("chained", False),
             "title": t["title"], "context": t["context"], "doc": t["doc"], "prev": t["prev"],
             "ai_enabled": self.ai_enabled,
-            "model_loaded": bool(werni.get()) or not local_lm.loading(),
-            "engine": werni.describe(), "keys": t["keys"], "convs": convs,
+            "model_loaded": bool(exner_lm.get()) or not local_lm.loading(),
+            "engine": exner_lm.describe(), "keys": t["keys"], "convs": convs,
             "resizes": t["resizes"], "unconverts": t["unconverts"], "segments": t["segments"]})
 
     def note_after(self, client, vk, mods):

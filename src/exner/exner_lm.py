@@ -1,12 +1,12 @@
-"""Werni(推敲方式)で変換する。学習は研究用リポジトリ(非公開)、ここは変換だけ(torch は使わない)。
+"""Exner LM(推敲方式)で変換する。学習は研究用リポジトリ(非公開)、ここは変換だけ(torch は使わない)。
 
 Mozc の第1候補(下書き)と読みを encoder(ModernBERT-Ja)に読ませ、Mozc の辞書のラティスの全部の辺に点数を付けて、
-点数の合計がいちばん高い道筋を選ぶ。encoder と辺の採点は ONNX(研究用リポジトリの export_werni.py で作る)で、
+点数の合計がいちばん高い道筋を選ぶ。encoder と辺の採点は ONNX(研究用リポジトリで作る)で、
 GPU があれば DirectML、無ければ CPU で動かす。文節の候補は、同じ点数から文節の区間の中の上位の道筋として出す
 (encoder は 1 回の変換で 1 回しか動かさない)。
 
-モデルの場所(上から順に探す): 環境変数 EXNER_WERNI、%LOCALAPPDATA%\\Exner IME\\models\\werni、同梱の models\\werni。
-  model.int8.onnx(CPU 用。無ければ model.onnx)、GPU なら model.fp16.onnx か model.onnx、tokenizer.json、werni.json、blind.json
+モデルの場所(上から順に探す): 環境変数 EXNER_LM、%LOCALAPPDATA%\\Exner IME\\models\\exner-lm、同梱の models\\exner-lm。
+  model.int8.onnx(CPU 用。無ければ model.onnx)、GPU なら model.fp16.onnx か model.onnx、tokenizer.json、exner-lm.json、blind.json
 モデルはアプリと別のファイルにしておく(ライセンスが別。インストーラーには入れない)。
 """
 import json
@@ -33,8 +33,8 @@ USER_COST = 5000      # 登録した語を網に足すとき、同じ区間に�
 
 
 def model_dir():
-    for d in (os.environ.get("EXNER_WERNI"), os.path.join(LOCAL, "models", "werni"), resource_path("models", "werni")):
-        if d and os.path.exists(os.path.join(d, "werni.json")):
+    for d in (os.environ.get("EXNER_LM"), os.path.join(LOCAL, "models", "exner-lm"), resource_path("models", "exner-lm")):
+        if d and os.path.exists(os.path.join(d, "exner-lm.json")):
             return d
     return None
 
@@ -111,13 +111,13 @@ class Analysis:
         return bounds or [(0, len(self.reading))]
 
 
-class Werni:
+class ExnerLM:
     def __init__(self, directory, device="auto"):
         import numpy as np
         import onnxruntime as ort
         from tokenizers import Tokenizer
         self.np = np
-        with open(os.path.join(directory, "werni.json"), encoding="utf-8") as f:
+        with open(os.path.join(directory, "exner-lm.json"), encoding="utf-8") as f:
             cfg = json.load(f)
         self.cfg, self.name = cfg, cfg.get("name", os.path.basename(directory))
         self.ctx_tokens, self.ctx_chars = cfg["ctx_tokens"], cfg["ctx_chars"]
@@ -125,7 +125,7 @@ class Werni:
         self.cls, self.sep, self.pad, self.unk = cfg["cls"], cfg["sep"], cfg["pad"], cfg["unk"]
         self.cost_scale = math.exp(cfg["cost_scale"])
         self.fallback_bias, self.draft_bias = cfg["fallback_bias"], cfg["draft_bias"]
-        # 学習で一度も見ていない「読み→表記」の組(tools/make_werni_blind.py)。その辺の点数はモデルに任せない
+        # 学習で一度も見ていない「読み→表記」の組(研究用リポジトリで作る)。その辺の点数はモデルに任せない
         self.blind = set()
         if os.path.exists(os.path.join(directory, "blind.json")):
             with open(os.path.join(directory, "blind.json"), encoding="utf-8") as f:
@@ -169,10 +169,10 @@ class Werni:
                 if s.get_providers()[0] == provider:
                     return s, provider
             except Exception:
-                log.exception("could not start Werni on %s", provider)
-        raise RuntimeError("Werni のモデルを読み込めませんでした")
+                log.exception("could not start Exner LM on %s", provider)
+        raise RuntimeError("Exner LM のモデルを読み込めませんでした")
 
-    # ---- 入力の組み立て(tools/train_werni.py の Collator と同じ並べ方)
+    # ---- 入力の組み立て(学習と同じ並べ方)
     def ids(self, s):
         v = self.ids_cache.get(s)
         if v is None:
@@ -375,16 +375,16 @@ def load(device="auto"):
             return _model
         d = model_dir()
         if not d:
-            log.info("Werni model not found")
+            log.info("Exner LM model not found")
             _model = False
             return _model
         try:
             t = time.monotonic()
-            _model = Werni(d, device)
-            log.info("Werni %s on %s (load %d ms, first run %d ms)", _model.name, _model.provider,
+            _model = ExnerLM(d, device)
+            log.info("Exner LM %s on %s (load %d ms, first run %d ms)", _model.name, _model.provider,
                      (time.monotonic() - t) * 1000, _model.warmup_ms)
         except Exception:
-            log.exception("could not load Werni")
+            log.exception("could not load Exner LM")
             _model = False
         return _model
 
@@ -399,5 +399,5 @@ def loading():
 
 
 def describe():
-    """記録用: 使っているモデルの名前と実行先(例: werni:v1-dj3-2000k-ema@DmlExecutionProvider)。Werni が無ければ None。"""
-    return f"werni:{_model.name}@{_model.provider}" if _model else None
+    """記録用: 使っているモデルの名前と実行先(例: exner-lm:Exner LM v1.0@CPUExecutionProvider)。モデルが無ければ None。"""
+    return f"exner-lm:{_model.name}@{_model.provider}" if _model else None

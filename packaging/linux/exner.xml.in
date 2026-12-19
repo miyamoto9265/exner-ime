@@ -17,7 +17,7 @@
       <icon>__EXNER_ICON__</icon>
       <layout>default</layout>
       <longname>Exner IME</longname>
-      <description>文脈で選ぶ日本語入力 (Werni)</description>
+      <description>文脈で選ぶ日本語入力</description>
       <rank>80</rank>
     </engine>
   </engines>

@@ -371,7 +371,7 @@ final class ExnerInputController: IMKInputController {
             if let viewJSON = EngineSocket.shared.request(clientID: clientID, line: "VIEW") {
                 CandidatePanel.shared.render(jsonText: viewJSON, caretRect: rect)
             }
-            // Werni が非同期計算中の場合(waiting)、80ms 後に STATE を 1 回取りに行く
+            // Exner LM が非同期計算中の場合(waiting)、80ms 後に STATE を 1 回取りに行く
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
                 guard let self = self, self.composing else { return }
                 if let st = EngineSocket.shared.request(clientID: self.clientID, line: "STATE") {

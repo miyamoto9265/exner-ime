@@ -185,6 +185,13 @@ class PipeServer(threading.Thread):
                 kernel32.DisconnectNamedPipe(h)
                 kernel32.CloseHandle(h)
 
+    def push_all(self, message):
+        """つながっている入力方式すべてに知らせる(日本語入力のオン/オフが変わったときなど)。"""
+        with self.lock:
+            clients = list(self.events)
+        for client in clients:
+            self.push(client, message)
+
     def push(self, client, message="REFRESH"):
         """入力方式に知らせる(状態を取りに来てもらう)。"""
         with self.lock:
@@ -282,17 +289,25 @@ WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST = 0x08000000, 0x80, 0x8
 WS_EX_LAYERED, WS_EX_TRANSPARENT = 0x80000, 0x20
 
 
-def make_floating(win):
-    """Tk の窓を、フォーカスを奪わずマウスも素通しする最前面の窓にする。"""
+def make_floating(win, click_through=True):
+    """Tk の窓を、フォーカスを奪わない最前面の窓にする。click_through ならマウスも素通しする。"""
     before = user32.GetForegroundWindow()
     win.overrideredirect(True)
     win.attributes("-topmost", True)
-    win.attributes("-alpha", 0.99)  # レイヤードウィンドウにする(クリック素通しに必要)
+    if click_through:
+        win.attributes("-alpha", 0.99)  # レイヤードウィンドウにする(クリック素通しに必要)
     win.update_idletasks()
     hwnd = int(win.wm_frame(), 16)
     style = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
-    user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
-                             | WS_EX_LAYERED | WS_EX_TRANSPARENT)
+    extra = WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST
+    if click_through:
+        extra |= WS_EX_LAYERED | WS_EX_TRANSPARENT
+    user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | extra)
+    try:  # Windows 11 では角を丸める(DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUNDSMALL)
+        pref = ctypes.c_int(3)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
+    except (AttributeError, OSError):
+        pass
     user32.ShowWindow(hwnd, SW_HIDE)
     # Tk は作った窓を一度前面に出すので、打っている最中のアプリに前面を返す
     if before and user32.GetForegroundWindow() != before:

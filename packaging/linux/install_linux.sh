@@ -17,7 +17,7 @@ python3 -c "import gi; gi.require_version('IBus', '1.0'); from gi.repository imp
 }
 
 echo "==> 2. 仮想環境と依存パッケージの導入 ($VENV_DIR)"
-mkdir -p "$SHARE_DIR" "$LIBEXEC_DIR" "$IBUS_COMP_DIR" "$SHARE_DIR/models/werni"
+mkdir -p "$SHARE_DIR" "$LIBEXEC_DIR" "$IBUS_COMP_DIR" "$SHARE_DIR/models/exner-lm"
 python3 -m venv --system-site-packages "$VENV_DIR"
 "$VENV_DIR/bin/pip" install --upgrade pip
 "$VENV_DIR/bin/pip" install "mozcpy==0.3.0" "mecab-python3>=1.0.9" "numpy>=2.0" "onnxruntime>=1.20.1" "tokenizers>=0.21.0" "sentencepiece>=0.2.0"
@@ -54,8 +54,8 @@ fi
 cat <<EOF
 
 導入が完了しました。
-- Werni モデルの配置先: $SHARE_DIR/models/werni/
-  (model.int8.onnx, tokenizer.json, werni.json をここに置くと自動で Werni が使われます)
+- Exner LM モデルの配置先: $SHARE_DIR/models/exner-lm/
+  (model.int8.onnx, tokenizer.json, exner-lm.json をここに置くと自動で Exner LM が使われます)
 - IBus が ~/.local/share/ibus/component を読まない環境では、次を 1 回実行してください:
   sudo cp "$IBUS_COMP_DIR/exner.xml" /usr/share/ibus/component/exner.xml && ibus restart
 - 設定 → キーボード → 入力ソース から「日本語 (Exner IME)」を追加して選択してください。

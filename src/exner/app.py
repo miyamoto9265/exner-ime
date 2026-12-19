@@ -7,7 +7,7 @@ import sys
 import threading
 import tkinter as tk
 
-from . import APP_NAME, local_lm, werni, win32
+from . import APP_NAME, exner_lm, local_lm, win32
 from .config import Settings, resource_path, setup_logging
 from .converter import Converter
 from .engine import Engine
@@ -31,7 +31,7 @@ class App:
         self.root.withdraw()
         self.settings_window = None
         ctypes.windll.ole32.CoInitialize(None)  # MSAA でキャレット位置を聞くため
-        self.candidates = CandidateWindow(self.root)
+        self.candidates = CandidateWindow(self.root, on_settings=self.open_settings)
         self.flash = ModeFlash(self.root)
         self.tray = win32.TrayIcon(
             {"on": resource_path("assets", "tray_on.ico"), "off": resource_path("assets", "tray_off.ico")},
@@ -57,8 +57,8 @@ class App:
         self.root.mainloop()
 
     def load_models(self):
-        """Werni があればそれを使う。無い・読めないときだけ、前の方式(GPT-2 で並べ替え)を読み込む。"""
-        if not werni.load(self.settings["werni_device"]):
+        """Exner LM があればそれを使う。無い・読めないときだけ、前の方式(GPT-2 で並べ替え)を読み込む。"""
+        if not exner_lm.load(self.settings["lm_device"]):
             local_lm.load()
 
     # ---- UI スレッド
@@ -69,6 +69,7 @@ class App:
                 msg = self.queue.get_nowait()
                 if msg[0] == "mode":
                     self.update_tray()
+                    self.server.push_all("MODE")  # タスクバーの「あ/A」を合わせてもらう
                     self.flash.show(self.engine.enabled, self.engine.rect)
                 elif msg[0] == "cmd":
                     self.command(msg[1])
