@@ -35,6 +35,9 @@ DEFAULTS = {
     "lm_device": "cpu",
     # 分割入力で組み立てた語(辞書にない語)を、読みと組にして自動で登録する(userwords.py)
     "user_words_auto": True,
+    # 1 日 1 回、GitHub に新しい版があるかを聞く(updater.py。送るものはそこに書いてある)
+    "update_check": True,
+    "update_checked_at": 0,
 }
 
 
