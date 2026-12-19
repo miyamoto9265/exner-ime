@@ -1,30 +1,25 @@
 # MCK-Bench 400
 
-**文脈を読めないと解けない、日本語かな漢字変換のベンチマーク。**
+MCK-Bench（Multi-domain Contextual Kana Conversion）は、日本語のかな漢字変換（IME）を評価するためのデータセットです。読みが同じで、文脈によって正しい表記が変わる文を集めています。400 大問・931 文、8 分野です。
 
-MCK-Bench（Multi-domain Contextual Kana Conversion）は、日本語 IME の変換エンジンと変換モデルのための評価セットです。400 大問・931 文、8 つの分野。すべての文が、このベンチのために新しく書かれ、人の目で 1 文ずつ確かめられています。
+> *MCK-Bench is an evaluation set for Japanese kana-to-kanji conversion (IME). It contains 400 contrast sets (931 items) across 8 domains. Each set presents the same reading in different contexts where the correct output differs, and a set is counted as correct only if every item in it is correct. All items were newly written and manually reviewed.*
 
-> *MCK-Bench is a benchmark for Japanese kana-to-kanji conversion (IME). 400 contrast sets / 931 items across 8 domains. Each set asks the same reading in different contexts, where the correct output differs; a set scores only if every item in it is right. All items are newly written and human-verified. A widely used dictionary-based IME (Mozc) solves 6.5% of the sets.*
+## ねらい
 
-## なぜ作ったか
+かな漢字変換では、読みだけでは表記が決まらず、前に書いた内容で決まる場合があります。
 
-日本語 IME の精度は、長いあいだ「よく出る語を当てられるか」で測られてきました。けれども実際に使っていて困るのは、読みが同じで、前に何を書いたかで答えが変わる場面です。
+- 「いがい」: 「それ**以外**なら」／「**意外**だった」
+- 「でなおします」: 「明日また**出直します**」／「こちら**で直します**」
+- 「かんきょうしょう」: 「**環境省**が発表した」／「**環境賞**を受賞した」
 
-- 「**いがい**」は、「それ**以外**なら」か「**意外**だった」か。
-- 「**でなおします**」は、「明日また**出直します**」か「こちら**で直します**」か。
-- 「**かんきょうしょう**」は、「**環境省**が発表した」か「**環境賞**を受賞した」か。
+MCK-Bench は、このような場合に文脈に合った表記を 1 位に出せるかを測ります。
 
-どれも、読みだけを見ていては決まりません。MCK-Bench は、この「文脈で決まる変換」だけを集めました。
+## 特徴
 
-## 3 つの特徴
-
-**1. 大問で採点する。** 同じ読みを、答えが違う 2〜4 個の文脈で出し、**全部当てたときだけ 1 点**にします。いちばんよく出る表記をいつも返す方式は、大問の片方を必ず落とすので点になりません。文脈を使えているかどうかが、そのまま点に出ます。
-
-**2. 難しく、まだ伸びしろがある。** 辞書と統計で変換する代表的な IME（Mozc）は、大問の 6.5% しか解けません。文脈を読むニューラルの変換モデルでも 76% で、上は空いています（下の基準値）。
-
-**3. 新しく書き、全部確かめた。** 文は Web や既存のコーパスから取っていません。931 文すべてを新しく書き、人が 1 文ずつ採用・編集・却下を決めました。学習データに混ざっている心配が少なく、正解に誤りが残りにくい作りです。
-
-分野は、チャット・SNS・メール・ニュース・百科・技術文書・公用文・小説の 8 つで、各 50 大問です。くだけた話し言葉から条文まで、同じ物差しで測れます。
+- **大問単位の採点**: 同じ読みを、正解が異なる 2〜4 個の文脈で出し、全文が正解のときだけ 1 点とします。文脈によらず同じ表記を返す方式では、大問の一部が不正解になります。
+- **8 分野**: チャット・SNS・メール・ニュース・百科・技術文書・公用文・小説を各 50 大問。
+- **新規の作文と人手の確認**: 文は既存のコーパスからの抜き出しではなく、このデータセットのために書いたものです。931 文すべてを人が確認し、採用・編集・却下を決めています。
+- **文脈つき**: 全文に、同じ書き手が直前に書いた文（`context`）が付いています。文脈あり・なしの 2 条件で評価できます。
 
 ## 大問の型
 | 型 | 大問 | 例 |
@@ -34,7 +29,7 @@ MCK-Bench（Multi-domain Contextual Kana Conversion）は、日本語 IME の変
 | 複合語（部品が同じ読み） | 26 | 環境省／環境賞、使用上／仕様上 |
 | 活用・口語（活用形や口語と同じ読みの名詞） | 17 | 拭こう／不幸、金ない／（事故になり）かねない |
 
-区切り・複合語・活用/口語の 3 つは、IME を毎日使っていて実際に外れた例から立てた型です。同音異義語だけを追うベンチでは見えない失敗を拾います。
+区切り・複合語・活用/口語の 3 つは、IME を毎日使っていて実際に外れた例から立てた型です。
 
 ## 形式（items.jsonl、1 行 1 文）
 ```
@@ -78,7 +73,7 @@ Mozc は mozc_emacs_helper に読みを打ち、スペースで変換した 1 �
 from datasets import load_dataset
 ds = load_dataset("xoughn/mck-bench", split="test")
 ```
-各文の `reading` を変換し（文脈ありの条件では `context` を前置きにして）、1 位から順に `candidates` に入れた jsonl を作って `score.py` に渡します。結果を載せたい方は、Community タブからお知らせください。
+各文の `reading` を変換し（文脈ありの条件では `context` を前置きにして）、1 位から順に `candidates` に入れた jsonl を作って `score.py` に渡します。
 
 ## 既知の限界
 - 400 大問はすべて公開で、秘匿版はまだありません。
