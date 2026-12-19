@@ -17,7 +17,10 @@ namespace {
 const wchar_t *kMsgWndClass = L"ExnerTipMessageWindow";
 const UINT WM_EXNER_REFRESH = WM_APP + 1;
 const UINT WM_EXNER_MODE = WM_APP + 2;
-const DWORD kCallTimeoutMs = 800;
+// Exner が応答するまで待つ時間。しばらく使わずに手放したモデルを読み直す間(LG ノートで約 1.2 秒)、
+// Python の GIL がふさがって応答が止まる。800ms ではここで切れてキーが素通りし、打ち始めが崩れた
+// (「きょうは」→「yこうは」、2026-12-20)。読み直しより長く待つ。Exner が落ちているときはパイプが切れてすぐ戻る。
+const DWORD kCallTimeoutMs = 3000;
 const int kContextChars = 120;
 
 // ------------------------------------------------------------------ 文字列
