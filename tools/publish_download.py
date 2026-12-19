@@ -6,7 +6,7 @@
 
 使い方(AWS の権限がある環境で。aws CLI を使う):
   python tools/publish_download.py --bucket <S3 バケット> --distribution <CloudFront ID> \\
-      dist/exner-ime-1.0.0-setup.exe dist/exner-ime-1.0.0-macos-arm64.pkg dist/exner-ime_1.0.0_amd64.deb
+      dist/exner-ime-1.0.0-setup.exe dist/exner-ime-1.0.0-macos-arm64.dmg dist/exner-ime_1.0.0_amd64.deb
 
   - 同じ版の案内がすでにあれば、渡さなかった OS の行は残す(OS ごとに別の日に上げられる)。
   - 違う版を上げると、案内はその版だけになる(古い版の OS の行は消える。ファイルは残る)。
@@ -26,7 +26,7 @@ import tempfile
 SITE = "https://exner.jp/"
 KINDS = [  # (ファイル名, 案内のキー, Content-Type)
     (re.compile(r"^exner-ime-(\d+\.\d+\.\d+)-setup\.exe$"), "windows-x64", "application/vnd.microsoft.portable-executable"),
-    (re.compile(r"^exner-ime-(\d+\.\d+\.\d+)-macos-arm64\.pkg$"), "macos-arm64", "application/octet-stream"),
+    (re.compile(r"^exner-ime-(\d+\.\d+\.\d+)-macos-arm64\.dmg$"), "macos-arm64", "application/x-apple-diskimage"),
     (re.compile(r"^exner-ime_(\d+\.\d+\.\d+)_amd64\.deb$"), "linux-amd64", "application/vnd.debian.binary-package"),
 ]
 

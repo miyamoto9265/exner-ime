@@ -30,10 +30,10 @@ class UpdaterTest(unittest.TestCase):
         self.assertIsNotNone(updater.newer(manifest("1.0.10"), current="1.0.9"))  # 数字で比べる
 
     def test_each_os_reads_its_own_file(self):
-        m = manifest("1.0.1", key="macos-arm64", name="exner-ime-1.0.1-macos-arm64.pkg")
+        m = manifest("1.0.1", key="macos-arm64", name="exner-ime-1.0.1-macos-arm64.dmg")
         self.assertIsNone(updater.newer(m, current="1.0.0"))  # Windows 用が載っていない
         info = updater.newer(m, current="1.0.0", key="macos-arm64")
-        self.assertEqual(info["name"], "exner-ime-1.0.1-macos-arm64.pkg")
+        self.assertEqual(info["name"], "exner-ime-1.0.1-macos-arm64.dmg")
 
     def test_broken_or_foreign_manifest_is_ignored(self):
         self.assertIsNone(updater.newer(manifest("2.0.0", schema=2), current="1.0.0"))
