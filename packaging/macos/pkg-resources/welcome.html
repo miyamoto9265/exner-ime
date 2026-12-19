@@ -1,8 +1,10 @@
 <!DOCTYPE html>
 <html lang="ja"><head><meta charset="utf-8">
-<style>body{font-family:-apple-system,"Hiragino Sans",sans-serif;font-size:13px;line-height:1.6}</style></head>
-<body>
-<h2>Exner 日本語入力</h2>
-<p>前後の文脈を読んで変換候補を選ぶ日本語入力です。変換は Mac の中（CPU）だけで行い、入力した文章を外部に送りません。</p>
-<p>インターネットにつなぐのは、新しい版の確認（1 日 1 回）だけです。</p>
-</body></html>
+<style>
+html,body{margin:0;height:100%;background:transparent}
+body{display:flex;align-items:center;justify-content:center}
+img{width:300px;height:auto}
+.dark{display:none}
+@media (prefers-color-scheme: dark){.light{display:none}.dark{display:block}}
+</style></head>
+<body><img class="light" src="logo.png" alt="Exner 日本語入力"><img class="dark" src="logo-dark.png" alt="Exner 日本語入力"></body></html>

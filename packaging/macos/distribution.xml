@@ -2,7 +2,6 @@
 <installer-gui-script minSpecVersion="2">
   <title>Exner 日本語入力 __VERSION__</title>
   <welcome file="welcome.html" mime-type="text/html"/>
-  <license file="LICENSE.txt"/>
   <conclusion file="conclusion.html" mime-type="text/html"/>
   <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
   <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
