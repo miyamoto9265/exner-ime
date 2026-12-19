@@ -679,10 +679,14 @@ class LiveTest(unittest.TestCase):
         e = self.e
         e.live = ("きょうは", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("は", ["は"])])
         e.romaji.kana = "きょうはいい"
-        # 打ち足した: 前の文節は変換のまま、最後の文節と打ち足した部分はかな
+        # 打ち足した: 前の変換は(最後の文節も)変換のまま、打ち足した部分だけかな。最後の文節をかなに戻すと
+        # 変換→かな→変換 とちらつく
         self.assertEqual(e.live_text(), "今日はいい")
         e.live = ("きょうはい", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("はい", ["肺"])])
-        self.assertEqual(e.live_text(), "今日はいい")
+        self.assertEqual(e.live_text(), "今日肺い")
+        e.romaji.kana = "きょうはえ"  # 最後の文節の読みが変わった(消して打ち直した): その文節はかな
+        self.assertEqual(e.live_text(), "今日はえ")
+        e.romaji.kana = "きょうはいい"
         e.romaji.kana = "きょう"  # 消した: 残った文節は変換のまま
         self.assertEqual(e.live_text(), "今日")
         # 子音だけ打った(まだかなになっていない): 読みは同じなので変換のまま、ローマ字を後ろに見せる

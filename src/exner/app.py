@@ -107,7 +107,7 @@ class App:
     def tray_menu(self):
         return [(CMD_TOGGLE, "日本語入力（半角/全角）", self.engine.enabled),
                 (CMD_AI, "AI で変換", self.engine.ai_enabled),
-                (CMD_LIVE, "ライブ変換（試作）", self.engine.live_enabled),
+                (CMD_LIVE, "ライブ変換", self.engine.live_enabled),
                 None,
                 (CMD_SETTINGS, "設定…", False),
                 *([(CMD_UPDATE, f"{APP_NAME} {self.update_info['version']} に更新", False)] if self.update_info else []),
