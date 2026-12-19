@@ -1,5 +1,4 @@
 """画面: 候補ウィンドウ、オン/オフの表示、設定画面。"""
-import os
 import re
 import tkinter as tk
 from tkinter import font as tkfont
@@ -622,25 +621,10 @@ class SettingsWindow:
         y = self.card(x, y, w, [self.srow("更新を自動で確かめる",
                                           "1 日 1 回、新しい版があるかを確かめます。入力した文章・辞書・設定は送りません。",
                                           st["update_check"], flip("update_check")), status])
-        from .config import DEFAULTS
-        if "history_enabled" in DEFAULTS:  # 変換の記録(開発用)。公開版から外したら出ない
-            y = self.label(x, y + 14, "記録（開発用）")
-
-            def where(cx, cy, cw):
-                self.text(cx, cy + 15, "記録の場所", 13.5, anchor="w")
-                self.pill(cx + cw, cy, "開く", self.open_history)
-                return cy + 30
-            self.card(x, y, w, [self.srow("変換を記録する", "このPCの history フォルダに残します。外部には送りません。",
-                                          st["history_enabled"], flip("history_enabled")), where])
 
     def clear_learned(self):
         if messagebox.askyesno(APP_NAME, "覚えた変換をすべて消去しますか？", parent=self.win):
             self.app.engine.clear_learned()
-
-    def open_history(self):
-        from .history import HISTORY_DIR
-        os.makedirs(HISTORY_DIR, exist_ok=True)
-        os.startfile(HISTORY_DIR)
 
     # ---- ユーザー辞書
     def page_dict(self, x, y, w):

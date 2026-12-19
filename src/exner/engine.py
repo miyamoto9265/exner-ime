@@ -6,7 +6,6 @@
   STATE … いまの状態を返す(並べ替えの結果が後から届いたとき、入力方式が取りに来る)
 変換と並べ替えはワーカー、画面は UI スレッドで行う。
 """
-import copy
 import json
 import logging
 import os
@@ -23,7 +22,6 @@ else:
     win32 = None
 from .config import DICT_PATH, USER_WORDS_PATH
 from .converter import FUNCTION_WORDS
-from .history import segment_record, window_title
 from .romaji import Romaji, to_katakana
 from .userwords import TOP_AT, Assembler, UserWords, is_kanji
 
@@ -103,7 +101,6 @@ class Segment:
         self.cands = self.extras.arrange(self.main)
         self.probs, self.touched, self.base_top, self.ai_moved = None, False, self.cands[0], False
         self.learned = False  # 選び直して覚えた変換がある
-        self.mozc_top, self.picks = cands[0], 0  # 辞書の 1 位、候補を動かした回数(記録用)
 
     @property
     def text(self):
@@ -148,13 +145,14 @@ class Segment:
 
 
 class Engine:
-    def __init__(self, converter, settings, on_change, push=lambda client: None, history=None):
-        """on_change(what): 画面を更新してほしいとき。push(client): 入力方式に状態を取りに来てほしいとき。
-        history: 変換の記録(history.History)。None なら記録しない。"""
+    def __init__(self, converter, settings, on_change, push=lambda client: None):
+        """on_change(what): 画面を更新してほしいとき。push(client): 入力方式に状態を取りに来てほしいとき。"""
         self.converter, self.settings, self.on_change, self.push = converter, settings, on_change, push
-        self.history, self.trace, self.last_commit = history, None, {}
+        # trace: いまの 1 回の入力(打ち始めから確定・取り消しまで)の状態。自動ユーザー辞書登録の組み立ての
+        # 判定に使う。メモリの中だけで、ファイルには書かない
+        self.trace, self.last_commit = None, {}
         self.last_test = None  # 最後に TEST で数えたキー (client, vk, mods, 時刻)。続く KEY で二重に数えない
-        self.after = {}  # client → 確定のあとに押した、入力にならないキー(BackSpace・Delete・Ctrl+Z など)
+        self.after = {}  # client → 確定のあとに押した BackSpace・Delete・Ctrl+Z の数(組み立ての判定用)
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(4, thread_name_prefix="exner")
         self.enabled = bool(settings["start_on"])  # 日本語入力か英字か
@@ -227,7 +225,6 @@ class Engine:
                         self.note_after(client, vk, mods)
                 if self.trace is None:
                     self.start_trace(client, doc)
-                self.trace_key(vk, mods)
                 eat = self.on_key(vk, mods, ch)
                 self.after_key(client, vk, mods)
                 return self.state(eat)
@@ -388,8 +385,6 @@ class Engine:
     def on_key_converting(self, vk, mods, explicit_ch=None):
         segs, seg = self.segments, self.segments[self.focus]
         shift = bool(mods & SHIFT)
-        if vk in (VK_SPACE, VK_DOWN, VK_UP, VK_F6, VK_F7) or (0x31 <= vk <= 0x39 and not shift):
-            seg.picks += 1
         if vk in (VK_SPACE, VK_DOWN):
             seg.idx, seg.touched = (seg.idx + 1) % len(seg.cands), True
         elif vk == VK_UP:
@@ -407,8 +402,6 @@ class Engine:
             self.focus = min(len(segs) - 1, self.focus + 1)
         elif vk in (VK_ESCAPE, VK_BACK):
             kana = "".join(s.reading for s in segs)
-            if self.trace is not None:
-                self.trace["unconverts"] += 1  # 変換をやめてかなに戻した
             self.reset()
             self.romaji.kana = kana
         elif vk in (VK_F6, VK_F7):
@@ -531,10 +524,8 @@ class Engine:
 
     def commit_live(self):
         """ライブ変換中の Enter: 見えている変換で確定する。Space の変換と同じ道を通す(覚えた変換・
-        自動ユーザー辞書登録の組み立て判定・記録が同じに働く)。結果がまだなら届いてから確定する。"""
+        自動ユーザー辞書登録の組み立て判定が同じに働く)。結果がまだなら届いてから確定する。"""
         shown = self.display_text()
-        if self.trace is not None:
-            self.trace["live"] = True
         self.start_conversion([self.romaji.flush()])
         if self.segments is not None:
             self.commit()
@@ -615,7 +606,7 @@ class Engine:
             self.assembler.converting(self.client, "".join(readings))
         key, entry = self.ensure(readings, self.context, auto)
         if self.trace is not None:
-            self.trace["convs"].append((self.ms(), list(readings), auto, bool(entry["cands"]), entry))
+            self.trace["convs"].append(list(readings))
         self.key = key
         if entry["cands"]:
             self.apply(entry)
@@ -732,8 +723,6 @@ class Engine:
                 del readings[f + 1]
         else:
             return
-        if self.trace is not None:
-            self.trace["resizes"] += 1
         self.hold_text = self.display_text()
         self.segments = None
         self.focus = f
@@ -760,14 +749,12 @@ class Engine:
                 self.pool.submit(self.user_words.bump, s.user[2], s.user[3])  # 登録した語を使った
         if learned:
             self.pool.submit(self.save_learned)
-        if self.trace is not None:
-            self.trace["segments"] = [segment_record(s) for s in self.segments]
         self.last_segs = [(s.reading, s.text) for s in self.segments]
         self.last_undo = undo
         self.commit_text("".join(s.text for s in self.segments), "convert")
 
     def commit_text(self, text, kind="kana"):
-        """kind: 記録用の確定のしかた(convert: 変換して確定、kana: かなのまま、katakana: F7)。"""
+        """kind: 確定のしかた(convert: 変換して確定、kana: かなのまま、katakana: F7)。"""
         self.end_trace(kind if text else "cancel", text)
         segs, self.last_segs = self.last_segs, None
         undo, self.last_undo = self.last_undo, []
@@ -812,32 +799,11 @@ class Engine:
         if self.settings["user_words_auto"]:
             self.user_words.add(reading, word, "auto")
 
-    # ---- 記録(history.py)。1 回の入力の、キー・変換・候補・確定を 1 行に残す
-    def ms(self):
-        return round((time.monotonic() - self.trace["t0"]) * 1000)
-
+    # ---- 1 回の入力の区切り(組み立ての判定用。メモリの中だけ)
     def start_trace(self, client, doc):
-        now = time.monotonic()
-        prev = self.last_commit.get(client)
         after = self.after.get(client)
-        intact = None
-        if prev is not None and doc:  # 文書が分からない(空)ときは判定しない
-            # 確定のあとアプリにそのまま打った文字(英字など)が後ろに続くことがあるので、末尾一致ではなく
-            # 末尾の近く(前の確定の長さ + その後に押したキーの数)にそのまま残っているかで見る
-            window = len(prev[0]) + (len(after["keys"]) if after else 0) + 1
-            intact = prev[0] in doc[-window:]
         counts = (after["bs"], after["del"] + after["undo"], after.get("bs_first")) if after else None
-        self.trace = {"t0": now, "counts": counts, "time": time.strftime("%Y-%m-%d %H:%M:%S"), "client": client, "doc": doc,
-                      "context": self.context, "keys": [], "convs": [], "resizes": 0, "unconverts": 0,
-                      "started": False, "segments": None,
-                      "prev": None if prev is None else {
-                          "text": prev[0], "ago_ms": round((now - prev[1]) * 1000),
-                          # 前に確定した文字が文書の末尾近くに残っているか(消した・直したなら False。文書が分からなければ None)
-                          "intact": intact,
-                          "at_end": None if not doc else doc.endswith(prev[0]),  # カーソルの直前にある
-                          # 確定のあとに押したキー(アプリにそのまま届いたもの。消して打ち直したかの手がかり)
-                          "after": copy.deepcopy(self.after.get(client))},
-                      "title": window_title()}
+        self.trace = {"client": client, "doc": doc, "counts": counts, "convs": [], "started": False}
 
     def observe_commit(self, client, doc, counts=None):
         """前の確定とその後の BackSpace から、分割入力で組み立てた語を探す(userwords.Assembler)。
@@ -852,16 +818,10 @@ class Engine:
         bs, other, bs_first = counts or (after["bs"], after["del"] + after["undo"], after.get("bs_first"))
         self.assembler.observe(client, info, bs, other, doc, bs_first)
 
-    def trace_key(self, vk, mods):
-        if len(self.trace["keys"]) < 2000:
-            self.trace["keys"].append((self.ms(), vk, mods))
-
     def after_key(self, client, vk, mods):
         if self.trace is None:  # このキーで確定した
             if self.composing():  # 変換中に次の文字を打った: 続けて次の入力が始まった
                 self.start_trace(client, None)
-                self.trace["chained"] = True
-                self.trace_key(vk, mods)
                 self.trace["started"] = True
         elif self.composing():
             self.trace["started"] = True
@@ -881,41 +841,20 @@ class Engine:
         if kind != "cancel" or t["convs"] or t["client"] in self.assembler.chain:
             self.observe_commit(t["client"], t["doc"], counts)
         if kind == "cancel" and t["convs"]:  # 変換したが確定せずに消した: 組み立ての始まりかもしれない
-            self.assembler.abandoned(t["client"], "".join(t["convs"][-1][1]))
+            self.assembler.abandoned(t["client"], "".join(t["convs"][-1]))
         if text:
             self.last_commit[t["client"]] = (text, time.monotonic())
-            self.after[t["client"]] = {"bs": 0, "del": 0, "undo": 0, "keys": []}
+            self.after[t["client"]] = {"bs": 0, "del": 0, "undo": 0}
             if len(self.after) > 100:
                 self.after.pop(next(iter(self.after)))
             if len(self.last_commit) > 100:
                 self.last_commit.pop(next(iter(self.last_commit)))
-        if self.history is None:
-            return
-        convs = []
-        for at, readings, auto, ready, entry in t["convs"]:
-            cands = entry.get("cands")
-            convs.append({"t": at, "readings": readings, "auto": auto, "ready": ready,
-                          "segs": [r for r, _ in cands] if cands else None,
-                          "tops": [c[0] for _, c in cands] if cands else None,
-                          "cands_ms": entry.get("cands_ms"), "ai_ms": entry.get("ai_ms"),
-                          "engine": entry.get("engine"),
-                          "error": entry.get("error")})
-        self.history.write({
-            "time": t["time"], "dur_ms": round((time.monotonic() - t["t0"]) * 1000), "kind": kind, "text": text,
-            "app": self.history.app(t["client"]), "client": t["client"], "chained": t.get("chained", False),
-            "title": t["title"], "context": t["context"], "doc": t["doc"], "prev": t["prev"],
-            "ai_enabled": self.ai_enabled, "live": t.get("live", False),
-            "model_loaded": bool(exner_lm.get()) or not local_lm.loading(),
-            "engine": exner_lm.describe(), "keys": t["keys"], "convs": convs,
-            "resizes": t["resizes"], "unconverts": t["unconverts"], "segments": t["segments"]})
 
     def note_after(self, client, vk, mods):
         """確定のあとに押したキーを数える。アプリにそのまま届くキーは、アプリによって TEST だけ・KEY だけ・両方が来る。"""
         a = self.after.get(client)
         if a is None:
             return
-        if len(a["keys"]) < 50:
-            a["keys"].append((vk, mods))
         if vk == VK_BACK:
             now = time.monotonic()
             # BackSpace の途中で手を止めた(見て確かめた)ところまでの数。組み立てた語をあとで全部消したときに使う
