@@ -25,6 +25,20 @@ namespace ExnerSetup
         [STAThread]
         static int Main()
         {
+#if UNINSTALLER
+            // アンインストールの画面（ExnerUninstall.exe）。同じソースから -Uninstaller でビルドする
+            var args = Environment.GetCommandLineArgs();
+            var rest = new string[Math.Max(0, args.Length - 1)];
+            Array.Copy(args, 1, rest, 0, rest.Length);
+            int pre = Uninstall.Prepare(rest);
+            if (pre >= 0) return pre;
+            var uapp = new Application();
+            uapp.ShutdownMode = ShutdownMode.OnMainWindowClose;
+            var uwin = new UninstallWindow(rest);
+            foreach (var a in rest)
+                if (a.StartsWith("/preview:", StringComparison.OrdinalIgnoreCase)) uwin.Preview(a.Substring(9).ToLowerInvariant());
+            return uapp.Run(uwin);
+#else
             var app = new Application();
             app.ShutdownMode = ShutdownMode.OnMainWindowClose;
             var win = new SetupWindow();
@@ -35,6 +49,7 @@ namespace ExnerSetup
                 if (a.Equals("/update", StringComparison.OrdinalIgnoreCase)) win.StartOnLoad();
             }
             return app.Run(win);
+#endif
         }
     }
 

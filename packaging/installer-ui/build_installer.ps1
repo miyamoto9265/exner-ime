@@ -2,9 +2,10 @@
 # Windows に最初から入っている .NET Framework 4.8 の csc を使う（追加で入れるものはない）。build.ps1 から呼ぶ。
 param(
     [Parameter(Mandatory = $true)][string]$Version,
-    [Parameter(Mandatory = $true)][string]$Core,       # Inno Setup で作ったインストーラー
-    [Parameter(Mandatory = $true)][int]$FileCount,     # 進み具合の分母: Inno が置くファイルの数
-    [Parameter(Mandatory = $true)][string]$Out
+    [string]$Core,                                     # Inno Setup で作ったインストーラー（-Uninstaller では不要）
+    [int]$FileCount = 0,                               # 進み具合の分母: Inno が置くファイルの数
+    [Parameter(Mandatory = $true)][string]$Out,
+    [switch]$Uninstaller                               # アンインストールの画面（ExnerUninstall.exe）を作る。Inno に入れるので先に作る
 )
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path "$PSScriptRoot\..\.."
@@ -19,7 +20,7 @@ New-Item -ItemType Directory -Force $work | Out-Null
 $v4 = ($Version -replace '[^0-9.]', '') + ".0"
 @"
 using System.Reflection;
-[assembly: AssemblyTitle("Exner IME セットアップ")]
+[assembly: AssemblyTitle("$(if ($Uninstaller) { 'Exner IME アンインストール' } else { 'Exner IME セットアップ' })")]
 [assembly: AssemblyProduct("Exner IME")]
 [assembly: AssemblyCompany("xoughn")]
 [assembly: AssemblyCopyright("(c) 2026 xoughn")]
@@ -35,12 +36,16 @@ $cscArgs = @(
     "/win32manifest:$PSScriptRoot\app.manifest",
     "/lib:$fw\WPF",
     "/r:PresentationFramework.dll", "/r:PresentationCore.dll", "/r:WindowsBase.dll", "/r:System.Xaml.dll",
-    "/resource:$Core,Core.exe",
     "/resource:$root\assets\installer\logo.png,Logo.png",
     "/resource:$root\assets\installer\tile.png,Tile.png",
     "/resource:$root\LICENSE,License.txt",
     "/resource:$work\Info.txt,Info.txt",
-    "$PSScriptRoot\ExnerSetup.cs", "$work\AssemblyInfo.cs"
+    "$PSScriptRoot\ExnerSetup.cs", "$PSScriptRoot\ExnerUninstall.cs", "$work\AssemblyInfo.cs"
 )
+if ($Uninstaller) { $cscArgs = @("/define:UNINSTALLER") + $cscArgs }
+else {
+    if (-not $Core) { throw "-Core が要ります" }
+    $cscArgs += "/resource:$Core,Core.exe"
+}
 & $csc @cscArgs
 if ($LASTEXITCODE -ne 0) { throw "インストーラーの画面のビルドに失敗しました" }
