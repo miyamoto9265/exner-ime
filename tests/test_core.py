@@ -512,6 +512,17 @@ class EngineTest(unittest.TestCase):
         self.app.wait()
         self.assertEqual(self.e.segments[0].cands[0], "視葉")
 
+    def test_user_word_not_sent_back_by_gpt2_rerank(self):
+        # GPT-2 の並べ替えは登録した語を見ていないので、点が無くても後ろへ回さない(Exner LM のときだけ後ろへ)
+        for saw, last in ((False, False), (True, True)):
+            seg = engine_mod.Segment("たいし", ["大使", "大師", "胎脂"])
+            seg.user = ("胎脂", 1, "たいし", "胎脂", "手動登録")
+            seg.ai_saw_user = saw
+            self.e.apply_ai(seg, {"大使": 0.6, "大師": 0.4})
+            self.assertEqual(seg.cands[-1] == "胎脂", last, saw)
+            if not saw:
+                self.assertEqual(seg.cands[1], "胎脂")
+
     def test_assembled_word_with_particle_and_switch(self):
         self.e.user_words.add("たいし", "胎脂", n=2)
         self.app.type("taisiga")
@@ -944,6 +955,22 @@ class PrivacyTest(unittest.TestCase):
         from exner import updater
         self.assertEqual(updater.HEADERS["User-Agent"], "Exner-IME")
         self.assertEqual(updater.LATEST, "https://api.github.com/repos/miyamoto9265/exner-ime/releases/latest")
+
+
+class RerankGuardTest(unittest.TestCase):
+    def test_rerank_when_top_is_symbol(self):
+        # 先頭の候補が記号(%)で点から外れても落ちない(以前は KeyError)
+        from exner import local_lm
+
+        class Fake:
+            def scores(self, context, segments, i):
+                return {c: 0.0 for c in segments[i][1]}
+        saved, local_lm._model = local_lm._model, Fake()
+        try:
+            out = local_lm.rerank("", [("ぱーせんと", ["%", "パーセント", "％"])])
+        finally:
+            local_lm._model = saved
+        self.assertEqual(set(out[0]), {"パーセント"})
 
 
 class LocalModelTest(unittest.TestCase):
