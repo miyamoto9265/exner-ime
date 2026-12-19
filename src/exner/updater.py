@@ -1,12 +1,19 @@
-"""新しい版があるかを確かめ、あればインストーラーを取ってきて起動する(Windows)。
+"""新しい版があるかを確かめ、あればインストーラーを取ってくる。
 
 Exner が通信するのはここだけ。送るもの・送らないもの(README と設定の画面にも同じことを書く):
-  - 確かめる: GitHub の公開 API に「最新のリリース」を 1 回聞く(GET、1 日 1 回まで)。
+  - 確かめる: exner.jp の「最新の版の案内」(download/latest.json)を 1 回取ってくる(GET、1 日 1 回まで)。
     送るのは HTTPS の決まりで付く情報(接続元の IP アドレス)と、User-Agent「Exner-IME」だけ。
     入力した文章・辞書・設定・版の番号・PC の識別子は送らない。
-  - 更新する: 本人が「更新する」を押したときだけ、そのリリースの setup.exe を取ってくる。
-    GitHub が示す SHA-256 と合わなければ使わない。
+  - 更新する: 本人が「更新する」を押したときだけ、案内に書かれたインストーラーを exner.jp から取ってくる。
+    案内に書かれた SHA-256 と合わなければ使わない。
 設定の「更新を自動で確かめる」をオフにすると、確かめることもしない。
+
+案内(latest.json)の形は Windows・macOS・Linux で共通:
+  {"schema": 1, "version": "1.0.1", "date": "2026-12-20",
+   "files": {"windows-x64": {"url": "https://exner.jp/download/1.0.1/exner-ime-1.0.1-setup.exe",
+                             "size": 123, "sha256": "..."},
+             "macos-arm64": {...}, "linux-amd64": {...}}}
+呼ぶ側が自分の OS のキー(windows-x64 など)を渡す。キーが無い OS には更新を出さない。
 """
 import hashlib
 import json
@@ -20,9 +27,10 @@ from . import __version__
 
 log = logging.getLogger(__name__)
 
-LATEST = "https://api.github.com/repos/miyamoto9265/exner-ime/releases/latest"
-HEADERS = {"User-Agent": "Exner-IME", "Accept": "application/vnd.github+json"}
-ASSET = re.compile(r"^exner-ime-[\d.]+-setup\.exe$")
+SITE = "https://exner.jp/download/"
+MANIFEST = SITE + "latest.json"
+HEADERS = {"User-Agent": "Exner-IME"}
+WINDOWS = "windows-x64"
 TIMEOUT = 15
 
 
@@ -32,27 +40,31 @@ def parse_version(text):
     return tuple(int(x) for x in m.groups()) if m else None
 
 
-def newer(release, current=__version__):
-    """GitHub のリリース(JSON)が今の版より新しく、インストーラーが付いていれば {version, url, size, sha256}。"""
-    if release.get("draft") or release.get("prerelease"):
+def newer(manifest, current=__version__, key=WINDOWS):
+    """案内(latest.json)が今の版より新しく、この OS のインストーラーが載っていれば {version, url, size, sha256, name}。"""
+    if not isinstance(manifest, dict) or manifest.get("schema") != 1:
         return None
-    v, cur = parse_version(release.get("tag_name")), parse_version(current)
+    v, cur = parse_version(manifest.get("version")), parse_version(current)
     if not v or not cur or v <= cur:
         return None
-    for a in release.get("assets") or []:
-        if ASSET.match(a.get("name", "")):
-            digest = a.get("digest") or ""
-            sha = digest[7:] if digest.startswith("sha256:") else None
-            return {"version": ".".join(map(str, v)), "url": a.get("browser_download_url"), "size": a.get("size"),
-                    "sha256": sha, "name": a["name"]}
-    return None
+    f = (manifest.get("files") or {}).get(key)
+    if not isinstance(f, dict):
+        return None
+    url, sha = f.get("url") or "", (f.get("sha256") or "").lower()
+    if not url.startswith(SITE):
+        return None  # exner.jp の置き場以外からは取ってこない
+    name = url.rsplit("/", 1)[-1]
+    if not re.match(r"^[\w.-]+$", name):
+        return None
+    return {"version": ".".join(map(str, v)), "url": url, "size": f.get("size"),
+            "sha256": sha if re.match(r"^[0-9a-f]{64}$", sha) else None, "name": name}
 
 
-def check():
+def check(key=WINDOWS):
     """新しい版があれば newer() の形で返す。無ければ None。つながらないときは OSError。"""
     try:
-        with urllib.request.urlopen(urllib.request.Request(LATEST, headers=HEADERS), timeout=TIMEOUT) as r:
-            return newer(json.load(r))
+        with urllib.request.urlopen(urllib.request.Request(MANIFEST, headers=HEADERS), timeout=TIMEOUT) as r:
+            return newer(json.load(r), key=key)
     except (OSError, ValueError) as e:  # つながらないのは普通のこと。中身は記録しない
         log.info("update check failed: %s", type(e).__name__)
         raise OSError("update check failed") from None
@@ -65,7 +77,7 @@ def download(info, progress=lambda done, total: None):
     path = os.path.join(tempfile.gettempdir(), info["name"])
     h, done = hashlib.sha256(), 0
     try:
-        with urllib.request.urlopen(urllib.request.Request(info["url"], headers={"User-Agent": "Exner-IME"}),
+        with urllib.request.urlopen(urllib.request.Request(info["url"], headers=HEADERS),
                                     timeout=TIMEOUT) as r, open(path, "wb") as f:
             while True:
                 chunk = r.read(1 << 20)

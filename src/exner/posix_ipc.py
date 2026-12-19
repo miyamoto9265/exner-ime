@@ -10,7 +10,7 @@ import socket
 import sys
 import threading
 
-from . import exner_lm, local_lm
+from . import exner_lm, local_lm, posix_update
 from .config import LOCAL, Settings, setup_logging
 from .converter import Converter
 from .engine import Engine
@@ -80,6 +80,7 @@ class HeadlessDaemon:
         self.settings = Settings()
         self.engine = Engine(Converter(), self.settings, on_change=lambda what: None, push=lambda client: None)
         self.server = UnixSocketServer(self.handle, path=socket_path)
+        self.updates = posix_update.Updater(self.settings)  # 新しい版の確認(通信は updater.py だけ)
 
     def _is_pending(self):
         e = self.engine
@@ -121,6 +122,8 @@ class HeadlessDaemon:
             key = "ai_enabled" if line.startswith("SET_AI") else "live_conversion"
             self.settings[key] = line.endswith("\t1")
             return "OK"
+        if line.startswith("UPDATE_"):
+            return self.updates.handle(line)
         if line == "PING":
             return "PONG"
         return self.engine.handle(client, line)
@@ -128,6 +131,7 @@ class HeadlessDaemon:
     def run(self):
         self.server.start()
         threading.Thread(target=self._load_models, daemon=True, name="models").start()
+        threading.Thread(target=self.updates.run_forever, daemon=True, name="update").start()
         log.info("Exner daemon listening on %s", self.server.path)
         threading.Event().wait()
 

@@ -150,6 +150,14 @@ struct InfoPayload: Decodable {
     let support_dir: String
 }
 
+/// 常駐プロセスの UPDATE_* の返事(新しい版の確認。通信するのは Python の updater.py だけ)
+struct UpdatePayload: Decodable {
+    let auto: Bool
+    let state: String
+    let busy: Bool
+    let version: String?
+}
+
 struct AnyDecodable: Decodable {
     let stringValue: String?
     let intValue: Int?
@@ -429,7 +437,49 @@ final class ExnerInputController: IMKInputController {
         let feedbackItem = NSMenuItem(title: "ご意見・不具合の報告…", action: #selector(openFeedback(_:)), keyEquivalent: "")
         feedbackItem.target = self
         m.addItem(feedbackItem)
+        addUpdateItems(m)
         return m
+    }
+
+    // 新しい版: あれば「<版> に更新する…」、無ければ「新しい版を確かめる」。確かめ中・ダウンロード中はその一言を出す
+    private func addUpdateItems(_ m: NSMenu) {
+        guard let raw = EngineSocket.shared.request(clientID: clientID, line: "UPDATE_STATUS"),
+              let data = raw.data(using: .utf8),
+              let st = try? JSONDecoder().decode(UpdatePayload.self, from: data) else { return }
+        m.addItem(.separator())
+        if let v = st.version, !st.busy {
+            let item = NSMenuItem(title: "Exner IME \(v) に更新する…", action: #selector(installUpdate(_:)), keyEquivalent: "")
+            item.target = self
+            m.addItem(item)
+        } else {
+            let item = NSMenuItem(title: "新しい版を確かめる", action: st.busy ? nil : #selector(checkUpdate(_:)), keyEquivalent: "")
+            item.target = self
+            item.isEnabled = !st.busy
+            m.addItem(item)
+        }
+        if !st.state.isEmpty {
+            let note = NSMenuItem(title: st.state, action: nil, keyEquivalent: "")
+            note.isEnabled = false
+            m.addItem(note)
+        }
+        let auto = NSMenuItem(title: "更新を自動で確かめる", action: #selector(toggleUpdateAuto(_:)), keyEquivalent: "")
+        auto.target = self
+        auto.state = st.auto ? .on : .off
+        m.addItem(auto)
+    }
+
+    @objc func checkUpdate(_ sender: Any?) {
+        _ = EngineSocket.shared.request(clientID: clientID, line: "UPDATE_CHECK")
+    }
+
+    /// 常駐プロセスが exner.jp から .dmg を取ってきて SHA-256 を確かめ、開く(インストーラーが出る)
+    @objc func installUpdate(_ sender: Any?) {
+        _ = EngineSocket.shared.request(clientID: clientID, line: "UPDATE_INSTALL")
+    }
+
+    @objc func toggleUpdateAuto(_ sender: Any?) {
+        let on = (sender as? NSMenuItem)?.state != .on
+        _ = EngineSocket.shared.request(clientID: clientID, line: "UPDATE_AUTO\t\(on ? 1 : 0)")
     }
 
     @objc func toggleAI(_ sender: Any?) {

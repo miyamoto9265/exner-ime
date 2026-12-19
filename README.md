@@ -40,7 +40,7 @@ Exner IME は、Windows・macOS（Apple Silicon）・Linux（IBus）用の日本
 
 ### 1. 本体の導入
 
-- **Windows**: [Releases](https://github.com/miyamoto9265/exner-ime/releases) から `exner-ime-1.0.0-setup.exe` を入れ、**Win+Space** で「Exner IME」を選ぶ
+- **Windows**: [exner.jp](https://exner.jp) から `exner-ime-1.0.0-setup.exe` を取ってきて入れ、**Win+Space** で「Exner IME」を選ぶ
 - **macOS（Apple Silicon、macOS 13 以上）**: `exner-ime-1.0.0-macos-arm64.tar.gz` を展開して `./packaging/macos/build_macos.sh --install` を実行し、「システム設定 → キーボード → テキスト入力」から「Exner IME」を追加する
 - **Linux（IBus、Wayland / X11）**: `exner-ime-1.0.0-linux.tar.gz` を展開して `./install.sh` を実行し、入力ソースから「日本語 (Exner IME)」を追加する
 
@@ -74,10 +74,10 @@ Exner LM はインストーラーに同梱されているので、別に入れ�
 
 かな漢字変換もモデルによる選択も、端末の中だけで行います。入力した文章を外部に送ることも、入力の記録（打った文章・キー・アプリ名・ウィンドウ名など）をファイルに残すこともありません。
 
-Exner が通信するのは、新しい版があるかを確かめるときだけです（Windows 版、`src/exner/updater.py`）。
+Exner が通信するのは、新しい版があるかを確かめるときだけです（Windows・macOS・Linux とも `src/exner/updater.py`）。
 
-- **確かめる**: 1 日 1 回まで、GitHub の公開 API に最新のリリースを問い合わせます。送るのは、HTTPS で必ず相手に届く接続元の IP アドレスと、User-Agent「Exner-IME」だけです。入力した文章・辞書・設定・版の番号・端末の識別子は送りません。設定の「更新を自動で確かめる」をオフにすると、問い合わせもしません。
-- **更新する**: 通知や設定の「更新する」を押したときだけ、そのリリースのインストーラーを取ってきます。GitHub が示す SHA-256 と一致しなければ使いません。
+- **確かめる**: 1 日 1 回まで、exner.jp の「最新の版の案内」（`https://exner.jp/download/latest.json`）を取ってきます。送るのは、HTTPS で必ず相手に届く接続元の IP アドレスと、User-Agent「Exner-IME」だけです。入力した文章・辞書・設定・版の番号・端末の識別子は送りません。設定（macOS は入力メニュー）の「更新を自動で確かめる」をオフにすると、問い合わせもしません。
+- **更新する**: 通知や設定の「更新する」を押したときだけ、案内に書かれたインストーラーを exner.jp から取ってきます。案内に書かれた SHA-256 と一致しなければ使いません。
 
 端末に保存するのは、次のものだけです（場所は Windows の場合）。
 

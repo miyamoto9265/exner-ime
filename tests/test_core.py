@@ -947,7 +947,7 @@ class PrivacyTest(unittest.TestCase):
             self.assertNotIn(word, text.split('"""', 2)[2], word)
         from exner import updater
         self.assertEqual(updater.HEADERS["User-Agent"], "Exner-IME")
-        self.assertEqual(updater.LATEST, "https://api.github.com/repos/miyamoto9265/exner-ime/releases/latest")
+        self.assertEqual(updater.MANIFEST, "https://exner.jp/download/latest.json")
 
 
 class RerankGuardTest(unittest.TestCase):
