@@ -5,6 +5,11 @@
 #ifndef AppVersion
   #define AppVersion "0.4.0"
 #endif
+; 入力方式の DLL を入れるフォルダー。ビルドごとに名前を変え、同じ版を入れ直しても使用中の DLL を上書きしない
+#ifndef BuildStamp
+  #define BuildStamp GetDateTimeString('yyyymmddhhnnss', '', '')
+#endif
+#define DllDir AppVersion + "-" + BuildStamp
 
 [Setup]
 AppId={{6A1F3C2E-5B7D-4E8A-9C21-5A4B3D2E1F70}
@@ -36,10 +41,10 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Files]
 Source: "..\build\pyinstaller\dist\{#ExeName}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
-; 同じ版を入れ直すと、アプリに読み込まれている DLL は消せない: そのときは再起動で置き換える(restartreplace)
-; 入力方式の本体。使用中の古い版はそのまま残り、新しく起動したアプリから新しい版が読み込まれる
-Source: "..\build\tip\ExnerTIP64.dll"; DestDir: "{app}\{#AppVersion}"; Flags: ignoreversion regserver 64bit restartreplace uninsrestartdelete
-Source: "..\build\tip\ExnerTIP32.dll"; DestDir: "{app}\{#AppVersion}"; Flags: ignoreversion regserver 32bit restartreplace uninsrestartdelete
+; 入力方式の本体。ビルドごとの新しいフォルダーに入れるので、使用中の古い DLL を上書きしない(再起動で置き換える予約にならない)。
+; 開いているアプリは古い DLL のまま動き、新しく開いたアプリから新しい DLL が読み込まれる
+Source: "..\build\tip\ExnerTIP64.dll"; DestDir: "{app}\{#DllDir}"; Flags: ignoreversion regserver 64bit uninsrestartdelete
+Source: "..\build\tip\ExnerTIP32.dll"; DestDir: "{app}\{#DllDir}"; Flags: ignoreversion regserver 32bit uninsrestartdelete
 Source: "..\build\tip\tipctl.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -56,6 +61,7 @@ Name: "{autoprograms}\{#AppName}"; Filename: "{app}\{#ExeName}.exe"
 Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /grant *S-1-15-2-1:(OI)(CI)RX *S-1-15-2-2:(OI)(CI)RX /T /Q"; Flags: runhidden
 ; インストールした本人のキーボード一覧に入れ、ログイン時に起動するようにする
 Filename: "{app}\{#ExeName}.exe"; Parameters: "--setup"; Flags: runasoriginaluser runhidden waituntilterminated
+; インストールの初めに止めたアプリを起動し直す(開いているアプリの入力方式がすぐつながる)。画面付きのインストーラー(無音実行)は画面の側で起動する
 Filename: "{app}\{#ExeName}.exe"; Description: "{#AppName} を起動する"; Flags: runasoriginaluser nowait postinstall skipifsilent
 
 [UninstallRun]
@@ -66,6 +72,14 @@ Filename: "{app}\{#ExeName}.exe"; Parameters: "--unsetup"; Flags: runhidden wait
 Type: filesandordirs; Name: "{app}"
 
 [Code]
+// 消せないフォルダーを、次に管理者がログオンしたときに消す(RunOnce)
+procedure DeleteOnLogon(Path: String);
+begin
+  RegWriteStringValue(HKLM64, 'Software\Microsoft\Windows\CurrentVersion\RunOnce',
+    'ExnerIMEClean' + IntToStr(Abs(Random(2147483647))),
+    ExpandConstant('{cmd}') + ' /C rd /S /Q "' + Path + '"');
+end;
+
 // 使われていない古い版の DLL を消す(使用中のものは消えずに残るが、害はない)
 procedure RemoveOldDllsByPrefix(Dir: String; Prefix: String);
 var
@@ -74,8 +88,13 @@ begin
   if FindFirst(Dir + '\' + Prefix, Found) then
   try
     repeat
-      if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and (Found.Name <> '{#AppVersion}') then
+      if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and (Found.Name <> '{#DllDir}') then
+      begin
         DelTree(Dir + '\' + Found.Name, True, True, True);
+        // 使用中で消せなければ、次のログオンで消す(次のインストールでも消し直す)
+        if DirExists(Dir + '\' + Found.Name) then
+          DeleteOnLogon(Dir + '\' + Found.Name);
+      end;
     until not FindNext(Found);
   finally
     FindClose(Found);
@@ -103,4 +122,11 @@ procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
     RemoveOldDlls();
+end;
+
+// アンインストールで、使用中で残った DLL のフォルダーを次のログオンで消す
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if (CurUninstallStep = usPostUninstall) and DirExists(ExpandConstant('{app}')) then
+    DeleteOnLogon(ExpandConstant('{app}'));
 end;
