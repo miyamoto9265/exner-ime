@@ -16,6 +16,7 @@ namespace {
 
 const wchar_t *kMsgWndClass = L"ExnerTipMessageWindow";
 const UINT WM_EXNER_REFRESH = WM_APP + 1;
+const UINT WM_EXNER_MODE = WM_APP + 2;
 const DWORD kCallTimeoutMs = 800;
 const int kContextChars = 120;
 
@@ -480,6 +481,7 @@ class TextService : public ITfTextInputProcessorEx_,
                     public ITfThreadMgrEventSink,
                     public ITfKeyEventSink,
                     public ITfCompositionSink,
+                    public ITfCompartmentEventSink,
                     public ITfDisplayAttributeProvider_ {
 public:
     TextService() { InterlockedIncrement(&g_refs); }
@@ -495,6 +497,8 @@ public:
             *ppv = static_cast<ITfKeyEventSink *>(this);
         else if (riid == IID_ITfCompositionSink)
             *ppv = static_cast<ITfCompositionSink *>(this);
+        else if (riid == IID_ITfCompartmentEventSink)
+            *ppv = static_cast<ITfCompartmentEventSink *>(this);
         else if (riid == IID_ITfDisplayAttributeProvider_)
             *ppv = static_cast<ITfDisplayAttributeProvider_ *>(this);
         else {
@@ -549,6 +553,8 @@ public:
         CreateMessageWindow();
         if (!disabled_) {
             if (!EnsureConnected()) LaunchBackend();
+            SyncMode();
+            AdviseOpenClose(true);
             stopEvents_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             AddRef();
             eventsThread_ = CreateThread(nullptr, 0, EventsThread, this, 0, nullptr);
@@ -557,6 +563,7 @@ public:
     }
 
     STDMETHODIMP Deactivate() override {
+        AdviseOpenClose(false);
         if (stopEvents_) SetEvent(stopEvents_);
         if (eventsThread_) {
             WaitForSingleObject(eventsThread_, 2000);
@@ -657,6 +664,20 @@ public:
         return S_OK;
     }
 
+    // ITfCompartmentEventSink: タスクバーの「あ/A」を押されたなど、外から日本語入力のオン/オフが変わった
+    STDMETHODIMP OnChange(REFGUID guid) override {
+        if (guid != GUID_COMPARTMENT_KEYBOARD_OPENCLOSE_ || syncing_ || disabled_) return S_OK;
+        bool open = GetOpenClose();
+        if (open == modeOn_) return S_OK;
+        modeOn_ = open;
+        if (EnsureConnected()) {
+            std::wstring resp;
+            pipe_.Call(std::wstring(L"SETMODE\t") + (open ? L"1" : L"0"), resp);
+        }
+        SetConversion(open);
+        return S_OK;
+    }
+
     // ITfDisplayAttributeProvider
     STDMETHODIMP EnumDisplayAttributeInfo(IEnumTfDisplayAttributeInfo **ppEnum) override {
         *ppEnum = new ::EnumDisplayAttributeInfo();
@@ -675,8 +696,58 @@ public:
     void Apply(TfEditCookie ec, ITfContext *ctx, const std::wstring &commit, const std::wstring &text, bool hasText);
     std::wstring ReadContext(TfEditCookie ec, ITfContext *ctx);
     void Refresh();
+    void SyncMode();
 
 private:
+    ITfCompartment *Compartment(REFGUID guid) {
+        ITfCompartmentMgr *mgr = nullptr;
+        ITfCompartment *c = nullptr;
+        if (tm_ && SUCCEEDED(tm_->QueryInterface(IID_ITfCompartmentMgr, (void **)&mgr))) {
+            mgr->GetCompartment(guid, &c);
+            mgr->Release();
+        }
+        return c;
+    }
+    void SetCompartment(REFGUID guid, LONG value) {
+        ITfCompartment *c = Compartment(guid);
+        if (!c) return;
+        VARIANT v;
+        VariantInit(&v);
+        v.vt = VT_I4;
+        v.lVal = value;
+        c->SetValue(cid_, &v);
+        c->Release();
+    }
+    bool GetOpenClose() {
+        ITfCompartment *c = Compartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE_);
+        if (!c) return modeOn_;
+        VARIANT v;
+        VariantInit(&v);
+        bool open = modeOn_;
+        if (c->GetValue(&v) == S_OK && v.vt == VT_I4) open = v.lVal != 0;
+        c->Release();
+        return open;
+    }
+    void SetConversion(bool on) {
+        // かな入力ではなくローマ字・全角・ひらがな(TF_CONVERSIONMODE_NATIVE | FULLSHAPE | ROMAN)
+        SetCompartment(GUID_COMPARTMENT_KEYBOARD_INPUTMODE_CONVERSION_, on ? 0x0019 : 0x0000);
+    }
+    void AdviseOpenClose(bool on) {
+        if (on == (ocCookie_ != TF_INVALID_COOKIE)) return;
+        ITfCompartment *c = Compartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE_);
+        if (!c) return;
+        ITfSource *src = nullptr;
+        if (SUCCEEDED(c->QueryInterface(IID_ITfSource, (void **)&src))) {
+            if (on)
+                src->AdviseSink(IID_ITfCompartmentEventSink, static_cast<ITfCompartmentEventSink *>(this), &ocCookie_);
+            else
+                src->UnadviseSink(ocCookie_);
+            if (!on) ocCookie_ = TF_INVALID_COOKIE;
+            src->Release();
+        }
+        c->Release();
+    }
+
     static DWORD WINAPI EventsThread(void *param);
     static LRESULT CALLBACK MsgWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
 
@@ -729,6 +800,8 @@ private:
     HANDLE eventsThread_ = nullptr, stopEvents_ = nullptr;
     bool disabled_ = false;
     InputModeItem *modeItem_ = nullptr;
+    DWORD ocCookie_ = TF_INVALID_COOKIE;
+    bool modeOn_ = false, syncing_ = false;
     std::wstring clientId_;
 };
 
@@ -912,10 +985,22 @@ void TextService::Refresh() {
     s->Release();
 }
 
+// ExnerIME.exe の日本語入力のオン/オフを聞いて、Windows に知らせる(タスクバーの「あ/A」)
+void TextService::SyncMode() {
+    std::wstring resp;
+    if (!EnsureConnected() || !pipe_.Call(L"MODE", resp)) return;
+    modeOn_ = resp == L"1";
+    syncing_ = true;
+    SetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE_, modeOn_ ? 1 : 0);
+    SetConversion(modeOn_);
+    syncing_ = false;
+}
+
 LRESULT CALLBACK TextService::MsgWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_EXNER_REFRESH) {
+    if (msg == WM_EXNER_REFRESH || msg == WM_EXNER_MODE) {
         auto *ts = (TextService *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
-        if (ts) ts->Refresh();
+        if (ts && msg == WM_EXNER_REFRESH) ts->Refresh();
+        if (ts && msg == WM_EXNER_MODE) ts->SyncMode();
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
@@ -937,6 +1022,7 @@ DWORD WINAPI TextService::EventsThread(void *param) {
         std::wstring msg;
         if (!events.Receive(msg, 5000, ts->stopEvents_)) continue;
         if (msg == L"REFRESH" && ts->msgWnd_) PostMessageW(ts->msgWnd_, WM_EXNER_REFRESH, 0, 0);
+        if (msg == L"MODE" && ts->msgWnd_) PostMessageW(ts->msgWnd_, WM_EXNER_MODE, 0, 0);
     }
     ts->Release();
     return 0;
@@ -991,7 +1077,8 @@ std::wstring GuidString(REFGUID g) {
 }
 
 const GUID kCategories[] = {GUID_TFCAT_TIP_KEYBOARD, GUID_TFCAT_DISPLAYATTRIBUTEPROVIDER,
-                            GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT_, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT_};
+                            GUID_TFCAT_TIPCAP_IMMERSIVESUPPORT_, GUID_TFCAT_TIPCAP_SYSTRAYSUPPORT_,
+                            GUID_TFCAT_TIPCAP_INPUTMODECOMPARTMENT_};
 
 }  // namespace
 

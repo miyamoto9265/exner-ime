@@ -69,6 +69,7 @@ class App:
                 msg = self.queue.get_nowait()
                 if msg[0] == "mode":
                     self.update_tray()
+                    self.server.push_all("MODE")  # タスクバーの「あ/A」を合わせてもらう
                     self.flash.show(self.engine.enabled, self.engine.rect)
                 elif msg[0] == "cmd":
                     self.command(msg[1])

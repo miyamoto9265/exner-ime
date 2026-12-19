@@ -185,6 +185,13 @@ class PipeServer(threading.Thread):
                 kernel32.DisconnectNamedPipe(h)
                 kernel32.CloseHandle(h)
 
+    def push_all(self, message):
+        """つながっている入力方式すべてに知らせる(日本語入力のオン/オフが変わったときなど)。"""
+        with self.lock:
+            clients = list(self.events)
+        for client in clients:
+            self.push(client, message)
+
     def push(self, client, message="REFRESH"):
         """入力方式に知らせる(状態を取りに来てもらう)。"""
         with self.lock:
