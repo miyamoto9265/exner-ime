@@ -9,6 +9,7 @@ GPU があれば DirectML、無ければ CPU で動かす。文節の候補は�
   model.int8.onnx(CPU 用。無ければ model.onnx)、GPU なら model.fp16.onnx か model.onnx、tokenizer.json、exner-lm.json、blind.json
 モデルはアプリと別のファイルにしておく(ライセンスが別。インストーラーには入れない)。
 """
+import gc
 import json
 import logging
 import math
@@ -23,6 +24,10 @@ from . import converter as converter_mod
 from .config import LOCAL, resource_path
 from .romaji import is_alnum_run
 from .lattice import FALLBACK_COST, LatticeBuilder, add_number_edges
+
+# numpy の OpenBLAS は CPU のスレッドの数だけ作業用のメモリを確保する(20 スレッドで約 600MB)。行列計算には
+# 使わないので 1 本にする。numpy を読み込む前に決める必要がある(local_lm.py と同じ。入口によらず効くようにここでも)
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
 log = logging.getLogger(__name__)
 
@@ -136,11 +141,14 @@ class ExnerLM:
         self.tok.no_truncation()
         self.ids_cache = OrderedDict()
         self.lattice = LatticeBuilder()
-        self.tagger = MeCab.Tagger("-d " + converter_mod._dict_dir().replace("\\", "\\\\") + " -r " + os.devnull)
+        self.tagger = converter_mod.tagger()
         self.lock = threading.Lock()   # MeCab と ONNX の実行を 1 本ずつにする
         self.cache = OrderedDict()     # (文脈, 読み) → Analysis
         ort.disable_telemetry_events() if hasattr(ort, "disable_telemetry_events") else None
+        self.ort, self.directory, self.device = ort, directory, device
         self.session, self.provider = self.open(ort, directory, device)
+        self.last_used = time.monotonic()
+        self.reloading = False
         t = time.monotonic()
         self.analyze("", "きょうはいいてんきです")  # 最初の 1 回は遅いので、読み込みのうちに済ませる
         self.warmup_ms = round((time.monotonic() - t) * 1000)
@@ -164,6 +172,9 @@ class ExnerLM:
                 opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
             if provider == "CPUExecutionProvider":
                 opts.intra_op_num_threads = min(8, max(1, (os.cpu_count() or 2) // 2))
+                # アリーナ(使い終えた作業用メモリを返さずにため込む仕組み)を使わない。常駐のプライベートメモリが
+                # 約 900MB → 約 430MB。短い読みの中央値は 16.5 → 17.7ms、1 位の結果は同じ(2026-12-20 PC、262 入力)
+                opts.enable_cpu_mem_arena = False
             try:
                 s = ort.InferenceSession(path, opts, providers=[provider] if provider == "CPUExecutionProvider"
                                          else [provider, "CPUExecutionProvider"])
@@ -172,6 +183,43 @@ class ExnerLM:
             except Exception:
                 log.exception("could not start Exner LM on %s", provider)
         raise RuntimeError("Exner LM のモデルを読み込めませんでした")
+
+    # ---- しばらく使わないときに手放す(メモリを返す)
+    def ensure(self):
+        """セッションが無ければ読み直す。self.lock を持って呼ぶ。"""
+        self.last_used = time.monotonic()
+        if self.session is None:
+            t = time.monotonic()
+            self.session, self.provider = self.open(self.ort, self.directory, self.device)
+            log.info("Exner LM reloaded (%d ms)", (time.monotonic() - t) * 1000)
+
+    def release_if_idle(self, idle_seconds):
+        """idle_seconds の間使っていなければセッションを手放す。手放したら True。"""
+        if self.session is None or time.monotonic() - self.last_used < idle_seconds:
+            return False
+        with self.lock:
+            if self.session is None or time.monotonic() - self.last_used < idle_seconds:
+                return False
+            self.session = None
+        gc.collect()
+        log.info("Exner LM released after %d s idle", idle_seconds)
+        return True
+
+    def touch(self):
+        """キーが来た: 手放していれば裏で読み直し始める(変換キーを押すまでに読み終わるように)。"""
+        self.last_used = time.monotonic()
+        if self.session is None and not self.reloading:
+            self.reloading = True
+            threading.Thread(target=self.preload, daemon=True, name="exner-lm-reload").start()
+
+    def preload(self):
+        try:
+            with self.lock:
+                self.ensure()
+        except Exception:
+            log.exception("could not reload Exner LM")
+        finally:
+            self.reloading = False
 
     # ---- 入力の組み立て(学習と同じ並べ方)
     def ids(self, s):
@@ -316,6 +364,7 @@ class ExnerLM:
             if an is not None:
                 self.cache.move_to_end(key)
                 return an
+            self.ensure()
             edges, scores, head, base = [], [], "", 0
             for part in self.chunks(reading):
                 if not part:
@@ -368,8 +417,9 @@ _model = None
 _loading = threading.Lock()
 
 
-def load(device="auto"):
-    """モデルを読み込む(数秒かかるので、起動時に別スレッドから呼ぶ)。無い・読めないときは False。"""
+def load(device="auto", release_minutes=0):
+    """モデルを読み込む(数秒かかるので、起動時に別スレッドから呼ぶ)。無い・読めないときは False。
+    release_minutes: これだけの分使わなければセッションを手放す(0 なら手放さない)。"""
     global _model
     with _loading:
         if _model is not None:
@@ -384,10 +434,28 @@ def load(device="auto"):
             _model = ExnerLM(d, device)
             log.info("Exner LM %s on %s (load %d ms, first run %d ms)", _model.name, _model.provider,
                      (time.monotonic() - t) * 1000, _model.warmup_ms)
+            if release_minutes and release_minutes > 0:
+                threading.Thread(target=_release_loop, args=(_model, release_minutes * 60), daemon=True,
+                                 name="exner-lm-release").start()
         except Exception:
             log.exception("could not load Exner LM")
             _model = False
         return _model
+
+
+def _release_loop(model, idle_seconds):
+    while True:
+        time.sleep(min(30, idle_seconds))
+        try:
+            model.release_if_idle(idle_seconds)
+        except Exception:
+            log.exception("could not release Exner LM")
+
+
+def touch():
+    """キーが来たことを知らせる(手放していれば裏で読み直す)。"""
+    if _model:
+        _model.touch()
 
 
 def get():

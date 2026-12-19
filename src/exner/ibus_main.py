@@ -128,7 +128,7 @@ class LocalCore:
             cls._shared = (settings, Converter())
 
             def load():
-                if not exner_lm.load(settings["lm_device"]):
+                if not exner_lm.load(settings["lm_device"], settings["lm_release_minutes"]):
                     local_lm.load()
             threading.Thread(target=load, daemon=True, name="models").start()
         self.settings, converter = cls._shared

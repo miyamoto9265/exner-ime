@@ -26,6 +26,7 @@ def _req_ephemeral(sock_path, client_id, line):
     return lines[1] if len(lines) >= 2 else ""
 
 
+@unittest.skipUnless(hasattr(socket, "AF_UNIX"), "Unix ドメインソケットのない環境（Windows の Python）では動かさない")
 class PosixIPCTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
