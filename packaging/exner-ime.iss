@@ -1,4 +1,4 @@
-; Inno Setup のインストーラ設定。build.ps1 から使う。
+﻿; Inno Setup のインストーラ設定。build.ps1 から使う。
 ; 入力方式として Windows に登録するため、管理者権限でインストールする。
 #define AppName "Exner IME"
 #define ExeName "ExnerIME"
@@ -45,8 +45,11 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 Source: "..\build\pyinstaller\dist\{#ExeName}\*"; DestDir: "{app}\{#DllDir}"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; 入力方式の DLL。同じく新しいフォルダーに入れるので、使用中の古い DLL を上書きしない(再起動で置き換える予約にならない)。
 ; 開いているアプリは古い DLL のまま動き、新しく開いたアプリから新しい DLL が読み込まれる
-Source: "..\build\tip\ExnerTIP64.dll"; DestDir: "{app}\{#DllDir}"; Flags: ignoreversion regserver 64bit uninsrestartdelete
-Source: "..\build\tip\ExnerTIP32.dll"; DestDir: "{app}\{#DllDir}"; Flags: ignoreversion regserver 32bit uninsrestartdelete
+; アンインストールで使用中のため消せなかった DLL は、uninsrestartdelete で再起動時の削除にしない
+; (それだと再起動前に同じ版を入れ直すと、同じパスに削除の予約があるため Inno が「再起動が必要」で止まる)。
+; 代わりに {app} の外のごみ箱へ移してから、そちらを再起動時に消す(MoveLockedToTrash)
+Source: "..\build\tip\ExnerTIP64.dll"; DestDir: "{app}\{#DllDir}"; Flags: ignoreversion regserver 64bit
+Source: "..\build\tip\ExnerTIP32.dll"; DestDir: "{app}\{#DllDir}"; Flags: ignoreversion regserver 32bit
 Source: "..\build\tip\tipctl.exe"; DestDir: "{app}"; Flags: ignoreversion
 ; アンインストールの画面。「設定 → アプリ」からはこれが開き、裏で unins000.exe を無音で動かす(UninstallString を書き換える)
 Source: "..\build\installer-ui\ExnerUninstall.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -78,12 +81,115 @@ Filename: "{app}\{#DllDir}\{#ExeName}.exe"; Parameters: "--unsetup"; Flags: runh
 Type: filesandordirs; Name: "{app}"
 
 [Code]
+const
+  RunOnceKey = 'Software\Microsoft\Windows\CurrentVersion\RunOnce';
+  MOVEFILE_DELAY_UNTIL_REBOOT = 4;
+
+function MoveFileEx(lpExistingFileName: String; lpNewFileName: Cardinal; dwFlags: Cardinal): Boolean;
+  external 'MoveFileExW@kernel32.dll stdcall';
+function MoveFile(lpExistingFileName, lpNewFileName: String): Boolean;
+  external 'MoveFileW@kernel32.dll stdcall';
+
 // 消せないフォルダーを、次に管理者がログオンしたときに消す(RunOnce)
 procedure DeleteOnLogon(Path: String);
 begin
-  RegWriteStringValue(HKLM64, 'Software\Microsoft\Windows\CurrentVersion\RunOnce',
+  RegWriteStringValue(HKLM64, RunOnceKey,
     'ExnerIMEClean' + IntToStr(Abs(Random(2147483647))),
     ExpandConstant('{cmd}') + ' /C rd /S /Q "' + Path + '"');
+end;
+
+// 使用中の入力方式の DLL を捨てる場所。{app} と同じドライブ(C:)の外なので、読み込まれたままでも名前を変えて移せる
+function TrashDir(): String;
+begin
+  Result := ExpandConstant('{commonappdata}\{#AppName}\trash');
+end;
+
+// Dir の中の使用中の DLL(*.dll)を {app} の外のごみ箱へ移し、移した先を再起動時に消す予約をする。
+// これで Dir 自体はすぐ消せ、同じパスへの再インストールが再起動を待たずに通る
+procedure MoveLockedToTrash(Dir: String);
+var
+  Found: TFindRec;
+  Src, Dst, Stamp: String;
+begin
+  if FindFirst(Dir + '\*.dll', Found) then
+  try
+    repeat
+      if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
+      begin
+        Src := Dir + '\' + Found.Name;
+        if not DeleteFile(Src) then
+        begin
+          ForceDirectories(TrashDir());
+          Stamp := GetDateTimeString('yyyymmddhhnnss', #0, #0);
+          Dst := TrashDir() + '\' + Stamp + '-' + IntToStr(Random(1000000)) + '-' + Found.Name;
+          if MoveFile(Src, Dst) then
+          begin
+            Log('Moved in-use ' + Src + ' to ' + Dst);
+            MoveFileEx(Dst, 0, MOVEFILE_DELAY_UNTIL_REBOOT);
+          end
+          else
+            Log('Could not move in-use ' + Src + ' (' + IntToStr(DLLGetLastError) + ')');
+        end;
+      end;
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+// {app} の下の版のフォルダーすべてについて MoveLockedToTrash
+procedure MoveLockedUnder(AppDir: String);
+var
+  Found: TFindRec;
+begin
+  if FindFirst(AppDir + '\*', Found) then
+  try
+    repeat
+      if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and (Found.Name <> '.') and (Found.Name <> '..') then
+        MoveLockedToTrash(AppDir + '\' + Found.Name);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+// ごみ箱の、もう使われていない DLL を消す(使用中のものは再起動時の削除の予約が残っている)
+procedure EmptyTrash();
+var
+  Found: TFindRec;
+begin
+  if FindFirst(TrashDir() + '\*', Found) then
+  try
+    repeat
+      if Found.Attributes and FILE_ATTRIBUTE_DIRECTORY = 0 then
+        DeleteFile(TrashDir() + '\' + Found.Name);
+    until not FindNext(Found);
+  finally
+    FindClose(Found);
+  end;
+end;
+
+// 前のアンインストール(や古い版の片付け)が、次のログオンで {app} や今から入れる版のフォルダーを消すよう
+// RunOnce に予約していたら取り消す(そのままだと、入れ直した版が次のログオンで消えてしまう)
+procedure CancelLogonDeletes();
+var
+  Names: TArrayOfString;
+  I: Integer;
+  Cmd, App: String;
+begin
+  App := Lowercase(ExpandConstant('{app}'));
+  if RegGetValueNames(HKLM64, RunOnceKey, Names) then
+    for I := 0 to GetArrayLength(Names) - 1 do
+      if Pos('exnerimeclean', Lowercase(Names[I])) = 1 then
+        if RegQueryStringValue(HKLM64, RunOnceKey, Names[I], Cmd) then
+        begin
+          Cmd := Lowercase(Cmd);
+          if (Pos('"' + App + '"', Cmd) > 0) or (Pos('"' + App + '\{#DllDir}"', Cmd) > 0) then
+          begin
+            Log('Cancel RunOnce ' + Names[I] + ': ' + Cmd);
+            RegDeleteValue(HKLM64, RunOnceKey, Names[I]);
+          end;
+        end;
 end;
 
 // 使われていない古い版のフォルダー(本体と DLL)を消す(使用中のものは消えずに残るが、害はない)
@@ -96,6 +202,7 @@ begin
     repeat
       if (Found.Attributes and FILE_ATTRIBUTE_DIRECTORY <> 0) and (Found.Name <> '{#DllDir}') then
       begin
+        MoveLockedToTrash(Dir + '\' + Found.Name);
         DelTree(Dir + '\' + Found.Name, True, True, True);
         // 使用中で消せなければ、次のログオンで消す(次のインストールでも消し直す)
         if DirExists(Dir + '\' + Found.Name) then
@@ -155,6 +262,11 @@ end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssInstall then
+  begin
+    CancelLogonDeletes();
+    EmptyTrash();
+  end;
   if CurStep = ssDone then
     PointUninstallToUi();
   if CurStep = ssPostInstall then
@@ -164,7 +276,7 @@ begin
   end;
 end;
 
-// アンインストールで、使用中で残った DLL のフォルダーを次のログオンで消す
+// アンインストールで、使用中で残った DLL はごみ箱へ移し、それでも消えなければ次のログオンで消す
 function FromUi(): Boolean;
 var
   I: Integer;
@@ -179,6 +291,12 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usPostUninstall then
   begin
+    // 登録解除のあとも使用中で消えずに残った DLL を {app} の外へ移し、{app} をすぐ消す
+    if DirExists(ExpandConstant('{app}')) then
+    begin
+      MoveLockedUnder(ExpandConstant('{app}'));
+      DelTree(ExpandConstant('{app}'), True, True, True);
+    end;
     if DirExists(ExpandConstant('{app}')) then
       DeleteOnLogon(ExpandConstant('{app}'));
     // unins000.exe を直に動かしたときも、本人のデータ(モデル・設定・覚えた変換・記録)を残さない。

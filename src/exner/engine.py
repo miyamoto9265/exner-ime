@@ -80,10 +80,9 @@ BS_PAUSE = 0.4  # 確定のあとの BackSpace の間がこれ以上あいたら
 PAGE_SIZE = 9  # 候補ウィンドウの 1 ページの候補の数(数字キーで選ぶ)
 
 LIVE_MIN_KANA = 2  # ライブ変換: これより短い読みはかなのまま見せる
-# ライブ変換で、最後の文節の読みがこの字数以下なら、手を止めるまでかなで見せる(打ちかけの語がいったん
-# 別の漢字になってから変わる、ちらつきを防ぐ。azooKey は 1 字以下で同じことをしている)
-LIVE_TAIL_KANA = 2
-LIVE_SETTLE = 0.4  # ライブ変換: 最後のキーからこれだけ手が止まったら、最後の文節も変換して見せる(秒)
+# ライブ変換: 最後の文節(打っている最中の語)は、次の文節に進むか、最後のキーからこれだけ手が止まるまで
+# かなで見せる(秒)。打ちかけの語を変換すると 変→変化→変換 と先走って変わる(同時翻訳の mask-k と同じ考え方)
+LIVE_SETTLE = 0.3
 # ライブ変換: 先頭の文節の変換がこの回数続けて同じで、その後ろに文節が 2 つ以上あれば、先頭を自動で確定する
 # (長い入力で変換が遅くなるのを防ぐ。azooKey は 6〜16 回、既定 13 回。こちらは結果が届いた回で数える)
 LIVE_HEAD_STABLE = 6
@@ -101,6 +100,7 @@ class Segment:
         self.cands = self.extras.arrange(self.main)
         self.probs, self.touched, self.base_top, self.ai_moved = None, False, self.cands[0], False
         self.learned = False  # 選び直して覚えた変換がある
+        self.ai_saw_user = False  # AI が登録した語も網に入れて採点したか(Exner LM のとき。GPT-2 の並べ替えは見ていない)
 
     @property
     def text(self):
@@ -129,7 +129,7 @@ class Segment:
         out = self.extras.arrange(self.main, self.pinned)
         if self.user and self.user[0] in out:
             cand, n = self.user[:2]
-            if self.probs is not None:
+            if self.probs is not None and self.ai_saw_user:
                 # AI が登録した語も網に入れて採点した: AI の順のまま。AI の上位に入らなかったら後ろに置く
                 if cand not in self.probs:
                     out.remove(cand)
@@ -187,7 +187,7 @@ class Engine:
         self.ai_note, self.hold_text, self.pending_commit = "", "", ""
         # ライブ変換: 打っている読みを自動で変換した結果 (読み, 文節の並び)。live_key は待っている変換
         self.live, self.live_key = None, None
-        self.live_settled = False  # 手が止まった: 最後の文節も変換して見せる
+        self.live_settled = None  # 手が止まったときの読み: この読みの変換は最後の文節まで見せる
         self.live_heads = []       # 届いた結果ごとの先頭の文節 (読み, 表記)。先頭を自動で確定するかを見る
 
     def composing(self):
@@ -283,8 +283,9 @@ class Engine:
                 break
             done.append(s)
             at += len(s.reading)
-        # 打ちかけの最後の文節(読みが短い)は、手を止めるまでかなで見せる
-        if len(done) > 1 and at == len(kana) and not self.live_settled and len(done[-1].reading) <= LIVE_TAIL_KANA:
+        # 最後の文節は打っている最中の語なので、手が止まる(その読みで落ち着く)まではかなで見せる。
+        # 落ち着いて一度見せた変換は、打ち足しても(新しい結果が届くまで)そのまま見せる
+        if done and len(done) == len(segs) and self.live_settled != reading:
             at -= len(done.pop().reading)
         return "".join(s.text for s in done) + kana[at:] + pending
 
@@ -355,7 +356,6 @@ class Engine:
             self.on_key_converting(vk, mods, explicit_ch)
             return True
         ch = self.char_of(vk, mods, explicit_ch)
-        self.live_settled = False
         if ch is not None:
             if self.live_enabled:
                 self.commit_live_head()
@@ -491,10 +491,11 @@ class Engine:
     def settle_live(self, kana):
         """手が止まった: 最後の文節も変換して見せる。"""
         with self.lock:
-            if self.romaji.kana != kana or self.segments is not None or self.waiting or self.live_settled:
+            if self.romaji.kana != kana or self.segments is not None or self.waiting or self.live is None \
+                    or self.live[0] != kana or self.live_settled == kana:
                 return
             before = self.display_text()
-            self.live_settled = True
+            self.live_settled = kana
             changed = self.display_text() != before
             client = self.client
         if changed and client:
@@ -511,13 +512,15 @@ class Engine:
         first = (segs[0].reading, segs[0].text)
         if any(h != first for h in self.live_heads[-LIVE_HEAD_STABLE:]):
             return
-        rest = reading[len(first[0]):]
+        rest, settled = reading[len(first[0]):], self.live_settled == reading
         if self.trace is not None:
             self.trace["live"] = True
         self.segments = [segs[0]]
         self.commit()  # pending_commit に入り、入力はいったん空になる
         self.romaji.kana = rest
         self.live = (rest, segs[1:])  # 残りは前の変換のまま見せておく(新しい結果が届くまで)
+        if settled:
+            self.live_settled = rest
         if self.client is not None:  # 残りは続きの入力として記録する(変換中に次の文字を打ったときと同じ)
             self.start_trace(self.client, None)
             self.trace["chained"] = True
@@ -656,6 +659,7 @@ class Engine:
             return False
         for seg, p in zip(segments, entry["ai"]):
             if p and seg.probs is None:
+                seg.ai_saw_user = entry.get("engine") == "exner-lm"
                 self.apply_ai(seg, p)
         return any(s.ai_moved for s in segments)
 

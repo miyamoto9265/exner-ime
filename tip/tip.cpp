@@ -1189,5 +1189,15 @@ STDAPI DllUnregisterServer() {
     }
     if (SUCCEEDED(init)) CoUninitialize();
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, (L"Software\\Classes\\CLSID\\" + GuidString(CLSID_Exner)).c_str());
+    // 上の登録解除は Category と LanguageProfile のキーを空のまま残すので、TIP のキーごと消す(64・32 ビットの両方の見え方)
+    for (REGSAM view : {KEY_WOW64_64KEY, KEY_WOW64_32KEY}) {
+        HKEY ctf = nullptr;
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\CTF\\TIP", 0, KEY_ALL_ACCESS | view, &ctf) ==
+            ERROR_SUCCESS) {
+            RegDeleteTreeW(ctf, GuidString(CLSID_Exner).c_str());
+            RegDeleteKeyExW(ctf, GuidString(CLSID_Exner).c_str(), view, 0);
+            RegCloseKey(ctf);
+        }
+    }
     return S_OK;
 }

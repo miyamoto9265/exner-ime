@@ -144,7 +144,10 @@ def rerank(context, segments):
         for c in cands:  # 記号や日付は確定されないように、順位をつけず後ろに残す
             if is_extra(reading, c):
                 s.pop(c, None)
-        s[cands[0]] += MOZC_BONUS
+        if not s:
+            continue
+        if cands[0] in s:  # 先頭が記号(% など)で外したときは足さない
+            s[cands[0]] += MOZC_BONUS
         top = max(s.values())
         z = sum(math.exp(v - top) for v in s.values())
         result[i] = {c: math.exp(v - top) / z for c, v in s.items()}

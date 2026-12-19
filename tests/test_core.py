@@ -512,6 +512,17 @@ class EngineTest(unittest.TestCase):
         self.app.wait()
         self.assertEqual(self.e.segments[0].cands[0], "視葉")
 
+    def test_user_word_not_sent_back_by_gpt2_rerank(self):
+        # GPT-2 の並べ替えは登録した語を見ていないので、点が無くても後ろへ回さない(Exner LM のときだけ後ろへ)
+        for saw, last in ((False, False), (True, True)):
+            seg = engine_mod.Segment("たいし", ["大使", "大師", "胎脂"])
+            seg.user = ("胎脂", 1, "たいし", "胎脂", "手動登録")
+            seg.ai_saw_user = saw
+            self.e.apply_ai(seg, {"大使": 0.6, "大師": 0.4})
+            self.assertEqual(seg.cands[-1] == "胎脂", last, saw)
+            if not saw:
+                self.assertEqual(seg.cands[1], "胎脂")
+
     def test_assembled_word_with_particle_and_switch(self):
         self.e.user_words.add("たいし", "胎脂", n=2)
         self.app.type("taisiga")
@@ -616,11 +627,14 @@ class LiveTest(unittest.TestCase):
         EngineTest.setUp(self)
         self.e.settings["live_conversion"] = True
         self.e.settings["live_delay_ms"] = 0
+        old, engine_mod.LIVE_SETTLE = engine_mod.LIVE_SETTLE, 0.02  # 手が止まったとみなすまでを短く
+        self.addCleanup(setattr, engine_mod, "LIVE_SETTLE", old)
 
     def wait_live(self):
+        """変換が届き、手が止まったとみなされる(最後の文節も変換で見せる)まで待つ。"""
         for _ in range(300):
             with self.e.lock:
-                if self.e.live and self.e.live[0] == self.e.romaji.kana:
+                if self.e.live and self.e.live[0] == self.e.romaji.kana == self.e.live_settled:
                     break
             time.sleep(0.01)
         self.app.apply(self.e.handle("1:1", "STATE"))
@@ -677,53 +691,43 @@ class LiveTest(unittest.TestCase):
         e = self.e
         e.live = ("きょうは", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("は", ["は"])])
         e.romaji.kana = "きょうはいい"
-        # 打ち足した: 前の変換は(最後の文節も)変換のまま、打ち足した部分だけかな。最後の文節をかなに戻すと
-        # 変換→かな→変換 とちらつく
+        # 打ち足した: 前の変換のうち最後の文節より前は変換のまま、残りはかな
         self.assertEqual(e.live_text(), "今日はいい")
         e.live = ("きょうはい", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("はい", ["肺"])])
+        self.assertEqual(e.live_text(), "今日はいい")
+        e.live_settled = "きょうはい"  # 手が止まって 肺 を見せた: 打ち足してもそのまま(かなに戻すとちらつく)
         self.assertEqual(e.live_text(), "今日肺い")
         e.romaji.kana = "きょうはえ"  # 最後の文節の読みが変わった(消して打ち直した): その文節はかな
         self.assertEqual(e.live_text(), "今日はえ")
-        e.romaji.kana = "きょうはいい"
         e.romaji.kana = "きょう"  # 消した: 残った文節は変換のまま
         self.assertEqual(e.live_text(), "今日")
-        # 子音だけ打った(まだかなになっていない): 読みは同じなので変換のまま、ローマ字を後ろに見せる
-        # (子音を打つたびに最後の文節がかなに戻るとちらつく)
+        # 子音だけ打った(まだかなになっていない): 読みは同じなので見せていた変換のまま、ローマ字を後ろに
         e.romaji.kana, e.romaji.pending = "きょうはい", "k"
-        self.assertEqual(e.live_text(), "今日はいk")  # 最後の文節は読みが 2 字以下なのでかな(打ちかけ)
-        e.live_settled = True  # 手が止まった: 最後の文節も変換して見せる
         self.assertEqual(e.live_text(), "今日肺k")
+        e.live_settled = None
+        self.assertEqual(e.live_text(), "今日はいk")
 
-    def test_short_tail_waits_for_pause(self):
+    def test_tail_waits_for_pause_or_next_segment(self):
+        """打っている最中の語は先走って変換しない(へん→変、へんか→変化、へんかん→変換 と変わらない)。"""
         e = self.e
-        e.romaji.kana = "きょうはいい"
-        e.live = ("きょうはいい", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("は", ["は"]),
-                                   engine_mod.Segment("いい", ["良い"])])
-        self.assertEqual(e.live_text(), "今日はいい")
-        e.live_settled = True
-        self.assertEqual(e.live_text(), "今日は良い")
-        e.live = ("きょうはいい", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("はいい", ["灰色"])])
-        e.live_settled = False
-        self.assertEqual(e.live_text(), "今日灰色")  # 3 字以上の文節は打っている間も変換で見せる
-        e.live = ("きょう", [engine_mod.Segment("きょう", ["今日"])])
-        e.romaji.kana = "きょう"
-        self.assertEqual(e.live_text(), "今日")  # 文節が 1 つだけならそのまま
+        for kana, segs in [("へん", [("へん", "変")]), ("へんか", [("へんか", "変化")]),
+                           ("へんかん", [("へんかん", "変換")])]:
+            e.romaji.kana = kana
+            e.live = (kana, [engine_mod.Segment(r, [t]) for r, t in segs])
+            self.assertEqual(e.live_text(), kana)
+        e.romaji.kana = "へんかんし"  # 次の文節に進んだ: 前の語は変換で見せる
+        e.live = ("へんかんし", [engine_mod.Segment("へんかん", ["変換"]), engine_mod.Segment("し", ["し"])])
+        self.assertEqual(e.live_text(), "変換し")
+        e.live_settled = "へんかんし"  # 手が止まった: 最後の文節も変換で見せる
+        e.live = ("へんかんし", [engine_mod.Segment("へんかん", ["変換"]), engine_mod.Segment("し", ["氏"])])
+        self.assertEqual(e.live_text(), "変換氏")
 
     def test_settles_after_pause(self):
-        import exner.engine as em
-        old, em.LIVE_SETTLE = em.LIVE_SETTLE, 0.05
-        try:
-            self.app.type("kyouhaii")
-            self.wait_live()
-            for _ in range(100):
-                if self.e.live_settled:
-                    break
-                time.sleep(0.01)
-            self.assertTrue(self.e.live_settled)
-            self.app.type("i")
-            self.assertFalse(self.e.live_settled)  # 打ったら、また最後の文節はかな
-        finally:
-            em.LIVE_SETTLE = old
+        self.app.type("kyouhaii")
+        self.wait_live()
+        self.assertEqual(self.e.live_settled, "きょうはいい")
+        self.app.type("i")  # 打ち足した: 新しい読みはまだ落ち着いていない
+        self.assertNotEqual(self.e.live_settled, self.e.romaji.kana)
 
     def test_stable_head_is_committed(self):
         e = self.e
@@ -739,7 +743,7 @@ class LiveTest(unittest.TestCase):
         self.assertEqual(e.pending_commit, "今日")
         self.assertEqual(e.romaji.kana, "はてんき")
         self.assertEqual(e.context[-2:], "今日")
-        self.assertEqual(e.live_text(), "は天気")  # 残りは前の変換のまま
+        self.assertEqual(e.live_text(), "はてんき")  # 残りは前の変換のまま(最後の文節は打っている最中なのでかな)
 
     def test_head_not_committed_when_changing(self):
         e = self.e
@@ -946,6 +950,22 @@ class PrivacyTest(unittest.TestCase):
         self.assertEqual(updater.LATEST, "https://api.github.com/repos/miyamoto9265/exner-ime/releases/latest")
 
 
+class RerankGuardTest(unittest.TestCase):
+    def test_rerank_when_top_is_symbol(self):
+        # 先頭の候補が記号(%)で点から外れても落ちない(以前は KeyError)
+        from exner import local_lm
+
+        class Fake:
+            def scores(self, context, segments, i):
+                return {c: 0.0 for c in segments[i][1]}
+        saved, local_lm._model = local_lm._model, Fake()
+        try:
+            out = local_lm.rerank("", [("ぱーせんと", ["%", "パーセント", "％"])])
+        finally:
+            local_lm._model = saved
+        self.assertEqual(set(out[0]), {"パーセント"})
+
+
 class LocalModelTest(unittest.TestCase):
     """手元のモデルが文脈で候補を選ぶこと。"""
 
@@ -1030,3 +1050,10 @@ class UnixSocketTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class FeedbackTest(unittest.TestCase):
+    def test_url_has_only_version_and_os(self):
+        from exner import __version__, feedback
+        url = feedback.feedback_url()
+        self.assertTrue(url.startswith("https://exner.jp/feedback?"))
+        self.assertEqual(url, f"https://exner.jp/feedback?v={__version__}&os={feedback.os_name()}")

@@ -21,6 +21,13 @@ licenses = [(os.path.join(ROOT, "packaging", "licenses", "mozc", "LICENSE"), os.
 licenses += [(f, os.path.join("licenses", "tokenizers"))
              for f in glob.glob(os.path.join(site, "tokenizers-*.dist-info", "**", "LICENSE*"), recursive=True)[:1]]
 
+# Exner LM(変換モデル)も同梱して、インストーラー 1 つで入るようにする(2026-12-20 ユーザー「LM 別でインストールは嫌」)。
+# CPU で使う int8 だけを入れる(fp32・fp16 は入れない)。置き場所は build.ps1 が確かめる models\exner-lm
+lm_dir = os.path.join(ROOT, "models", "exner-lm")
+exner_lm = [(os.path.join(lm_dir, f), os.path.join("models", "exner-lm"))
+            for f in ("model.int8.onnx", "tokenizer.json", "exner-lm.json", "blind.json", "LICENSE")
+            if os.path.exists(os.path.join(lm_dir, f))]
+
 a = Analysis(
     [os.path.join(ROOT, "src", "exner", "__main__.py")],
     pathex=[os.path.join(ROOT, "src")],
@@ -32,7 +39,7 @@ a = Analysis(
            (os.path.join(ROOT, "assets", "symbols.json"), "assets"),
            (os.path.join(ROOT, "assets", "dict_fixes.json"), "assets"),
            (os.path.join(ROOT, "assets", "lockup"), os.path.join("assets", "lockup")),
-           (os.path.join(ROOT, "models", "lm"), os.path.join("models", "lm"))] + licenses,
+           (os.path.join(ROOT, "models", "lm"), os.path.join("models", "lm"))] + exner_lm + licenses,
     hiddenimports=["MeCab"],
     excludes=["mozcpy", "medie", "unittest", "pydoc", "xmlrpc", "lib2to3", "distutils", "setuptools"],
 )
