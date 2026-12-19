@@ -28,12 +28,15 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller に失敗しました" }
 $iscc = @("$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") |
     Where-Object { Test-Path $_ } | Select-Object -First 1
 if (-not $iscc) { throw "Inno Setup 6 が見つかりません (winget install JRSoftware.InnoSetup)" }
+# アンインストールの画面（Inno が {app} に入れ、「設定 → アプリ」から呼ばれる）
+New-Item -ItemType Directory -Force build\installer-ui | Out-Null
+& "$PSScriptRoot\packaging\installer-ui\build_installer.ps1" -Uninstaller -Version $version -Out "build\installer-ui\ExnerUninstall.exe"
 # Inno Setup のインストーラー（中身）。そのままでも動くが、配るのは下の画面つきの exe
 & $iscc "/DAppVersion=$version" /Q "/O$PSScriptRoot\build\inno" "/Fexner-ime-$version-core" packaging\exner-ime.iss 2>&1 | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "インストーラの作成に失敗しました" }
 
 # インストーラーの画面（packaging\installer-ui）に中身を埋め込んで dist\exner-ime-<版>-setup.exe にする
-$files = (Get-ChildItem build\pyinstaller\dist\ExnerIME -Recurse -File).Count + 5  # DLL 2・tipctl・LICENSE・THIRD_PARTY_NOTICES
+$files = (Get-ChildItem build\pyinstaller\dist\ExnerIME -Recurse -File).Count + 6  # DLL 2・tipctl・LICENSE・THIRD_PARTY_NOTICES・ExnerUninstall
 New-Item -ItemType Directory -Force dist | Out-Null
 & "$PSScriptRoot\packaging\installer-ui\build_installer.ps1" -Version $version -Core "build\inno\exner-ime-$version-core.exe" `
     -FileCount $files -Out "dist\exner-ime-$version-setup.exe"
