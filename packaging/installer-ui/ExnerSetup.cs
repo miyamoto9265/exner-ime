@@ -316,10 +316,10 @@ namespace ExnerSetup
             // はじめ: 輪・「Exner 日本語入力」・ボタン・ライセンスと版。座標は 440×340 の窓の中の位置（組版台の「はじめ」）
             var face = new Canvas { Width = 440, Height = 340 };
             var ring = new Ellipse { Width = 124, Height = 124, StrokeThickness = 124 * 21.0 / 123, Stroke = Theme.Gradient() };
-            Canvas.SetLeft(ring, 158); Canvas.SetTop(ring, 38);
+            Canvas.SetLeft(ring, 158); Canvas.SetTop(ring, 44);
             face.Children.Add(ring);
             // 文字は Logo.png（3 倍の解像度で Inter 700 と Noto Sans JP 900 を組んだ絵）から切り出す。
-            // 「Exner」の右端と「日本語入力」の左端の隙間 12 の真ん中を窓の中心 x=220 に、下端を 203 にそろえる
+            // 「Exner」の右端と「日本語入力」の左端の隙間 12 の真ん中を窓の中心 x=220 に、下端を 209 にそろえる
             var logo = Theme.Png("Logo.png");
             var exner = Crop(logo, 155, 42, 234, 67);        // 下端 109 = 字の並びの線 108 + 1
             var nihongo = Crop(logo, 406, 40, 362, 73);      // 下端 113 は並びの線 108 より 5 下
@@ -328,12 +328,12 @@ namespace ExnerSetup
             // 「Exner」はロゴのグラデ（135°）で塗る: 切り出した字を型（OpacityMask）にして、墨の箱いっぱいのグラデを抜く
             var exnerInk = new Rectangle { Width = exW, Height = exH, Fill = Theme.Gradient(), OpacityMask = new ImageBrush(exner) { Stretch = Stretch.Fill } };
             RenderOptions.SetBitmapScalingMode(exnerInk, BitmapScalingMode.HighQuality);
-            Canvas.SetLeft(exnerInk, 220 - 6 - exW); Canvas.SetTop(exnerInk, 203 - exH + exH / 67);
+            Canvas.SetLeft(exnerInk, 220 - 6 - exW); Canvas.SetTop(exnerInk, 209 - exH + exH / 67);
             face.Children.Add(exnerInk);
-            AddImage(face, nihongo, 220 + 6, 203 - jaH + jaDrop, jaW, jaH);
+            AddImage(face, nihongo, 220 + 6, 209 - jaH + jaDrop, jaW, jaH);
             var installBtn = Theme.Pill("インストール", 222, 42, 14.5);
             installBtn.Click += delegate { Install(); };
-            Canvas.SetLeft(installBtn, 109); Canvas.SetTop(installBtn, 237);
+            Canvas.SetLeft(installBtn, 109); Canvas.SetTop(installBtn, 231);
             face.Children.Add(installBtn);
             var footInner = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
             var licBtn = Theme.Link("ライセンス", Theme.Sub);
@@ -344,7 +344,7 @@ namespace ExnerSetup
             footInner.Children.Add(ver);
             var footBox = new Grid { Width = 440 };
             footBox.Children.Add(footInner);
-            Canvas.SetLeft(footBox, 0); Canvas.SetTop(footBox, 288);
+            Canvas.SetLeft(footBox, 0); Canvas.SetTop(footBox, 282);
             face.Children.Add(footBox);
             start.Children.Add(face);
             startNote = Theme.Label("", 11.5, Hex("#B3261E"), FontWeights.Normal);
@@ -546,6 +546,8 @@ namespace ExnerSetup
             if (code == 0)
             {
                 barTarget = 1;
+                // インストールの初めに ExnerIME.exe を止めているので、すぐ起動し直す(再起動を待たずに日本語入力が使える)
+                LaunchApp();
                 if (needRestart || upgrade) ShowRestart();
                 Show(done);
                 Cleanup(false);
@@ -558,12 +560,12 @@ namespace ExnerSetup
             }
         }
 
-        // 上書きで使用中の DLL があったなど、Inno が再起動が要ると判断したとき
+        // 上書きのときと、Inno が再起動が要ると判断したとき(日本語入力は再起動しなくても使える)
         void ShowRestart()
         {
             restartMode = true;
-            doneTitle.Text = "再起動すると使えるようになります";
-            doneNote.Text = "開いているアプリを保存してから再起動してください。";
+            doneTitle.Text = "インストールが完了しました";
+            doneNote.Text = "タスクバーや入力方式の一覧の表示は、パソコンの再起動後に新しくなります。";
             ((TextBlock)doneBtn.Content).Text = "今すぐ再起動";
             laterBtn.Visibility = Visibility.Visible;
         }

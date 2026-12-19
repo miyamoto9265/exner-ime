@@ -212,6 +212,11 @@ void LaunchBackend() {
     if (last && now - last < 10000) return;
     last = now;
     if (IsAppContainer() || IsAboveMediumIntegrity()) return;
+    if (GetSystemMetrics(SM_SHUTTINGDOWN)) return;  // ログオフ・シャットダウン中は起動しない
+    wchar_t self[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, self, MAX_PATH);
+    if (n >= 13 && _wcsicmp(self + n - 13, L"\\ExnerIME.exe") == 0) return;  // ExnerIME.exe 自身の窓からは起動しない
+    // 同時に複数のアプリから起動しても、ExnerIME.exe 側の多重起動の防止(ミューテックス)で 1 つだけ残る
     wchar_t dir[MAX_PATH];
     DWORD size = sizeof(dir);
     if (RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\ExnerIME", L"InstallDir", RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,
@@ -565,7 +570,7 @@ public:
         }
         CreateMessageWindow();
         if (!disabled_) {
-            if (!EnsureConnected()) LaunchBackend();
+            EnsureConnected();  // つながらなければ中で ExnerIME.exe を起動する
             SyncMode();
             AdviseOpenClose(true);
             stopEvents_ = CreateEventW(nullptr, TRUE, FALSE, nullptr);
@@ -784,7 +789,10 @@ private:
         DWORD now = GetTickCount();
         if (lastConnect_ && now - lastConnect_ < 1000) return false;  // 起動していないときに毎キー試さない
         lastConnect_ = now;
-        if (!pipe_.Connect()) return false;
+        if (!pipe_.Connect()) {
+            LaunchBackend();  // 途中で止まった(インストールで入れ替えたなど)ときも、打てば起動し直す。10 秒に 1 回まで
+            return false;
+        }
         std::wstring resp;
         return pipe_.Call(L"HELLO\t" + clientId_, resp);
     }

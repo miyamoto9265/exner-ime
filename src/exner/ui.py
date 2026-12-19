@@ -6,7 +6,6 @@ from tkinter import messagebox, ttk
 
 from . import APP_NAME, __version__, exner_lm, win32
 from .config import resource_path
-from .history import HISTORY_DIR
 
 FONT = "Yu Gothic UI"
 EMOJI_FONT = "Segoe UI Emoji"  # Yu Gothic UI には絵文字が無く、□ になる(tkinter は白黒で描く)
@@ -83,7 +82,7 @@ class CandidateWindow:
     """
 
     W, ROW, PAD_TOP, PAD_BOTTOM, MARGIN, INSET, NUM_W, GAP, RIGHT = 104, 22, 4, 5, 2.5, 4, 14, 5, 5
-    ZOOM = 1.35  # 窓全体の大きさ(上の数字は 1 倍のときの px)。1.0 では小さすぎた
+    ZOOM = 1.15  # 窓全体の大きさ(上の数字は 1 倍のときの px)。1.0 は小さすぎ、1.35 は大きすぎた
 
     def __init__(self, root, on_settings=None):
         self.root = root
@@ -319,92 +318,31 @@ def engine_status():
 
 
 class SettingsWindow:
-    def __init__(self, root, app, welcome=False):
-        self.app = app
-        self.win = tk.Toplevel(root)
+    """設定とユーザー辞書の窓(インストーラーと同じ見た目)。左に一覧、右に白いカード、オン・オフはスイッチ。
+
+    すべて 1 枚の Canvas に描く(角丸・スイッチ・ボタンは画像)。入力欄と辞書の一覧だけ部品を埋め込む。
+    大きさは 560×440(100% のとき)。
+    """
+
+    W, H, NAV_W = 560, 440, 150
+    BG, NAV_BG, CARD_LINE, ROW_LINE, SUB = "#f4f5f7", "#eceef1", "#e4e7ea", "#eef0f2", "#6b717b"
+    PAGES = [("general", "全般"), ("dict", "ユーザー辞書"), ("about", "Exner について")]
+
+    def __init__(self, root, app, welcome=False, page="general"):
+        self.app, self.welcome, self.page = app, welcome, page
+        self.win = tk.Toplevel(root, bg=self.BG)
         self.win.title(f"{APP_NAME} の設定")
         self.win.resizable(False, False)
         try:
             self.win.iconbitmap(resource_path("assets", "app.ico"))
         except tk.TclError:
             pass
-        style = ttk.Style(self.win)
-        if "vista" in style.theme_names():
-            style.theme_use("vista")
-        style.configure("Head.TLabel", font=(FONT, 11, "bold"))
-        style.configure("Body.TLabel", font=(FONT, 9))
-        style.configure("Note.TLabel", font=(FONT, 9), foreground="#666666")
-        style.configure("TCheckbutton", font=(FONT, 9))
-        style.configure("TButton", font=(FONT, 9))
-
-        f = ttk.Frame(self.win, padding=(22, 18, 22, 14))
-        f.pack(fill="both", expand=True)
-        wrap = int(self.win.winfo_fpixels("4.8i"))  # 画面の拡大率に合わせた折り返し幅
-
-        if welcome:
-            ttk.Label(f, text=f"{APP_NAME} へようこそ", font=(FONT, 14, "bold")).pack(anchor="w")
-            ttk.Label(f, style="Body.TLabel", wraplength=wrap, justify="left",
-                      text="Win+Spaceか、タスクバーの入力方式の一覧から「Exner IME」を選ぶと使えます。"
-                           "日本語と英字は半角/全角キーで切り替えます。").pack(anchor="w", pady=(4, 14))
-
-        ttk.Label(f, text="AI による変換", style="Head.TLabel").pack(anchor="w")
-        ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
-                  text="同じ読みの言葉（会う・合う など）を、前後の文脈から判断して、ふさわしいものを先頭に出します。"
-                       "判断はこのPCの中のモデルで行います。").pack(anchor="w", pady=(2, 6))
-        self.ai_var = tk.BooleanVar(value=app.settings["ai_enabled"])
-        ttk.Checkbutton(f, text="AI で変換する", variable=self.ai_var, command=self.save_ai).pack(anchor="w")
-        ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
-                  text=engine_status()).pack(anchor="w", pady=(6, 0))
-        self.live_var = tk.BooleanVar(value=app.settings["live_conversion"])
-        ttk.Checkbutton(f, text="ライブ変換（試作）", variable=self.live_var,
-                        command=lambda: app.set_setting("live_conversion", self.live_var.get())).pack(anchor="w", pady=(8, 0))
-        ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
-                  text="Space を押さなくても、打つそばから漢字かな交じりに変わります。Enter で見えているとおりに確定、"
-                       "Space で今までどおり候補を出して選び直せます。かなのまま確定するときは F6、カタカナは F7。").pack(anchor="w", pady=(2, 0))
-
-        ttk.Separator(f).pack(fill="x", pady=14)
-        ttk.Label(f, text="起動", style="Head.TLabel").pack(anchor="w")
-        self.start_var = tk.BooleanVar(value=app.settings["start_on"])
-        ttk.Checkbutton(f, text="日本語入力から始める（オフなら英字から）", variable=self.start_var,
-                        command=lambda: app.set_setting("start_on", self.start_var.get())).pack(anchor="w", pady=(4, 0))
-        self.auto_var = tk.BooleanVar(value=win32.autostart_enabled(APP_NAME))
-        ttk.Checkbutton(f, text="Windows の起動時に開始する", variable=self.auto_var,
-                        command=lambda: win32.set_autostart(APP_NAME, self.auto_var.get())).pack(anchor="w", pady=(2, 0))
-
-        ttk.Separator(f).pack(fill="x", pady=14)
-        ttk.Label(f, text="学習とプライバシー", style="Head.TLabel").pack(anchor="w")
-        ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
-                  text="かな漢字変換と AI による並べ替えは、このPCの中だけで行います。入力した文章を外部に送ることは"
-                       "ありません。選び直した変換は、このPCに覚えておきます。").pack(anchor="w", pady=(2, 8))
-        ttk.Button(f, text="覚えた変換を消去", command=self.clear_learned).pack(anchor="w")
-        ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
-                  text="変換の記録（開発用）: 打ったキー・読み・候補と選んだ順位・前の文脈・アプリ名・ウィンドウ名・"
-                       "確定後の手直しを、このPCの history フォルダに残します。外部には送りません。").pack(anchor="w", pady=(10, 4))
-        self.history_var = tk.BooleanVar(value=app.settings["history_enabled"])
-        row = ttk.Frame(f)
-        row.pack(fill="x")
-        ttk.Checkbutton(row, text="変換を記録する", variable=self.history_var,
-                        command=lambda: app.set_setting("history_enabled", self.history_var.get())).pack(side="left")
-        ttk.Button(row, text="記録の場所を開く", command=self.open_history).pack(side="left", padx=(12, 0))
-
-        ttk.Separator(f).pack(fill="x", pady=14)
-        ttk.Label(f, text="自動ユーザー辞書登録", style="Head.TLabel").pack(anchor="w")
-        ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
-                  text="辞書にない語を、別の語を確定して後ろを消す操作で 1 文字ずつ組み立てると、最初に打った読みと組にして"
-                       "登録します（例: たいし → 胎児の「胎」と脂肪の「脂」で 胎脂）。登録した語も AI が文脈で採点して並べます"
-                       "（胎脂が残る → 胎脂、それに対して → 対して）。").pack(anchor="w", pady=(2, 6))
-        self.user_auto_var = tk.BooleanVar(value=app.settings["user_words_auto"])
-        row = ttk.Frame(f)
-        row.pack(fill="x")
-        ttk.Checkbutton(row, text="自動ユーザー辞書登録を使う", variable=self.user_auto_var,
-                        command=lambda: app.set_setting("user_words_auto", self.user_auto_var.get())).pack(side="left")
-        ttk.Button(row, text="ユーザー辞書…", command=lambda: UserWordsWindow(self.win, app)).pack(side="left", padx=(12, 0))
-
-        bottom = ttk.Frame(f)
-        bottom.pack(fill="x", pady=(18, 0))
-        ttk.Label(bottom, text=f"{APP_NAME} {__version__}", style="Note.TLabel").pack(side="left")
-        ttk.Button(bottom, text="閉じる", command=self.win.destroy).pack(side="right")
-
+        self.s = root.winfo_fpixels("1i") / 96
+        self.c = tk.Canvas(self.win, width=self.P(self.W), height=self.P(self.H), bg=self.BG,
+                           highlightthickness=0, bd=0)
+        self.c.pack()
+        self.images, self.widgets, self.selected = {}, [], set()
+        self.draw()
         self.win.update_idletasks()
         sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
         w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
@@ -412,79 +350,335 @@ class SettingsWindow:
         self.win.lift()
         self.win.focus_force()
 
-    def save_ai(self):
-        self.app.set_setting("ai_enabled", self.ai_var.get())
+    # ---- 描く道具
+    def P(self, v):
+        return int(round(v * self.s))
 
-    def open_history(self):
-        os.makedirs(HISTORY_DIR, exist_ok=True)
-        os.startfile(HISTORY_DIR)
+    def font(self, size, bold=False, family=FONT):
+        return (family, -self.P(size), "bold") if bold else (family, -self.P(size))
+
+    def image(self, key, w, h, make):
+        if (key, w, h) not in self.images:
+            self.images[(key, w, h)] = tk.PhotoImage(data=make(w, h))
+        return self.images[(key, w, h)]
+
+    def rrect(self, x, y, w, h, r, fill, bg, line=None, tags=()):
+        """角丸の四角(画像)。line があれば 1px の縁。x, y, w, h は 100% のときの値。"""
+        W, H, R, s = self.P(w), self.P(h), r * self.s, self.s
+
+        def make(W, H):
+            layers = []
+            if line:
+                layers.append((_in_round_rect(0, 0, W, H, R), lambda a, b: _rgb(line)))
+                layers.append((_in_round_rect(s, s, W - s, H - s, max(0, R - s)), lambda a, b: _rgb(fill)))
+            else:
+                layers.append((_in_round_rect(0, 0, W, H, R), lambda a, b: _rgb(fill)))
+            return _shape(W, H, layers, bg)
+        img = self.image(("rr", r, fill, bg, line), W, H, make)
+        return self.c.create_image(self.P(x), self.P(y), anchor="nw", image=img, tags=tags)
+
+    def text(self, x, y, txt, size=12, color=INK, bold=False, anchor="nw", width=None, tags=()):
+        return self.c.create_text(self.P(x), self.P(y), text=txt, anchor=anchor, fill=color, tags=tags,
+                                  font=self.font(size, bold), width=self.P(width) if width else 0)
+
+    def bottom(self, item):
+        return self.c.bbox(item)[3] / self.s
+
+    def click(self, tag, command):
+        self.c.tag_bind(tag, "<Button-1>", lambda e: command())
+        self.c.tag_bind(tag, "<Enter>", lambda e: self.c.config(cursor="hand2"))
+        self.c.tag_bind(tag, "<Leave>", lambda e: self.c.config(cursor=""))
+
+    def toggle(self, x, y, on, command, bg="#ffffff"):
+        """スイッチ(34×20)。x, y は右上。"""
+        W, H, s = self.P(34), self.P(20), self.s
+
+        def make(W, H):
+            track = _rgb(ACCENT if on else "#c9ced4")
+            kx = W - 10 * s if on else 10 * s
+            return _shape(W, H, [(_in_round_rect(0, 0, W, H, H / 2), lambda a, b: track),
+                                 (lambda a, b: (a - kx) ** 2 + (b - H / 2) ** 2 <= (7 * s) ** 2,
+                                  lambda a, b: (255, 255, 255))], bg)
+        tag = f"tg{len(self.widgets)}_{x}_{y}"
+        self.c.create_image(self.P(x - 34), self.P(y), anchor="nw", tags=(tag,),
+                            image=self.image(("tg", on, bg), W, H, make))
+        self.click(tag, command)
+
+    def pill(self, x, y, label, command, primary=False, bg="#ffffff", anchor="ne"):
+        """丸いボタン。x, y は anchor の位置(既定は右上)。幅を返す。"""
+        f = tkfont.Font(root=self.win, font=self.font(11, primary))
+        w = f.measure(label) / self.s + 28
+        h = 26
+        x0 = x - w if anchor == "ne" else x
+        tag = f"pl{label}_{x}_{y}"
+
+        def make(W, H):
+            if primary:
+                return _shape(W, H, [(_in_round_rect(0, 0, W, H, H / 2), lambda a, b: _brand_at((a + b) / (W + H)))], bg)
+            s = self.s
+            return _shape(W, H, [(_in_round_rect(0, 0, W, H, H / 2), lambda a, b: _rgb("#d5d9de")),
+                                 (_in_round_rect(s, s, W - s, H - s, H / 2 - s), lambda a, b: (255, 255, 255))], bg)
+        self.c.create_image(self.P(x0), self.P(y), anchor="nw", tags=(tag,),
+                            image=self.image(("pl", primary, bg), self.P(w), self.P(h), make))
+        self.text(x0 + w / 2, y + h / 2, label, 11, "#ffffff" if primary else INK, primary, anchor="center", tags=(tag,))
+        self.click(tag, command)
+        return w
+
+    def card(self, x, y, w, rows):
+        """白いカード。rows は draw(x, y, w) -> 下端 の並び。下端を返す。"""
+        first = len(self.c.find_all())
+        top, cy = y, y
+        for i, row in enumerate(rows):
+            if i:
+                self.c.create_line(self.P(x + 1), self.P(cy), self.P(x + w - 1), self.P(cy), fill=self.ROW_LINE)
+            cy = row(x + 14, cy + 11, w - 28) + 11
+        bg = self.rrect(x, top, w, cy - top, 8, "#ffffff", self.BG, self.CARD_LINE)
+        items = self.c.find_all()
+        if len(items) > first + 1:
+            self.c.tag_lower(bg, items[first])
+        return cy
+
+    def srow(self, title, sub, on, command):
+        def draw(x, y, w):
+            b = self.bottom(self.text(x, y, title, 12))
+            if sub:
+                b = self.bottom(self.text(x, b + 3, sub, 10.5, self.SUB, width=w - 50))
+            self.toggle(x + w, (y + b) / 2 - 10, on, command)
+            return max(b, y + 20)
+        return draw
+
+    def label(self, x, y, txt):
+        return self.bottom(self.text(x + 2, y, txt, 11, self.SUB, True)) + 6
+
+    # ---- 全体
+    def draw(self):
+        for w in self.widgets:
+            w.destroy()
+        self.widgets = []
+        self.c.delete("all")
+        self.c.config(cursor="")
+        nav = self.c.create_rectangle(0, 0, self.P(self.NAV_W), 1, fill=self.NAV_BG, width=0)
+        self.draw_nav()
+        getattr(self, "page_" + self.page)(self.NAV_W + 22, 20, self.W - self.NAV_W - 44)
+        # 中身が 440 に入りきらないとき(開発用の項目があるときなど)は窓を伸ばす
+        h = max(self.P(self.H), self.c.bbox("all")[3] + self.P(22))
+        self.c.config(height=h)
+        self.c.coords(nav, 0, 0, self.P(self.NAV_W), h)
+        self.c.tag_lower(nav)
+
+    def go(self, page):
+        self.page = page
+        self.draw()
+
+    def draw_nav(self):
+        c = self.c
+        # ロゴ: 円 B と Exner(丸は大文字の高さの 1.88 倍、間は 0.225 文字)
+        size, cap = 17, 17 * 0.72
+        d = cap * 1.88
+        x, y = 18, 20
+        def ring(W, H):
+            R, r = W / 2, W / 2 * 20 / 30
+            return _shape(W, H, [(lambda a, b: r <= ((a - R) ** 2 + (b - R) ** 2) ** 0.5 <= R,
+                                  lambda a, b: _brand_at((a + b) / (2 * W)))], self.NAV_BG, n=5)
+        c.create_image(self.P(x), self.P(y), anchor="nw", image=self.image("ring", self.P(d), self.P(d), ring))
+        self.text(x + d + size * 0.225, y + d / 2, "Exner", size, INK, True, anchor="w")
+        y = 20 + d + 16
+        for key, name in self.PAGES:
+            tag = "nav_" + key
+            if key == self.page:
+                self.rrect(10, y, self.NAV_W - 20, 30, 6, "#ffffff", self.NAV_BG, tags=(tag,))
+            self.text(20, y + 15, name, 11.5, INK if key == self.page else "#4a505a", key == self.page,
+                      anchor="w", tags=(tag,))
+            if key != self.page:
+                c.create_rectangle(self.P(10), self.P(y), self.P(self.NAV_W - 10), self.P(y + 30),
+                                   fill="", outline="", tags=(tag,))
+                self.click(tag, lambda k=key: self.go(k))
+            y += 32
+
+    def heading(self, x, y, txt):
+        return self.bottom(self.text(x, y, txt, 17, INK, True)) + 12
+
+    # ---- 全般
+    def page_general(self, x, y, w):
+        st = self.app.settings
+        y = self.heading(x, y, "全般")
+        if self.welcome:
+            def hello(cx, cy, cw):
+                b = self.bottom(self.text(cx, cy, f"{APP_NAME} へようこそ", 12, INK, True))
+                return self.bottom(self.text(cx, b + 3, "Win＋Space か、タスクバーの入力方式の一覧から「Exner IME」を選ぶと"
+                                             "使えます。日本語と英字は 半角/全角 キーで切り替えます。", 10.5, self.SUB, width=cw))
+            y = self.card(x, y, w, [hello]) + 12
+
+        def flip(key):
+            def f():
+                self.app.set_setting(key, not st[key])
+                self.draw()
+            return f
+
+        def autostart():
+            win32.set_autostart(APP_NAME, not win32.autostart_enabled(APP_NAME))
+            self.draw()
+        y = self.card(x, y, w, [self.srow("日本語入力から始める", "オフなら英字から始まります", st["start_on"], flip("start_on")),
+                                self.srow("Windows の起動時に開始する", "", win32.autostart_enabled(APP_NAME), autostart)])
+        y = self.label(x, y + 14, "AI による変換")
+
+        def model(cx, cy, cw):
+            self.text(cx, cy, "モデル", 11, self.SUB)
+            return self.bottom(self.text(cx + cw, cy, engine_status().replace("モデル: ", ""), 11, INK, anchor="ne"))
+        y = self.card(x, y, w, [self.srow("AI で変換する", "前後の文脈から、同じ読みの言葉を選び分けます。このPCの中で動きます。",
+                                          st["ai_enabled"], flip("ai_enabled")), model])
+        y = self.label(x, y + 14, "入力")
+        y = self.card(x, y, w, [self.srow("ライブ変換（試作）", "Space を押さなくても、打つそばから漢字かな交じりに変わります。"
+                                          "Enter で確定、Space で候補。かなのままは F6、カタカナは F7。",
+                                          st["live_conversion"], flip("live_conversion"))])
+        y = self.label(x, y + 14, "学習")
+
+        def learned(cx, cy, cw):
+            self.text(cx, cy + 13, "覚えた変換", 12, anchor="w")
+            self.pill(cx + cw, cy, "消去…", self.clear_learned)
+            return cy + 26
+        y = self.card(x, y, w, [learned])
+        from .config import DEFAULTS
+        if "history_enabled" in DEFAULTS:  # 変換の記録(開発用)。公開版から外したら出ない
+            y = self.label(x, y + 14, "記録（開発用）")
+
+            def where(cx, cy, cw):
+                self.text(cx, cy + 13, "記録の場所", 12, anchor="w")
+                self.pill(cx + cw, cy, "開く", self.open_history)
+                return cy + 26
+            self.card(x, y, w, [self.srow("変換を記録する", "このPCの history フォルダに残します。外部には送りません。",
+                                          st["history_enabled"], flip("history_enabled")), where])
 
     def clear_learned(self):
         if messagebox.askyesno(APP_NAME, "覚えた変換をすべて消去しますか？", parent=self.win):
             self.app.engine.clear_learned()
 
+    def open_history(self):
+        from .history import HISTORY_DIR
+        os.makedirs(HISTORY_DIR, exist_ok=True)
+        os.startfile(HISTORY_DIR)
 
-class UserWordsWindow:
-    """登録した語の一覧。消す・手で足す。"""
+    # ---- ユーザー辞書
+    def page_dict(self, x, y, w):
+        st, words = self.app.settings, self.app.engine.user_words
+        self.text(x, y, "ユーザー辞書", 17, INK, True)
 
-    def __init__(self, parent, app):
-        self.words = app.engine.user_words
-        self.win = tk.Toplevel(parent)
-        self.win.title(f"{APP_NAME} のユーザー辞書")
-        try:
-            self.win.iconbitmap(resource_path("assets", "app.ico"))
-        except tk.TclError:
-            pass
-        f = ttk.Frame(self.win, padding=(16, 14, 16, 12))
-        f.pack(fill="both", expand=True)
-        cols = ("reading", "word", "added", "how")
-        self.tree = ttk.Treeview(f, columns=cols, show="headings", height=12, selectmode="extended")
-        for c, title, w in zip(cols, ("読み", "語", "登録日", "登録のしかた"), (130, 130, 90, 90)):
-            self.tree.heading(c, text=title)
-            self.tree.column(c, width=w, anchor="w")
-        self.tree.pack(fill="both", expand=True)
-        row = ttk.Frame(f)
-        row.pack(fill="x", pady=(8, 0))
-        ttk.Button(row, text="選んだ語を消す", command=self.remove).pack(side="left")
-        add = ttk.Frame(f)
-        add.pack(fill="x", pady=(12, 0))
-        ttk.Label(add, text="読み", style="Body.TLabel").pack(side="left")
-        self.reading = ttk.Entry(add, width=14)
-        self.reading.pack(side="left", padx=(4, 10))
-        ttk.Label(add, text="語", style="Body.TLabel").pack(side="left")
-        self.word = ttk.Entry(add, width=14)
-        self.word.pack(side="left", padx=(4, 10))
-        ttk.Button(add, text="追加", command=self.add).pack(side="left")
-        ttk.Button(f, text="閉じる", command=self.win.destroy).pack(anchor="e", pady=(12, 0))
-        self.fill()
-        self.win.lift()
-        self.win.focus_force()
+        def auto():
+            self.app.set_setting("user_words_auto", not st["user_words_auto"])
+            self.draw()
+        self.text(x + w, y + 12, "自動で登録", 10.5, self.SUB, anchor="e")
+        self.toggle(x + w - 62, y + 2, st["user_words_auto"], auto, bg=self.BG)
+        y += 40
+        # 追加の欄
+        self.rrect(x, y, w, 38, 8, "#ffffff", self.BG, "#d5d9de")
+        entries = []
+        for i, hint in enumerate(("読み", "語")):
+            e = tk.Entry(self.c, relief="flat", bd=0, bg="#ffffff", fg=INK, font=self.font(12),
+                         insertbackground=INK, highlightthickness=0)
+            self.placeholder(e, hint)
+            self.c.create_window(self.P(x + 12 + i * (w - 90) / 2), self.P(y + 19), anchor="w", window=e,
+                                 width=self.P((w - 90) / 2 - 16), height=self.P(24))
+            self.widgets.append(e)
+            entries.append(e)
+        self.c.create_line(self.P(x + 6 + (w - 90) / 2), self.P(y + 9), self.P(x + 6 + (w - 90) / 2), self.P(y + 29),
+                           fill=self.ROW_LINE)
+        self.pill(x + w - 6, y + 6, "追加", lambda: self.add_word(*entries), primary=True)
+        entries[1].bind("<Return>", lambda e: self.add_word(*entries))
+        y += 50
+        # 一覧
+        list_h = self.H - y - 60
+        self.rrect(x, y, w, list_h, 8, "#ffffff", self.BG, self.CARD_LINE)
+        cols = [(12, "読み"), (12 + (w - 24) * 0.33, "語"), (12 + (w - 24) * 0.66, "登録日")]
+        for cx, name in cols:
+            self.text(x + cx, y + 8, name, 10.5, self.SUB)
+        lc = tk.Canvas(self.c, bg="#ffffff", highlightthickness=0, bd=0)
+        self.c.create_window(self.P(x + 1), self.P(y + 28), anchor="nw", window=lc,
+                             width=self.P(w - 2), height=self.P(list_h - 34))
+        self.widgets.append(lc)
+        rows = sorted(words.items(), key=lambda t: t[2].get("added", ""), reverse=True)
+        rh = 32
+        for i, (r, wd, v) in enumerate(rows):
+            top = i * rh
+            key = (r, wd)
+            tag = f"row{i}"
+            sel = key in self.selected
+            lc.create_rectangle(0, self.P(top), self.P(w), self.P(top + rh), fill="#eaf7f2" if sel else "#ffffff",
+                                outline="", tags=(tag,))
+            lc.create_line(0, self.P(top), self.P(w), self.P(top), fill=self.ROW_LINE)
+            for (cx, _), val, col, bold in zip(cols, (r, wd, v.get("added", "")[5:].replace("-", "/")),
+                                               ("#4a505a", INK, self.SUB), (False, True, False)):
+                lc.create_text(self.P(cx), self.P(top + rh / 2), text=val, anchor="w", fill=col, tags=(tag,),
+                               font=self.font(12 if col != self.SUB else 11, bold))
+            manual = v.get("how") == "manual"
+            chip = "手動" if manual else "自動"
+            lc.create_text(self.P(w - 30), self.P(top + rh / 2), text=chip, anchor="center", tags=(tag,),
+                           fill="#4a505a" if manual else "#1f7e62", font=self.font(10))
+            lc.tag_bind(tag, "<Button-1>", lambda e, k=key: self.pick(k, e))
+        if not rows:
+            lc.create_text(self.P((w - 2) / 2), self.P(40), text="まだ登録した語はありません", fill=self.SUB,
+                           font=self.font(11))
+        lc.config(scrollregion=(0, 0, self.P(w), self.P(len(rows) * rh)))
+        lc.bind("<MouseWheel>", lambda e: lc.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        y += list_h + 12
+        n = len(self.selected)
+        self.text(x + 2, y + 13, f"{len(rows)} 語" + (f"（{n} 語を選択中）" if n else ""), 10.5, self.SUB, anchor="w")
+        self.pill(x + w, y, "選んだ語を消す", self.remove_words, bg=self.BG)
 
-    def fill(self):
-        self.tree.delete(*self.tree.get_children())
-        for r, w, v in self.words.items():
-            how = "手動登録" if v.get("how") == "manual" else "自動登録"
-            self.tree.insert("", "end", values=(r, w, v.get("added", ""), how))
+    def placeholder(self, e, hint):
+        def show(_=None):
+            if not e.get():
+                e.insert(0, hint)
+                e.config(fg="#9aa0a8")
 
-    def remove(self):
-        items = self.tree.selection()
-        if not items:
-            return
-        if not messagebox.askyesno(APP_NAME, f"選んだ {len(items)} 語を消しますか？", parent=self.win):
-            return
-        for it in items:
-            r, w = self.tree.item(it, "values")[:2]
-            self.words.remove(r, w)
-        self.fill()
+        def hide(_=None):
+            if e.cget("fg") == "#9aa0a8":
+                e.delete(0, "end")
+                e.config(fg=INK)
+        e.bind("<FocusIn>", hide)
+        e.bind("<FocusOut>", show)
+        show()
 
-    def add(self):
-        r, w = self.reading.get().strip(), self.word.get().strip()
+    def value(self, e):
+        return "" if e.cget("fg") == "#9aa0a8" else e.get().strip()
+
+    def pick(self, key, event):
+        if event.state & 0x4:  # Ctrl で足していく
+            self.selected ^= {key}
+        else:
+            self.selected = set() if self.selected == {key} else {key}
+        self.draw()
+
+    def add_word(self, er, ew):
+        r, w = self.value(er), self.value(ew)
         if not r or not w:
             return
         if not all("ぁ" <= c <= "ゖ" or c == "ー" for c in r):
             messagebox.showinfo(APP_NAME, "読みはひらがなで入れてください。", parent=self.win)
             return
-        self.words.add(r, w, "manual", n=2)  # 手で足した語は初めから先頭に出す
-        self.reading.delete(0, "end")
-        self.word.delete(0, "end")
-        self.fill()
+        self.app.engine.user_words.add(r, w, "manual", n=2)  # 手で足した語は初めから先頭に出す
+        self.draw()
+
+    def remove_words(self):
+        if not self.selected:
+            return
+        if not messagebox.askyesno(APP_NAME, f"選んだ {len(self.selected)} 語を消しますか？", parent=self.win):
+            return
+        for r, w in self.selected:
+            self.app.engine.user_words.remove(r, w)
+        self.selected = set()
+        self.draw()
+
+    # ---- Exner について
+    def page_about(self, x, y, w):
+        y = self.heading(x, y, "Exner について")
+
+        def info(cx, cy, cw):
+            b = cy
+            for k, v in (("版", f"{APP_NAME} {__version__}"), ("モデル", engine_status().replace("モデル: ", "")),
+                         ("制作", "(c) 2026 xoughn")):
+                self.text(cx, b, k, 11, self.SUB)
+                b = self.bottom(self.text(cx + cw, b, v, 11, INK, anchor="ne")) + 8
+            return b - 8
+        y = self.card(x, y, w, [info])
+        self.text(x + 2, y + 14, "かな漢字変換と AI による並べ替えは、このPCの中だけで行います。"
+                  "入力した文章を外部に送ることはありません。", 10.5, self.SUB, width=w - 4)
