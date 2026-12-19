@@ -44,6 +44,8 @@ def main():
     args = ap.parse_args()
 
     items = [json.loads(l) for l in open(args.items, encoding="utf-8")]
+    # superseded_by が付いた文は差し替え済み(重複の解消など)なので数えない
+    items = [it for it in items if not it.get("superseded_by")]
     revs = load_reviews(args.reviews_dir)
     total = Counter()
     fields = Counter()

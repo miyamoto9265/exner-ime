@@ -115,6 +115,7 @@ code{font-family:var(--f-mono);font-size:12px}
 </div>
 
 <script>
+// superseded_by が付いた文は差し替え済み(重複の解消など)なので表示も集計もしない
 // 回ごとに items_<id> / reviews_<id> を使う(試作1だけ接尾辞なし)。新しい回は先頭に足す
 const BATCHES=[["p2","フェーズ2（大問253組・632文。却下の書き直し12組を追加）"],["p1","フェーズ1（大問118組・276文）"],["t9","試作9（大問: 同じ語は1問だけ、3問目は別の同音語）"],["t8","試作8（大問20組: 同音15＋かな書き5）"],["t7","試作7（大問: 組ごとに2〜4問）"],["t6","試作6（5社・候補から選ぶ・文節で切る）"],["t4","試作4（直した後の語を主に正解）"],["t3","試作3（V4 Flash・書き手の文脈）"],["t2","試作2"],["","試作1"]];
 let BATCH=BATCHES[0][0];
@@ -313,7 +314,7 @@ function subscribe(){
   unsubI&&unsubI();unsubR&&unsubR();unsubP&&unsubP();items=[];reviews={};allItems=[];allReviews={};proposals={};allProposals={};bulkArmed=0;
   let got=false;
   const timer=setTimeout(()=>{if(!got)$("#list").innerHTML=`<div class="empty">読み込みに時間がかかっています。ページを開き直してください。</div>`},10000);
-  unsubI=db.collection(col("items")).onSnapshot(s=>{got=true;clearTimeout(timer);allItems=s.docs.map(d=>({id:d.id,...d.data()}));pick();render();stats()},
+  unsubI=db.collection(col("items")).onSnapshot(s=>{got=true;clearTimeout(timer);allItems=s.docs.map(d=>({id:d.id,...d.data()})).filter(i=>!i.superseded_by);pick();render();stats()},
     e=>{clearTimeout(timer);$("#list").innerHTML=`<div class="empty">読み込めませんでした（${esc(e.code)}）。</div>`});
   unsubR=db.collection(col("reviews")).onSnapshot(s=>{allReviews={};s.docs.forEach(d=>allReviews[d.id]=d.data());pick();render();stats()});
   unsubP=db.collection(col("proposals")).onSnapshot(s=>{allProposals={};s.docs.forEach(d=>{for(const [k,v] of Object.entries(d.data().items||{}))allProposals[k]=v});pick();render()},()=>{});
