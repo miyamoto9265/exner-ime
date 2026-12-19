@@ -487,7 +487,13 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(seg.note("胎脂"), "自動登録")
         self.app.key(0x28)  # 2 番目を選んで確定: 次からは先頭
         self.app.key(0x0D)
-        self.e.pool.submit(lambda: None).result()
+        # 使った回数は別のスレッド(4 本ある)で足すので、足し終わるまで待つ。空の仕事を 1 つ待つだけでは
+        # ほかのスレッドがまだ足していないことがあった
+        for _ in range(200):
+            if self.e.user_words.lookup("たいし") == [("胎脂", 2)]:
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 2)])
         self.app.type("taisi")
         self.app.key(0x20)
         self.app.wait()
