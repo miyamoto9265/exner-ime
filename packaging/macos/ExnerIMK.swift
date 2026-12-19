@@ -177,6 +177,34 @@ struct AnyDecodable: Decodable {
     }
 }
 
+// MARK: - 候補の窓の色 (ライト / ダーク。システムの外観に従う)
+
+private enum CandColors {
+    private static func rgb(_ hex: UInt32, _ a: CGFloat = 1.0) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255.0,
+                green: CGFloat((hex >> 8) & 0xff) / 255.0,
+                blue: CGFloat(hex & 0xff) / 255.0, alpha: a)
+    }
+    private static func dyn(_ name: String, light: NSColor, dark: NSColor) -> NSColor {
+        NSColor(name: NSColor.Name(name)) { ap in
+            ap.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
+        }
+    }
+    static let background = dyn("exnerCandBG", light: rgb(0xFFFFFF, 0.98), dark: rgb(0x1F2226, 0.98))
+    static let border     = dyn("exnerCandBorder", light: rgb(0xE4E7EA), dark: rgb(0x353A41))
+    static let text       = dyn("exnerCandText", light: rgb(0x16181D), dark: rgb(0xECEEF1))
+    static let subtle     = dyn("exnerCandSubtle", light: rgb(0x8A9099), dark: rgb(0x8A9099))
+    static let selection  = dyn("exnerCandSel", light: rgb(0xE7F6EF), dark: rgb(0x1F3B33))
+    static let accent     = rgb(0x3EB48E)
+
+    /// layer の cgColor は外観が変わっても切り替わらないので、appearance で解決し直す
+    static func cg(_ c: NSColor, for ap: NSAppearance) -> CGColor {
+        var out = c.cgColor
+        ap.performAsCurrentDrawingAppearance { out = c.cgColor }
+        return out
+    }
+}
+
 // MARK: - フォーカスを奪わない候補ウィンドウ (Exner 1.0 ブランドデザイン NSPanel)
 
 private final class CandidateRowView: NSView {
@@ -193,13 +221,13 @@ private final class CandidateRowView: NSView {
 
         let numLabel = NSTextField(labelWithString: "\(num)")
         numLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
-        numLabel.textColor = NSColor(calibratedRed: 0.54, green: 0.56, blue: 0.60, alpha: 1.0) // #8a9099
+        numLabel.textColor = CandColors.subtle
         numLabel.alignment = .right
 
         candLabel.alignment = .left
         candLabel.lineBreakMode = .byClipping
         candLabel.font = NSFont.systemFont(ofSize: 13.5, weight: selected ? .medium : .regular)
-        candLabel.textColor = NSColor(calibratedRed: 0.086, green: 0.094, blue: 0.114, alpha: 1.0) // #16181d
+        candLabel.textColor = CandColors.text
 
         let row = NSStackView(views: [numLabel, candLabel])
         row.orientation = .horizontal
@@ -222,7 +250,7 @@ private final class CandidateRowView: NSView {
         if !desc.isEmpty {
             let descLabel = NSTextField(labelWithString: desc)
             descLabel.font = NSFont.systemFont(ofSize: 11)
-            descLabel.textColor = NSColor(calibratedRed: 0.54, green: 0.56, blue: 0.60, alpha: 1.0)
+            descLabel.textColor = CandColors.subtle
             descLabel.setContentHuggingPriority(.required, for: .horizontal)
             row.addArrangedSubview(descLabel)
         }
@@ -244,13 +272,13 @@ private final class CandidateRowView: NSView {
         if selected {
             // #e7f6ef 淡い緑の選択ピル + #3eb48e 左アクセント縦バー
             let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 0.5), xRadius: 5, yRadius: 5)
-            NSColor(calibratedRed: 0.906, green: 0.965, blue: 0.937, alpha: 1.0).setFill()
+            CandColors.selection.setFill()
             pill.fill()
 
             let barH = bounds.height * 0.72
             let barRect = NSRect(x: 2, y: (bounds.height - barH) / 2.0, width: 3.0, height: barH)
             let bar = NSBezierPath(roundedRect: barRect, xRadius: 1.5, yRadius: 1.5)
-            NSColor(calibratedRed: 0.243, green: 0.706, blue: 0.557, alpha: 1.0).setFill()
+            CandColors.accent.setFill()
             bar.fill()
         }
         if aiPick {
@@ -259,7 +287,7 @@ private final class CandidateRowView: NSView {
             let textW = candLabel.attributedStringValue.size().width
             let dotRect = NSRect(x: candLabel.frame.minX + textW + 4, y: (bounds.height - d) / 2.0, width: d, height: d)
             let dot = NSBezierPath(ovalIn: dotRect)
-            NSColor(calibratedRed: 0.243, green: 0.706, blue: 0.557, alpha: 1.0).setFill()
+            CandColors.accent.setFill()
             dot.fill()
         }
     }
@@ -285,10 +313,8 @@ final class CandidatePanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
         card.wantsLayer = true
-        card.layer?.backgroundColor = NSColor(calibratedWhite: 1.0, alpha: 0.98).cgColor
         card.layer?.cornerRadius = 8
         card.layer?.borderWidth = 1
-        card.layer?.borderColor = NSColor(calibratedRed: 0.894, green: 0.906, blue: 0.918, alpha: 1.0).cgColor // #e4e7ea
 
         stack.orientation = .vertical
         stack.alignment = .leading   // 行の幅は render() で窓の幅に固定する (.width だけでは行が広がらず右に寄った)
@@ -316,6 +342,11 @@ final class CandidatePanel: NSPanel {
             return
         }
         stack.arrangedSubviews.forEach { stack.removeArrangedSubview($0); $0.removeFromSuperview() }
+        // 外観は固定せず、システムの設定 (切り替え直後も) に合わせる
+        appearance = NSApp.effectiveAppearance
+        let ap = card.effectiveAppearance
+        card.layer?.backgroundColor = CandColors.cg(CandColors.background, for: ap)
+        card.layer?.borderColor = CandColors.cg(CandColors.border, for: ap)
 
         for item in view.cands {
             guard item.count >= 5 else { continue }
@@ -334,7 +365,7 @@ final class CandidatePanel: NSPanel {
         if let page = view.page, !page.isEmpty {
             let footer = NSTextField(labelWithString: page)
             footer.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
-            footer.textColor = NSColor(calibratedRed: 0.54, green: 0.56, blue: 0.60, alpha: 1.0)
+            footer.textColor = CandColors.subtle
             footer.alignment = .right
             footer.translatesAutoresizingMaskIntoConstraints = false
             stack.addArrangedSubview(footer)
