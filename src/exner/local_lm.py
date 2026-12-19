@@ -1,5 +1,5 @@
 """手元の言語モデル exner-rerank-gpt2-small-ja-int8 で候補を採点し、文脈に合う順に並べ替える。
-モデルは rinna/japanese-gpt2-small を候補の比較でファインチューニングし(tools/train_lm.py)、
+モデルは rinna/japanese-gpt2-small を候補の比較でファインチューニングし(研究用リポジトリの train_lm.py)、
 ONNX の int8 にしたもの(tools/export_lm.py で models/lm/ に作る)。rinna 社の公式モデルではない。
 無いときや読み込み中は並べ替えない(Mozc の順のまま)。通信はしない。
 

@@ -10,7 +10,7 @@ Exner IME は、Windows 用の日本語入力ソフト（IME）です。かな�
 - 明日、田中さんと **会う** ／ シャツがズボンに **合う**
 - **昨日** 田中さんから電話があって ／ この **機能** は
 
-> **English summary.** Exner IME is a Japanese input method for Windows, built as a personal project. A C++ TSF text service forwards keys to a Python engine. Candidates come from the Mozc dictionary lattice; a fine-tuned ModernBERT-Ja encoder (*Werni*) reads the reading, the preceding context and Mozc's draft, scores every edge of the lattice in one forward pass, and Viterbi picks the best path. It runs on CPU (int8 ONNX, about 16 ms for a 5–10 character reading). The repository also holds the data pipelines (*Dejerine*, *Cajal*), a homophone benchmark (*MCK*), and the training and evaluation tools.
+> **English summary.** Exner IME is a Japanese input method for Windows, built as a personal project. A C++ TSF text service forwards keys to a Python engine. Candidates come from the Mozc dictionary lattice; a fine-tuned ModernBERT-Ja encoder (*Werni*) reads the reading, the preceding context and Mozc's draft, scores every edge of the lattice in one forward pass, and Viterbi picks the best path. It runs on CPU (int8 ONNX, about 16 ms for a 5–10 character reading). This repository holds the IME itself; the data pipelines, benchmark and training tools are kept in a separate research repository.
 
 個人で開発しているプロジェクトで、今も開発中です。
 
@@ -46,7 +46,7 @@ Exner IME は、Windows 用の日本語入力ソフト（IME）です。かな�
 1. [Releases](https://github.com/miyamoto9265/exner-ime/releases) から `exner-ime-<版>-setup.exe` を入れる
 2. **Win+Space** で「Exner IME」を選ぶ
 
-Werni のモデルはインストーラーに入れず、`%LOCALAPPDATA%\Exner IME\models\werni` に別に置きます（`python tools/export_werni.py --model <学習の出力> --out <置き場所> --int8 --blind tools/werni_blind/v1-dj3-2000k.json`）。モデルが無いときは、同梱の **exner-rerank-gpt2-small-ja-int8**（[rinna/japanese-gpt2-small](https://huggingface.co/rinna/japanese-gpt2-small)、MIT License、を変換候補の比較でファインチューニングし int8 にしたもの。rinna 社の公式モデルではありません）で候補を並べ替えます。
+Werni のモデルはインストーラーに入れず、`%LOCALAPPDATA%\Exner IME\models\werni` に別に置きます。モデルが無いときは、同梱の **exner-rerank-gpt2-small-ja-int8**（[rinna/japanese-gpt2-small](https://huggingface.co/rinna/japanese-gpt2-small)、MIT License、を変換候補の比較でファインチューニングし int8 にしたもの。rinna 社の公式モデルではありません）で候補を並べ替えます。
 
 | キー | |
 |---|---|
@@ -77,17 +77,11 @@ Werni のモデルはインストーラーに入れず、`%LOCALAPPDATA%\Exner I
 | `assets/symbols.json`、`tools/make_symbols.py` | 記号・絵文字・顔文字・単漢字の候補（Mozc のデータから作る。BSD 3-Clause） |
 | `packaging/`、`build.ps1` | PyInstaller と Inno Setup でインストーラーを作る |
 | `tests/` | 単体テスト |
-| `dejerine/` | 事前学習用データセット Dejerine を作るコード（[README](dejerine/README.md)） |
-| `tools/cajal/` | Cajal データ（読みの直し、表記の方針、同音異義語の組の扱い）を作るコード |
-| `tools/train_werni.py`、`tools/export_werni.py` | Werni の学習と、本体で使う ONNX への書き出し |
-| `tools/reader/` | 文脈で読みを決めるモデルの実験 |
-| `tools/mck/` | ベンチマーク MCK を作り、採点するコード（[MCK-p1](tools/mck/MCK-p1/README.md)） |
-| `tools/distill/` | 大きいモデルからの蒸留の実験 |
-| `tools/vast/`、`tools/modal/` | クラウド GPU で学習を回す起動スクリプト |
-| `tools/eval_*.py` | 評価（AJIMEE-Bench、MCK、Mozc や他モデルとの比較、速さ） |
-| `docs/`、`CHANGELOG.md` | 開発記録と変更履歴 |
+| `tools/export_lm.py` | 同梱の並べ替えモデルを ONNX にする（ビルドの前に使う） |
+| `tools/e2e.py`、`tools/exner_history_stats.py` | 実際にキーを送る自動テストと、変換の記録の集計 |
+| `CHANGELOG.md` | 変更履歴 |
 
-学習データ（コーパスと読み付きの例）と学習した重みは、このリポジトリに入れていません。
+このリポジトリは IME 本体だけを置きます。学習データ・学習した重み、データ作り・学習・評価のコードと実験の記録は、別の研究用リポジトリ（非公開）にあります。
 
 ## 開発
 
