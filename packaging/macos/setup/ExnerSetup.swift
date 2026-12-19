@@ -547,7 +547,7 @@ final class SetupController: NSObject, NSWindowDelegate {
             setDoneNote("最後に、キーボードの設定の「入力ソース」→「編集…」→「＋」→「日本語」から Exner IME を追加してください。")
             doneButton.title = "設定を開く"
         } else {
-            setDoneNote("Control ＋ Space で入力方法を切り替えて、\nExner IME を選んでください。")
+            setDoneNote("メニューバー右上の入力メニューから Exner IME を選んでください。\n一覧に出ないときは、Mac を再起動してください。")
             doneButton.title = "はじめる"
         }
     }
