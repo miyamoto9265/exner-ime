@@ -220,26 +220,45 @@ class CandidateWindow:
 
 
 class ModeFlash:
-    """オン/オフを切り替えたとき、入力位置のそばに「あ」「A」を一瞬だけ出す。"""
+    """オン/オフを切り替えたとき、入力位置のそばに「あ」「A」を一瞬だけ出す。
+
+    24 角(100% のとき)の角丸の板。日本語はロゴのグラデーション、英字は灰色。角の外は透明にする。
+    """
+
+    KEY, OFF = "#ff00fe", "#5b616b"  # 透明にする色、英字のときの灰色
 
     def __init__(self, root):
         self.root = root
-        self.win = tk.Toplevel(root, bg="#2b2b2b")
+        s = root.winfo_fpixels("1i") / 96
+        self.size = max(16, int(round(24 * s)))
+        self.win = tk.Toplevel(root, bg=self.KEY)
         self.hwnd = win32.make_floating(self.win)
-        self.label = tk.Label(self.win, font=(FONT, 16, "bold"), fg="#ffffff", bg="#2b2b2b", width=2, pady=2)
-        self.label.pack(padx=6, pady=4)
+        try:
+            self.win.attributes("-transparentcolor", self.KEY)
+        except tk.TclError:
+            pass
+        self.canvas = tk.Canvas(self.win, width=self.size, height=self.size, bg=self.KEY, highlightthickness=0, bd=0)
+        self.canvas.pack()
+        n, r = self.size, self.size * 0.23
+        on = _shape(n, n, [(_in_round_rect(0, 0, n, n, r), lambda x, y: _brand_at((x + y) / (2 * n)))], self.KEY, n=1)
+        off = _shape(n, n, [(_in_round_rect(0, 0, n, n, r), lambda x, y: _rgb(self.OFF))], self.KEY, n=1)
+        self.tiles = {True: tk.PhotoImage(data=on), False: tk.PhotoImage(data=off)}
+        self.font = (FONT, -int(round(15 * s)), "bold")
         self.timer = None
 
     def show(self, enabled, rect=None):
-        self.label.config(text="あ" if enabled else "A")
+        c, n = self.canvas, self.size
+        c.delete("all")
+        c.create_image(0, 0, anchor="nw", image=self.tiles[bool(enabled)])
+        c.create_text(n / 2, n / 2, text="あ" if enabled else "A", font=self.font, fill="#ffffff")
         self.win.update_idletasks()
         if rect:
             x, top, h = rect[0], rect[1], rect[3] - rect[1]
         else:
             x, top, h = win32.caret_rect()
         w, wh = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        self.win.geometry(f"{w}x{wh}+{x}+{top + h + 8}")
-        win32.place(self.hwnd, x, top + h + 8, w, wh)
+        self.win.geometry(f"{w}x{wh}+{x}+{top + h + 6}")
+        win32.place(self.hwnd, x, top + h + 6, w, wh)
         if self.timer:
             self.root.after_cancel(self.timer)
         self.timer = self.root.after(700, lambda: win32.hide(self.hwnd))
