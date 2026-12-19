@@ -71,11 +71,6 @@ class UnixSocketServer:
                         conn.sendall((reply + "\n").encode("utf-8"))
         except OSError:
             pass
-        finally:
-            try:
-                self.handler(client_id, "ENDED")
-            except Exception:
-                pass
 
 
 class HeadlessDaemon:
@@ -86,11 +81,42 @@ class HeadlessDaemon:
         self.engine = Engine(Converter(), self.settings, on_change=lambda what: None, push=lambda client: None)
         self.server = UnixSocketServer(self.handle, path=socket_path)
 
+    def _is_pending(self):
+        e = self.engine
+        with e.lock:
+            if e.waiting:
+                return True
+            if e.live_enabled and e.segments is None and len(e.romaji.kana) >= 2:
+                if e.prefetch_timer is not None and e.prefetch_timer.is_alive():
+                    return True
+                if e.live_key is not None:
+                    entry = e.cache.get(e.live_key)
+                    if entry is not None and entry.get("cands") is None:
+                        return True
+            return False
+
     def handle(self, client, line):
         if line == "VIEW":
             return json.dumps(self.engine.view(), ensure_ascii=False)
         if line == "MODE":
             return "1" if self.engine.enabled else "0"
+        if line == "PENDING":
+            return "1" if self._is_pending() else "0"
+        if line == "INFO":
+            return json.dumps({
+                "model": exner_lm.describe(),
+                "ai_enabled": bool(self.engine.ai_enabled),
+                "live_conversion": bool(self.engine.live_enabled),
+                "support_dir": LOCAL,
+            }, ensure_ascii=False)
+        if line == "TOGGLE_AI":
+            val = not bool(self.settings["ai_enabled"])
+            self.settings["ai_enabled"] = val
+            return "1" if val else "0"
+        if line == "TOGGLE_LIVE":
+            val = not bool(self.settings["live_conversion"])
+            self.settings["live_conversion"] = val
+            return "1" if val else "0"
         if line == "PING":
             return "PONG"
         return self.engine.handle(client, line)
