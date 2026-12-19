@@ -46,6 +46,7 @@ PLIST
 swiftc -O -target arm64-apple-macos13.0 -framework Cocoa -framework Carbon -framework QuartzCore \
   "$REPO_ROOT/packaging/macos/setup/ExnerSetup.swift" -o "$APP/Contents/MacOS/ExnerSetup"
 cp "$REPO_ROOT/assets/installer/logo.png" "$APP/Contents/Resources/logo.png"
+cp "$REPO_ROOT/assets/installer/tile.png" "$APP/Contents/Resources/tile.png"
 cp "$REPO_ROOT/LICENSE" "$APP/Contents/Resources/LICENSE.txt"
 cp "$PKG" "$APP/Contents/Resources/"
 # アイコン (assets/app.png から .icns を作る)

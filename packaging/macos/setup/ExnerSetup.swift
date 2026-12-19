@@ -52,38 +52,73 @@ final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
-/// 丸いボタン (グラデの地に白い文字)。マウスが乗ると明るく、押している間は暗く
+/// 丸いボタン (グラデの地に白い文字)。マウスが乗ると明るく・影が濃く、押している間は沈む (縮んで暗く)。Windows 版と同じ
 final class PillButton: NSView {
     var onClick: (() -> Void)?
+    private let body = CALayer()
     private let grad = Theme.gradientLayer()
-    private let film = CALayer()
+    private let hi = CALayer(), lo = CALayer()
     private let text: NSTextField
+    private var inside = false
     var title: String { get { text.stringValue } set { text.stringValue = newValue } }
 
     init(_ title: String, width: CGFloat = 200, height: CGFloat = 40, fontSize: CGFloat = 14) {
         text = Theme.label(title, size: fontSize, bold: true, color: .white)
         super.init(frame: NSRect(x: 0, y: 0, width: width, height: height))
         wantsLayer = true
-        layer?.cornerRadius = height / 2
-        layer?.masksToBounds = true
+        layer?.masksToBounds = false
+        body.frame = bounds
+        body.cornerRadius = height / 2
+        body.masksToBounds = true
         grad.frame = bounds
-        layer?.addSublayer(grad)
-        film.frame = bounds
-        film.backgroundColor = NSColor.clear.cgColor
-        layer?.addSublayer(film)
+        body.addSublayer(grad)
+        hi.frame = bounds; hi.backgroundColor = NSColor.white.cgColor; hi.opacity = 0
+        lo.frame = bounds; lo.backgroundColor = Theme.hex("#0B3B34").cgColor; lo.opacity = 0
+        body.addSublayer(hi)
+        body.addSublayer(lo)
+        // 影 (色 #1E7864)。影を落とすのは外側の層、角丸で切るのは内側の層
+        let shadow = CALayer()
+        shadow.frame = bounds
+        shadow.shadowPath = CGPath(roundedRect: bounds, cornerWidth: height / 2, cornerHeight: height / 2, transform: nil)
+        shadow.shadowColor = Theme.hex("#1E7864").cgColor
+        shadow.shadowOpacity = 0.28
+        shadow.shadowRadius = 8
+        shadow.shadowOffset = CGSize(width: 0, height: -5)
+        layer?.addSublayer(shadow)
+        layer?.addSublayer(body)
+        self.shadowLayer = shadow
         text.frame = NSRect(x: 0, y: (height - fontSize * 1.45) / 2, width: width, height: fontSize * 1.45)
         addSubview(text)
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
+    private var shadowLayer: CALayer!
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override func mouseEntered(with event: NSEvent) { film.backgroundColor = NSColor(white: 1, alpha: 0.12).cgColor }
-    override func mouseExited(with event: NSEvent) { film.backgroundColor = NSColor.clear.cgColor }
-    override func mouseDown(with event: NSEvent) { film.backgroundColor = NSColor(white: 0, alpha: 0.12).cgColor }
+    private func to(scale: CGFloat, blur: CGFloat, depth: CGFloat, opacity: Float, hiOp: Float, loOp: Float) {
+        CATransaction.begin()
+        CATransaction.setAnimationDuration(0.11)
+        let t = CATransform3DMakeScale(scale, scale, 1)
+        for l in [body, shadowLayer!] {
+            l.anchorPoint = CGPoint(x: 0.5, y: 0.5)
+            l.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            l.transform = t
+        }
+        shadowLayer.shadowRadius = blur / 2
+        shadowLayer.shadowOffset = CGSize(width: 0, height: -depth)
+        shadowLayer.shadowOpacity = opacity
+        hi.opacity = hiOp
+        lo.opacity = loOp
+        CATransaction.commit()
+    }
+
+    override func mouseEntered(with event: NSEvent) { inside = true; to(scale: 1, blur: 22, depth: 7, opacity: 0.40, hiOp: 0.14, loOp: 0) }
+    override func mouseExited(with event: NSEvent) { inside = false; to(scale: 1, blur: 16, depth: 5, opacity: 0.28, hiOp: 0, loOp: 0) }
+    override func mouseDown(with event: NSEvent) { to(scale: 0.97, blur: 8, depth: 2, opacity: 0.24, hiOp: 0, loOp: 0.16) }
     override func mouseUp(with event: NSEvent) {
-        film.backgroundColor = NSColor(white: 1, alpha: 0.12).cgColor
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+        let hit = bounds.contains(convert(event.locationInWindow, from: nil))
+        to(scale: 1, blur: hit ? 22 : 16, depth: hit ? 7 : 5, opacity: hit ? 0.40 : 0.28, hiOp: hit ? 0.14 : 0, loOp: 0)
+        if hit { onClick?() }
     }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 }
@@ -123,33 +158,103 @@ final class RingView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 }
 
-/// 回る輪 (インストール中)
-final class SpinnerView: NSView {
-    init(size: CGFloat) {
-        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+/// ロード画面の動き (Windows 版の Loader と同じ): 同じ大きさの 3 つの円が 1 つの円の道を 120° ずつ回って
+/// 席 (大・中・小) を入れ替える。前に置いたガラスの板の下では、円をぼかして透けて見せる。
+final class LoaderView: FlippedView {
+    static let W: CGFloat = 240, H: CGFloat = 200, T: CGFloat = 84   // 板の一辺
+    static let K = T / 200                                             // ロゴの作図 (板 200) からの縮尺
+    static let R = 88 * K, D = 150 * K, Spread = 0.13, Size = 0.3, Step = 1.8
+    private var sharp: [CALayer] = [], blurred: [CALayer] = []
+    private var timer: Timer?
+    private var t0 = Date()
+
+    init(tile: NSImage?) {
+        super.init(frame: NSRect(x: 0, y: 0, width: Self.W, height: Self.H))
         wantsLayer = true
-        let g = Theme.gradientLayer()
-        g.frame = bounds
-        let mask = CAShapeLayer()
-        let t = size * 21 / 123
-        mask.path = CGPath(ellipseIn: bounds.insetBy(dx: t / 2, dy: t / 2), transform: nil)
-        mask.lineWidth = t
-        mask.fillColor = nil
-        mask.strokeColor = NSColor.black.cgColor
-        mask.lineCap = .round
-        mask.strokeEnd = 0.72
-        g.mask = mask
-        layer?.addSublayer(g)
-        let spin = CABasicAnimation(keyPath: "transform.rotation.z")
-        spin.fromValue = 0
-        spin.toValue = -2 * Double.pi
-        spin.duration = 1.1
-        spin.repeatCount = .infinity
-        g.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-        g.position = CGPoint(x: size / 2, y: size / 2)
-        g.add(spin, forKey: "spin")
+        layerUsesCoreImageFilters = true
+        let cols = [Theme.stops[0], Theme.stops[8], Theme.stops[4]]
+        let blurBox = CALayer()   // 板の形に切り抜いた、ぼかした円の層
+        blurBox.frame = CGRect(x: Self.W / 2 - Self.T / 2, y: Self.H / 2 - Self.T / 2, width: Self.T, height: Self.T)
+        blurBox.cornerRadius = Self.T * 0.23
+        blurBox.masksToBounds = true
+        for c in cols {
+            let a = CALayer()
+            a.backgroundColor = c.cgColor
+            layer?.addSublayer(a)
+            sharp.append(a)
+            let b = CALayer()
+            b.backgroundColor = c.cgColor
+            if let f = CIFilter(name: "CIGaussianBlur") {
+                f.setValue(12, forKey: kCIInputRadiusKey)
+                b.filters = [f]
+            }
+            blurBox.addSublayer(b)
+            blurred.append(b)
+        }
+        layer?.addSublayer(blurBox)
+        // ガラスの板 (png は周りに 40px の余白つき、3 倍の解像度)
+        if let tile = tile {
+            let iv = CALayer()
+            iv.contents = tile
+            iv.contentsGravity = .resize
+            iv.frame = CGRect(x: Self.W / 2 - Self.T / 2 - 40, y: Self.H / 2 - Self.T / 2 - 40, width: 164, height: 169)
+            layer?.addSublayer(iv)
+        }
+        place(0)
     }
+
     required init?(coder: NSCoder) { fatalError() }
+
+    func start() {
+        guard timer == nil else { return }
+        t0 = Date()
+        let tm = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
+            guard let self = self else { return }
+            let s = Date().timeIntervalSince(self.t0) / Self.Step
+            let n = floor(s)
+            self.place(n * 120 + 120 * Self.ease(s - n))
+        }
+        RunLoop.main.add(tm, forMode: .common)
+        timer = tm
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        place(0)
+    }
+
+    private func place(_ t: Double) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let ox = Self.W / 2 - Self.T / 2, oy = Self.H / 2 - Self.T / 2
+        for i in 0..<3 {
+            let ang = rad(t + Double(i) * 120 - 135)
+            let r = Double(Self.R) * (1 + Self.Spread * sin(rad(2 * t + Double(i) * 77)))
+            let d = Double(Self.D) * (1 + Self.Size * cos(ang + rad(105)))
+            let x = Double(Self.W) / 2 + cos(ang) * r - d / 2, y = Double(Self.H) / 2 + sin(ang) * r - d / 2
+            let f = CGRect(x: x, y: y, width: d, height: d)
+            sharp[i].frame = f
+            sharp[i].cornerRadius = CGFloat(d / 2)
+            blurred[i].frame = f.offsetBy(dx: -ox, dy: -oy)
+            blurred[i].cornerRadius = CGFloat(d / 2)
+        }
+        CATransaction.commit()
+    }
+
+    private func rad(_ deg: Double) -> Double { deg * Double.pi / 180 }
+
+    // cubic-bezier(.5,.15,.5,.85)
+    static func ease(_ x: Double) -> Double {
+        let x1 = 0.5, y1 = 0.15, x2 = 0.5, y2 = 0.85
+        var lo = 0.0, hi = 1.0, u = x
+        for _ in 0..<30 {
+            u = (lo + hi) / 2
+            let bx = 3 * (1 - u) * (1 - u) * u * x1 + 3 * (1 - u) * u * u * x2 + u * u * u
+            if bx < x { lo = u } else { hi = u }
+        }
+        return 3 * (1 - u) * (1 - u) * u * y1 + 3 * (1 - u) * u * u * y2 + u * u * u
+    }
 }
 
 // MARK: - 窓
@@ -176,6 +281,9 @@ final class SetupController: NSObject, NSWindowDelegate {
     var progressTimer: Timer?
     var logPath = ""
     var needsAddInSettings = false
+    lazy var tileImage: NSImage? = NSImage(contentsOf: res.appendingPathComponent("tile.png"))
+    lazy var loader = LoaderView(tile: tileImage)
+    lazy var restLoader = LoaderView(tile: tileImage)
 
     let res = Bundle.main.resourceURL!
     var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
@@ -276,13 +384,12 @@ final class SetupController: NSObject, NSWindowDelegate {
 
     // インストール中: 回る輪と進み具合
     func buildRun() {
-        let spin = SpinnerView(size: 64)
-        spin.frame.origin = NSPoint(x: (Self.W - 64) / 2, y: 96)
-        run.addSubview(spin)
+        loader.frame.origin = NSPoint(x: (Self.W - LoaderView.W) / 2, y: 6)
+        run.addSubview(loader)
         let title = Theme.label("インストール中", size: 15, bold: true)
-        title.frame = NSRect(x: 0, y: 178, width: Self.W, height: 22)
+        title.frame = NSRect(x: 0, y: 186, width: Self.W, height: 22)
         run.addSubview(title)
-        let track = NSView(frame: NSRect(x: 110, y: 214, width: 220, height: 4))
+        let track = NSView(frame: NSRect(x: 110, y: 222, width: 220, height: 4))
         track.wantsLayer = true
         track.layer?.backgroundColor = Theme.track.cgColor
         track.layer?.cornerRadius = 2
@@ -294,19 +401,23 @@ final class SetupController: NSObject, NSWindowDelegate {
         g.mask = bar
         track.layer?.addSublayer(g)
         run.addSubview(track)
-        runNote.frame = NSRect(x: 0, y: 228, width: Self.W, height: 18)
+        runNote.frame = NSRect(x: 0, y: 236, width: Self.W, height: 18)
         run.addSubview(runNote)
     }
 
     // 準備ができました
     func buildDone() {
-        done.addSubview(RingView(frame: NSRect(x: (Self.W - 72) / 2, y: 64, width: 72, height: 72), thickness: 72 * 21 / 123))
+        // 止まったロード画面の絵を 0.8 倍で (Windows 版と同じ)
+        // 枠を 0.8 倍にして、中身 (240×200 の座標) をそのまま縮めて描かせる
+        restLoader.frame = NSRect(x: (Self.W - LoaderView.W * 0.8) / 2, y: 22, width: LoaderView.W * 0.8, height: LoaderView.H * 0.8)
+        restLoader.bounds = NSRect(x: 0, y: 0, width: LoaderView.W, height: LoaderView.H)
+        done.addSubview(restLoader)
         let title = Theme.label("準備ができました", size: 18, bold: true)
-        title.frame = NSRect(x: 0, y: 156, width: Self.W, height: 26)
+        title.frame = NSRect(x: 0, y: 168, width: Self.W, height: 26)
         done.addSubview(title)
-        doneNote.frame = NSRect(x: 30, y: 190, width: Self.W - 60, height: 40)
+        doneNote.frame = NSRect(x: 30, y: 200, width: Self.W - 60, height: 40)
         done.addSubview(doneNote)
-        doneButton.frame.origin = NSPoint(x: (Self.W - 200) / 2, y: 246)
+        doneButton.frame.origin = NSPoint(x: (Self.W - 200) / 2, y: 256)
         doneButton.onClick = { [weak self] in self?.finish() }
         done.addSubview(doneButton)
     }
@@ -338,6 +449,7 @@ final class SetupController: NSObject, NSWindowDelegate {
     func show(_ page: NSView) {
         for p in [start, run, done] { p.isHidden = (p !== page) }
         license.isHidden = true
+        if page === run { loader.start() } else { loader.stop() }
     }
 
     func setNote(_ text: String) {
