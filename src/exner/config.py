@@ -35,6 +35,10 @@ DEFAULTS = {
     "lm_device": "cpu",
     # 分割入力で組み立てた語(辞書にない語)を、読みと組にして自動で登録する(userwords.py)
     "user_words_auto": True,
+    # ライブ変換: Space を押さなくても、打つそばから漢字かな交じりに変換して見せる(Enter で確定、Space で候補)
+    "live_conversion": False,
+    # ライブ変換で、最後のキーからこれだけ待って変換する(ミリ秒)。遅い PC で打鍵中の変換を減らすなら大きく
+    "live_delay_ms": 30,
     # 1 日 1 回、GitHub に新しい版があるかを聞く(updater.py。送るものはそこに書いてある)
     "update_check": True,
     "update_checked_at": 0,

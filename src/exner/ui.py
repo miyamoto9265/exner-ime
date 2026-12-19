@@ -596,6 +596,9 @@ class SettingsWindow:
             return self.bottom(self.text(cx + cw, cy, engine_status().replace("モデル: ", ""), 12.5, INK, anchor="ne"))
         y = self.card(x, y, w, [self.srow("AI で変換する", "文脈から同じ読みの言葉を選び分けます。",
                                           st["ai_enabled"], flip("ai_enabled")), model])
+        y = self.label(x, y + 14, "入力")
+        y = self.card(x, y, w, [self.srow("ライブ変換", "打つそばから変換します。Enter で確定、Space で候補。",
+                                          st["live_conversion"], flip("live_conversion"))])
         y = self.label(x, y + 14, "学習")
 
         def learned(cx, cy, cw):

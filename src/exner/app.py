@@ -18,7 +18,7 @@ from .ui import CandidateWindow, ModeFlash, SettingsWindow
 
 log = logging.getLogger(__name__)
 MUTEX_NAME = "ExnerIMESingleInstance"
-CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_UPDATE, CMD_QUIT = 1, 2, 3, 4, 9
+CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_UPDATE, CMD_LIVE, CMD_QUIT = 1, 2, 3, 4, 5, 9
 UPDATE_EVERY = 20 * 3600  # 新しい版を確かめる間隔(秒)。起動のたびではなく 1 日 1 回くらい
 
 
@@ -95,6 +95,8 @@ class App:
             self.engine.set_enabled(not self.engine.enabled)
         elif cid == CMD_AI:
             self.set_setting("ai_enabled", not self.engine.ai_enabled)
+        elif cid == CMD_LIVE:
+            self.set_setting("live_conversion", not self.engine.live_enabled)
         elif cid == CMD_SETTINGS:
             self.open_settings()
         elif cid == CMD_UPDATE:
@@ -105,6 +107,7 @@ class App:
     def tray_menu(self):
         return [(CMD_TOGGLE, "日本語入力（半角/全角）", self.engine.enabled),
                 (CMD_AI, "AI で変換", self.engine.ai_enabled),
+                (CMD_LIVE, "ライブ変換", self.engine.live_enabled),
                 None,
                 (CMD_SETTINGS, "設定…", False),
                 *([(CMD_UPDATE, f"{APP_NAME} {self.update_info['version']} に更新", False)] if self.update_info else []),
