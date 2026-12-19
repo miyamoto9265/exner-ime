@@ -9,6 +9,7 @@ import threading
 
 import MeCab
 
+from . import dictfix
 from .config import LOCAL
 from .romaji import to_katakana
 # 辞書の外から足す候補(記号・絵文字・単漢字・数字・日付)は symbols.py。変換の候補とは別に、engine が差し込む
@@ -76,7 +77,7 @@ class Converter:
             c = c.strip()
             if c and c not in seen:
                 seen.append(c)
-        return seen
+        return dictfix.fix_candidates(reading, seen)
 
     def segment(self, kana):
         """読みを文節に分ける。内容語の後ろに続く助詞などは前の文節にくっつける。"""

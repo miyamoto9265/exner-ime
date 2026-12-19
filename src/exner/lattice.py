@@ -8,7 +8,7 @@ import os
 
 import MeCab
 
-from . import converter
+from . import converter, dictfix
 
 FALLBACK_COST = 20000
 
@@ -51,7 +51,7 @@ class LatticeBuilder:
         for i, ch in enumerate(reading):
             for w in {ch, to_katakana(ch)}:
                 best.setdefault((i, i + 1, w), FALLBACK_COST)
-        return sorted((s, e, w, c) for (s, e, w), c in best.items())
+        return dictfix.fix_edges(reading, sorted((s, e, w, c) for (s, e, w), c in best.items()))
 
 
 KANJI_DIGIT = {c: i for i, c in enumerate("〇一二三四五六七八九")}
