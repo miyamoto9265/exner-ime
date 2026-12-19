@@ -181,7 +181,7 @@ class CandidateWindow:
         x_text = self.MARGIN + self.INSET + self.NUM_W + self.GAP
         self.text_x = P(x_text)
         # 幅は 104。長い候補や説明があるときだけ広げる
-        need = max([0] + [measure(cand) + (P(10) if ai else 0) + (small(desc) + P(12) if desc else 0)
+        need = max([0] + [measure(cand) + (P(14) if ai else 0) + (small(desc) + P(12) if desc else 0)
                           for _, cand, _, ai, desc in cands])
         w = max(P(self.W), P(x_text) + need + P(self.RIGHT + self.MARGIN))
         rh, y = P(self.ROW), P(self.PAD_TOP)
@@ -194,12 +194,13 @@ class CandidateWindow:
                           fill=ACCENT if selected else SUBTLE)
             emoji = any(ord(ch) >= 0x1F000 or 0x2600 <= ord(ch) <= 0x27BF or ch == "\ufe0f" for ch in cand)
             c.create_text(P(x_text), mid, text=cand, anchor="w", font=F["emoji" if emoji else "text"], fill=INK)
-            if ai_pick:  # Exner LM が上に上げた候補: 文字の後ろに緑の小さな点
-                dx, r = P(x_text) + measure(cand) + P(5), self.s * 2
-                c.create_oval(dx, mid - r, dx + 2 * r, mid + r, fill=ACCENT, outline="")
+            right = w - P(self.MARGIN + self.RIGHT)
+            if ai_pick:  # Exner LM が上に上げた候補: 行の右端、上下のまん中に緑の小さな点
+                r = self.s * 2
+                c.create_oval(right - 2 * r, mid - r, right, mid + r, fill=ACCENT, outline="")
+                right -= 2 * r + P(6)
             if desc:
-                c.create_text(w - P(self.MARGIN + self.RIGHT), mid, text=desc, anchor="e", font=F["small"],
-                              fill=SUBTLE)
+                c.create_text(right, mid, text=desc, anchor="e", font=F["small"], fill=SUBTLE)
             y += rh
         # 下の帯: 線、左にロゴの輪(押すと設定)、右に頁
         y += P(4)
