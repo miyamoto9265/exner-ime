@@ -9,21 +9,32 @@ from logging.handlers import RotatingFileHandler
 from . import APP_NAME
 
 _home = os.environ.get("EXNER_HOME")  # テスト用に保存先を差し替える
-ROAMING = _home or os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
-LOCAL = _home or os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), APP_NAME)
+if _home:
+    ROAMING = LOCAL = _home
+elif sys.platform == "win32":
+    ROAMING = os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), APP_NAME)
+    LOCAL = os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), APP_NAME)
+elif sys.platform == "darwin":
+    ROAMING = LOCAL = os.path.join(os.path.expanduser("~"), "Library", "Application Support", "ExnerIME")
+else:
+    ROAMING = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "exner-ime")
+    LOCAL = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share"), "exner-ime")
 SETTINGS_PATH = os.path.join(ROAMING, "settings.json")
 DICT_PATH = os.path.join(ROAMING, "user_dict.json")
+USER_WORDS_PATH = os.path.join(ROAMING, "user_words.json")  # 登録した語(userwords.py)
 LOG_PATH = os.path.join(LOCAL, "exner.log")
 
 DEFAULTS = {
     "ai_enabled": True,  # 手元のモデルで、文脈に合う順に並べ替える
     "start_on": True,    # 日本語入力から始める
     "welcomed": False,
-    # 変換の記録(history.py)。入力した文章も残す。開発中の版だけ既定でオン。公開するときは False にする
-    "history_enabled": True,
+    # 変換の記録(history.py)。入力した文章も残すので、公開版(1.0)では既定でオフにする
+    "history_enabled": False,
     # Werni を動かす先: cpu、gpu(DirectML)、auto(GPU があれば GPU)。RTX 3060 の DirectML は CPU の約 2 倍遅かった
     # (短い読みの中央値 77ms 対 37ms、2026-11-10)ので、既定は cpu
     "werni_device": "cpu",
+    # 分割入力で組み立てた語(辞書にない語)を、読みと組にして自動で登録する(userwords.py)
+    "user_words_auto": True,
 }
 
 
