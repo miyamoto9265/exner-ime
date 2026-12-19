@@ -11,7 +11,8 @@ from ctypes import wintypes
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from exner import engine as engine_mod, local_lm, werni, win32  # noqa: E402
+from exner import engine as engine_mod, local_lm, werni  # noqa: E402
+win32 = __import__("exner.win32", fromlist=["win32"]) if sys.platform == "win32" else None
 from exner.history import History  # noqa: E402
 from exner.config import Settings  # noqa: E402
 from exner import symbols  # noqa: E402
@@ -828,6 +829,7 @@ class LocalModelTest(unittest.TestCase):
         self.assertTrue(all(local_lm.rerank("来週の金曜日に駅前の喫茶店で", segs)))
 
 
+@unittest.skipUnless(sys.platform == "win32", "Windows の名前付きパイプ専用")
 class PipeTest(unittest.TestCase):
     """実際の名前付きパイプで、入力方式と同じやりとりができるか。"""
 
@@ -857,6 +859,30 @@ class PipeTest(unittest.TestCase):
         self.assertEqual(call("HELLO\t12:34"), "OK")
         self.assertEqual(call("KEY\t65\t0\t明日"), "12:34|KEY\t65\t0\t明日")
         k32.CloseHandle(h)
+
+
+@unittest.skipIf(sys.platform == "win32", "UNIX ドメインソケット専用")
+class UnixSocketTest(unittest.TestCase):
+    """macOS / Linux 用の UNIX ドメインソケット通信と実文字(ch)指定の確認。"""
+
+    def test_unix_socket_and_explicit_char(self):
+        import socket
+        from exner import posix_ipc
+        sock_path = os.path.join(tempfile.mkdtemp(), "exner.sock")
+        settings = FakeSettings()
+        settings["ai_enabled"] = False
+        e = engine_mod.Engine(Converter(), settings, lambda what: None)
+        srv = posix_ipc.UnixSocketServer(e.handle, path=sock_path)
+        srv.start()
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.connect(sock_path)
+            s.sendall(b"CLIENT\tmac:1\nKEY\t186\t0\t\t-\n")
+            data = b""
+            while data.count(b"\n") < 2:
+                data += s.recv(1024)
+            lines = data.decode("utf-8").splitlines()
+            self.assertEqual(lines[0], "OK")
+            self.assertEqual(lines[1], "1\t\tー")
 
 
 if __name__ == "__main__":

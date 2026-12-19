@@ -10,12 +10,17 @@ import copy
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from . import local_lm, symbols, werni, win32
+from . import local_lm, symbols, werni
+if sys.platform == "win32":
+    from . import win32
+else:
+    win32 = None
 from .config import DICT_PATH, USER_WORDS_PATH
 from .converter import FUNCTION_WORDS
 from .history import segment_record, window_title
@@ -31,10 +36,23 @@ VK_HANKAKU = {0x19, 0xF3, 0xF4}  # 半角/全角キー(キーボードや状態�
 SHIFT, CTRL, ALT, WIN, CAPS = 1, 2, 4, 8, 16
 CONTEXT_CHARS = 200
 
+_US_KEY_MAP = {
+    (0x30, True): ")", (0x31, True): "!", (0x32, True): "@", (0x33, True): "#", (0x34, True): "$",
+    (0x35, True): "%", (0x36, True): "^", (0x37, True): "&", (0x38, True): "*", (0x39, True): "(",
+    (0xBA, False): ";", (0xBA, True): ":", (0xBB, False): "=", (0xBB, True): "+",
+    (0xBC, False): ",", (0xBC, True): "<", (0xBD, False): "-", (0xBD, True): "_",
+    (0xBE, False): ".", (0xBE, True): ">", (0xBF, False): "/", (0xBF, True): "?",
+    (0xC0, False): "`", (0xC0, True): "~", (0xDB, False): "[", (0xDB, True): "{",
+    (0xDC, False): "\\", (0xDC, True): "|", (0xDD, False): "]", (0xDD, True): "}",
+    (0xDE, False): "'", (0xDE, True): '"', (0xE2, False): "\\", (0xE2, True): "_",
+}
+
 
 def key_char(vk, shift):
     """記号のキーの文字。キーボードの配列(JIS・US)で違うので、前面のアプリの配列で決める(テストでは差し替える)。"""
-    return win32.key_char(vk, shift)
+    if win32 is not None:
+        return win32.key_char(vk, shift)
+    return _US_KEY_MAP.get((vk, shift))
 
 
 def is_symbol_key(vk):
@@ -171,7 +189,8 @@ class Engine:
         with self.lock:
             if cmd == "TEST":
                 vk, mods = int(parts[1]), int(parts[2])
-                want = self.wants(vk, mods)
+                ch = unescape(parts[3]) if len(parts) > 3 else None
+                want = self.wants(vk, mods, ch)
                 if not want and not self.composing():
                     self.note_after(client, vk, mods)
                     self.last_test = (client, vk, mods, time.monotonic())
@@ -182,10 +201,11 @@ class Engine:
                     self.reset()
                     self.client, self.context = client, ""
                 doc = unescape(parts[3]) if len(parts) > 3 else None
+                ch = unescape(parts[4]) if len(parts) > 4 else None
                 if not self.composing() and doc:
                     self.context = doc[-CONTEXT_CHARS:]  # 文書の実際の文章
                 vk, mods = int(parts[1]), int(parts[2])
-                if not self.composing() and not self.wants(vk, mods):
+                if not self.composing() and not self.wants(vk, mods, ch):
                     # アプリにそのまま渡すキー。TEST を通らずに KEY だけ来るアプリ(Chrome など)があるので
                     # ここでも数える。直前の TEST で数えた同じキーは数えない
                     lt, self.last_test = self.last_test, None
@@ -194,7 +214,7 @@ class Engine:
                 if self.trace is None:
                     self.start_trace(client, doc)
                 self.trace_key(vk, mods)
-                eat = self.on_key(vk, mods)
+                eat = self.on_key(vk, mods, ch)
                 self.after_key(client, vk, mods)
                 return self.state(eat)
             if cmd == "STATE":
@@ -260,7 +280,7 @@ class Engine:
     def is_toggle(vk, mods):
         return vk in VK_HANKAKU or (vk == VK_OEM_3 and mods & ALT)  # 半角/全角、英語配列なら Alt+`
 
-    def wants(self, vk, mods):
+    def wants(self, vk, mods, explicit_ch=None):
         """このキーを受け取るか。受け取らないキーはそのままアプリに届く。"""
         if self.is_toggle(vk, mods):
             return True
@@ -272,11 +292,11 @@ class Engine:
             return False
         if vk == VK_F9:
             return True
-        ch = self.char_of(vk, mods)
+        ch = self.char_of(vk, mods, explicit_ch)
         return ch is not None and not ch.isupper()  # 大文字はそのまま英数で
 
-    def on_key(self, vk, mods):
-        if not self.wants(vk, mods):
+    def on_key(self, vk, mods, explicit_ch=None):
+        if not self.wants(vk, mods, explicit_ch):
             return False
         if self.is_toggle(vk, mods):
             self.set_enabled(not self.enabled)
@@ -294,9 +314,9 @@ class Engine:
                 self.waiting, self.key = False, None
             return True
         if self.segments is not None:
-            self.on_key_converting(vk, mods)
+            self.on_key_converting(vk, mods, explicit_ch)
             return True
-        ch = self.char_of(vk, mods)
+        ch = self.char_of(vk, mods, explicit_ch)
         if ch is not None:
             if ch.isupper():
                 self.romaji.flush()
@@ -319,7 +339,7 @@ class Engine:
             self.commit_text(self.romaji.flush())
         return True
 
-    def on_key_converting(self, vk, mods):
+    def on_key_converting(self, vk, mods, explicit_ch=None):
         segs, seg = self.segments, self.segments[self.focus]
         shift = bool(mods & SHIFT)
         if vk in (VK_SPACE, VK_DOWN, VK_UP, VK_F6, VK_F7) or (0x31 <= vk <= 0x39 and not shift):
@@ -354,7 +374,7 @@ class Engine:
         elif vk in (VK_RETURN, VK_TAB):
             self.commit()
         else:
-            ch = self.char_of(vk, mods)
+            ch = self.char_of(vk, mods, explicit_ch)
             if ch is not None:
                 self.commit()  # 変換中に次の文字を打ったら確定して続ける
                 if ch.isupper():
@@ -364,8 +384,10 @@ class Engine:
                 self.schedule_prefetch()
 
     @staticmethod
-    def char_of(vk, mods):
+    def char_of(vk, mods, explicit_ch=None):
         """打った文字(半角)。英字・数字・記号のキーのほかは None。テンキーはそのままアプリに渡す。"""
+        if explicit_ch:
+            return explicit_ch if explicit_ch.isascii() and explicit_ch.isprintable() and explicit_ch != " " else None
         shift = bool(mods & SHIFT)
         if 0x41 <= vk <= 0x5A:
             upper = shift != bool(mods & CAPS)

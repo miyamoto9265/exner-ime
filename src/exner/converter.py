@@ -4,6 +4,7 @@ import importlib.util
 import os
 import shutil
 import sys
+import tempfile
 import threading
 
 import MeCab
@@ -40,16 +41,19 @@ def _without_spaces(path):
     短い名前 (PROGRA~1) に変え、それもできなければ空白のない場所に辞書を写す。"""
     if " " not in path:
         return path
-    buf = ctypes.create_unicode_buffer(1024)
-    if ctypes.windll.kernel32.GetShortPathNameW(path, buf, 1024) and " " not in buf.value:
-        return buf.value
-    copy = os.path.join(LOCAL, "dic")
-    marker = os.path.join(copy, "tag-version.txt")
-    if " " not in copy:
-        src_marker = os.path.join(path, "tag-version.txt")
-        if not (os.path.exists(marker) and open(marker).read() == open(src_marker).read()):
-            shutil.copytree(path, copy, dirs_exist_ok=True)
-        return copy
+    if sys.platform == "win32":
+        buf = ctypes.create_unicode_buffer(1024)
+        if ctypes.windll.kernel32.GetShortPathNameW(path, buf, 1024) and " " not in buf.value:
+            return buf.value
+    uid = os.getuid() if hasattr(os, "getuid") else "user"
+    candidates = [os.path.join(LOCAL, "dic"), os.path.join(tempfile.gettempdir(), f"exner-ime-dic-{uid}"), "/tmp/exner-ime-dic"]
+    for copy in candidates:
+        if " " not in copy:
+            marker = os.path.join(copy, "tag-version.txt")
+            src_marker = os.path.join(path, "tag-version.txt")
+            if not (os.path.exists(marker) and open(marker).read() == open(src_marker).read()):
+                shutil.copytree(path, copy, dirs_exist_ok=True)
+            return copy
     raise RuntimeError(f"辞書の場所に空白が含まれています: {path}")
 
 
