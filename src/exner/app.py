@@ -239,6 +239,8 @@ def main():
         return
     if not win32.single_instance(MUTEX_NAME):
         return  # 入力方式から何度か起動されることがあるので、黙って終わる
+    if not win32.run_at_full_speed():
+        log.info("could not turn off power throttling")
     try:
         App().run()
     except Exception:
