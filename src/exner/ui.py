@@ -237,10 +237,12 @@ class CandidateWindow:
 class ModeFlash:
     """オン/オフを切り替えたとき、入力位置のそばに「あ」「A」を一瞬だけ出す。
 
-    24 角(100% のとき)の角丸の板。日本語はロゴのグラデーション、英字は灰色。角の外は透明にする。
+    24 角(100% のとき)の白い角丸の板に細い縁。日本語は縁がロゴのグラデーションで「あ」が緑、英字は縁も文字も灰色。
+    ほかの IME のように控えめに(2026-12-20 ユーザー「彩度高めの緑が毎回出るのはうざい、白ベースの輪郭緑で」)。
+    角の外は透明にする(外の縁はにじませると透明色が混ざるので、にじみは内側の縁だけ)。
     """
 
-    KEY, OFF = "#ff00fe", "#5b616b"  # 透明にする色、英字のときの灰色
+    KEY, OFF, OFF_LINE, ON_TEXT = "#ff00fe", "#5b616b", "#c3c8cf", "#2a9877"  # 透明、英字の文字、英字の縁、あ
 
     def __init__(self, root):
         self.root = root
@@ -255,17 +257,37 @@ class ModeFlash:
         self.canvas = tk.Canvas(self.win, width=self.size, height=self.size, bg=self.KEY, highlightthickness=0, bd=0)
         self.canvas.pack()
         n, r = self.size, self.size * 0.23
-        on = _shape(n, n, [(_in_round_rect(0, 0, n, n, r), lambda x, y: _brand_at((x + y) / (2 * n)))], self.KEY, n=1)
-        off = _shape(n, n, [(_in_round_rect(0, 0, n, n, r), lambda x, y: _rgb(self.OFF))], self.KEY, n=1)
+        on = self.tile(n, r, s, lambda x, y: _brand_at((x + y) / (2 * n)))
+        off = self.tile(n, r, s, lambda x, y: _rgb(self.OFF_LINE))
         self.tiles = {True: tk.PhotoImage(data=on), False: tk.PhotoImage(data=off)}
         self.font = (FONT, -int(round(15 * s)), "bold")
         self.timer = None
+
+    def tile(self, n, r, s, line):
+        """白い角丸に太さ 1.5 (100% のとき) の縁。"""
+        bw = max(1.0, 1.5 * s)
+        outer, inner = _in_round_rect(0, 0, n, n, r), _in_round_rect(bw, bw, n - bw, n - bw, max(0.0, r - bw))
+        key, white, k = _rgb(self.KEY), (255, 255, 255), 4
+        offs = [(i + 0.5) / k for i in range(k)]
+
+        def pixel(x, y):
+            if not outer(x + 0.5, y + 0.5):
+                return key
+            acc = [0.0, 0.0, 0.0]
+            for dy in offs:
+                for dx in offs:
+                    col = white if inner(x + dx, y + dy) else line(x + dx, y + dy)
+                    for i in range(3):
+                        acc[i] += col[i]
+            return [v / (k * k) for v in acc]
+        return _png(n, n, pixel)
 
     def show(self, enabled, rect=None):
         c, n = self.canvas, self.size
         c.delete("all")
         c.create_image(0, 0, anchor="nw", image=self.tiles[bool(enabled)])
-        c.create_text(n / 2, n / 2, text="あ" if enabled else "A", font=self.font, fill="#ffffff")
+        c.create_text(n / 2, n / 2, text="あ" if enabled else "A", font=self.font,
+                      fill=self.ON_TEXT if enabled else self.OFF)
         self.win.update_idletasks()
         if rect:
             x, top, h = rect[0], rect[1], rect[3] - rect[1]
