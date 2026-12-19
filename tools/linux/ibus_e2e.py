@@ -47,7 +47,7 @@ def main():
         ic.connect("update-lookup-table", lambda _ic, tbl, vis: got.__setitem__("lookup", tbl.get_number_of_candidates() if vis else 0))
         ic.focus_in()
         ic.set_engine("exner")
-        pump(lambda: False, 1.0)
+        pump(lambda: False, 4.0)  # エンジンのプロセスと常駐プロセスが起きるまで。短いと最初のキーが素通りする
 
         def key(kv, state=0):
             ic.process_key_event(kv, 0, state)
