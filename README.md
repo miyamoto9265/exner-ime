@@ -84,7 +84,7 @@ Exner IME は、Windows・macOS（Apple Silicon）・Linux（IBus）用の日本
 | `src/exner/` | IME の本体（Python）。変換、Exner LM の実行部（`exner_lm.py`、numpy ＋ ONNX Runtime）、自動ユーザー辞書登録（`userwords.py`）、UNIX ソケットデーモン（`posix_ipc.py`）、Linux IBus エンジン（`ibus_main.py`）、Windows UI・設定 |
 | `packaging/macos/` | macOS（Apple Silicon）InputMethodKit フロントエンド（Swift）とビルド・導入スクリプト |
 | `packaging/linux/` | Linux IBus コンポーネント定義と導入・パッケージ作成スクリプト |
-| `packaging/`、`build.ps1` | Windows 用 PyInstaller・Inno Setup インストーラー作成 |
+| `packaging/`、`build.ps1` | Windows 用 PyInstaller・Inno Setup インストーラー作成。インストーラーの画面は `packaging/installer-ui/`（C# WPF、.NET Framework 4.8） |
 | `assets/symbols.json`、`tools/make_symbols.py` | 記号・絵文字・顔文字・単漢字の候補（Mozc のデータから作る。BSD 3-Clause） |
 | `tests/` | 単体テスト |
 | `CHANGELOG.md` | 変更履歴 |

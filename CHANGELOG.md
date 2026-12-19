@@ -8,6 +8,7 @@
 - コードおよび別配布の変換モデル Exner LM の重みを MIT License で公開した
 - 変換モデルの名前を Exner LM にした。置き場所は `models\exner-lm`、設定の項目は `lm_device`、配布ファイルは `exner-lm-v1.0-int8.zip`
 - ユーザー辞書の一覧から、使った回数の列を外した
+- Windows のインストーラーを新しい画面にした（ロゴとボタン 1 つの 1 枚の窓。インストール中はロゴの 3 つの円が回る）。中身はこれまでの Inno Setup で、画面の exe に埋め込んで無音で動かす（`packaging/installer-ui`）
 
 ## 0.4.2 — 2026-12-07
 
