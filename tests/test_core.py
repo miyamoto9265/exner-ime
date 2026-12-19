@@ -692,7 +692,65 @@ class LiveTest(unittest.TestCase):
         # 子音だけ打った(まだかなになっていない): 読みは同じなので変換のまま、ローマ字を後ろに見せる
         # (子音を打つたびに最後の文節がかなに戻るとちらつく)
         e.romaji.kana, e.romaji.pending = "きょうはい", "k"
+        self.assertEqual(e.live_text(), "今日はいk")  # 最後の文節は読みが 2 字以下なのでかな(打ちかけ)
+        e.live_settled = True  # 手が止まった: 最後の文節も変換して見せる
         self.assertEqual(e.live_text(), "今日肺k")
+
+    def test_short_tail_waits_for_pause(self):
+        e = self.e
+        e.romaji.kana = "きょうはいい"
+        e.live = ("きょうはいい", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("は", ["は"]),
+                                   engine_mod.Segment("いい", ["良い"])])
+        self.assertEqual(e.live_text(), "今日はいい")
+        e.live_settled = True
+        self.assertEqual(e.live_text(), "今日は良い")
+        e.live = ("きょうはいい", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("はいい", ["灰色"])])
+        e.live_settled = False
+        self.assertEqual(e.live_text(), "今日灰色")  # 3 字以上の文節は打っている間も変換で見せる
+        e.live = ("きょう", [engine_mod.Segment("きょう", ["今日"])])
+        e.romaji.kana = "きょう"
+        self.assertEqual(e.live_text(), "今日")  # 文節が 1 つだけならそのまま
+
+    def test_settles_after_pause(self):
+        import exner.engine as em
+        old, em.LIVE_SETTLE = em.LIVE_SETTLE, 0.05
+        try:
+            self.app.type("kyouhaii")
+            self.wait_live()
+            for _ in range(100):
+                if self.e.live_settled:
+                    break
+                time.sleep(0.01)
+            self.assertTrue(self.e.live_settled)
+            self.app.type("i")
+            self.assertFalse(self.e.live_settled)  # 打ったら、また最後の文節はかな
+        finally:
+            em.LIVE_SETTLE = old
+
+    def test_stable_head_is_committed(self):
+        e = self.e
+        segs = [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("は", ["は"]),
+                engine_mod.Segment("てんき", ["天気"])]
+        e.romaji.kana = "きょうはてんき"
+        e.live = ("きょうはてんき", segs)
+        e.live_heads = [("きょう", "今日")] * (engine_mod.LIVE_HEAD_STABLE - 1)
+        e.commit_live_head()
+        self.assertEqual(e.pending_commit, "")  # まだ回数が足りない
+        e.live_heads.append(("きょう", "今日"))
+        e.commit_live_head()
+        self.assertEqual(e.pending_commit, "今日")
+        self.assertEqual(e.romaji.kana, "はてんき")
+        self.assertEqual(e.context[-2:], "今日")
+        self.assertEqual(e.live_text(), "は天気")  # 残りは前の変換のまま
+
+    def test_head_not_committed_when_changing(self):
+        e = self.e
+        e.romaji.kana = "きしゃのてんき"
+        e.live = ("きしゃのてんき", [engine_mod.Segment("きしゃ", ["汽車"]), engine_mod.Segment("の", ["の"]),
+                                     engine_mod.Segment("てんき", ["天気"])])
+        e.live_heads = [("きしゃ", "記者")] * 3 + [("きしゃ", "汽車")] * (engine_mod.LIVE_HEAD_STABLE - 1)
+        e.commit_live_head()
+        self.assertEqual(e.pending_commit, "")
 
     def test_learned_choice_shows_live(self):
         self.e.learned = {"てすと": {"てすと": 2}}

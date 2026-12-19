@@ -82,6 +82,13 @@ BS_PAUSE = 0.4  # 確定のあとの BackSpace の間がこれ以上あいたら
 PAGE_SIZE = 9  # 候補ウィンドウの 1 ページの候補の数(数字キーで選ぶ)
 
 LIVE_MIN_KANA = 2  # ライブ変換: これより短い読みはかなのまま見せる
+# ライブ変換で、最後の文節の読みがこの字数以下なら、手を止めるまでかなで見せる(打ちかけの語がいったん
+# 別の漢字になってから変わる、ちらつきを防ぐ。azooKey は 1 字以下で同じことをしている)
+LIVE_TAIL_KANA = 2
+LIVE_SETTLE = 0.4  # ライブ変換: 最後のキーからこれだけ手が止まったら、最後の文節も変換して見せる(秒)
+# ライブ変換: 先頭の文節の変換がこの回数続けて同じで、その後ろに文節が 2 つ以上あれば、先頭を自動で確定する
+# (長い入力で変換が遅くなるのを防ぐ。azooKey は 6〜16 回、既定 13 回。こちらは結果が届いた回で数える)
+LIVE_HEAD_STABLE = 6
 
 
 class Segment:
@@ -182,6 +189,8 @@ class Engine:
         self.ai_note, self.hold_text, self.pending_commit = "", "", ""
         # ライブ変換: 打っている読みを自動で変換した結果 (読み, 文節の並び)。live_key は待っている変換
         self.live, self.live_key = None, None
+        self.live_settled = False  # 手が止まった: 最後の文節も変換して見せる
+        self.live_heads = []       # 届いた結果ごとの先頭の文節 (読み, 表記)。先頭を自動で確定するかを見る
 
     def composing(self):
         return self.segments is not None or self.waiting or not self.romaji.empty()
@@ -270,14 +279,15 @@ class Engine:
         if self.live is None:
             return kana + pending
         reading, segs = self.live
-        if reading == kana:
-            return "".join(s.text for s in segs) + pending
         done, at = [], 0
         for s in segs:
             if not kana.startswith(s.reading, at):
                 break
             done.append(s)
             at += len(s.reading)
+        # 打ちかけの最後の文節(読みが短い)は、手を止めるまでかなで見せる
+        if len(done) > 1 and at == len(kana) and not self.live_settled and len(done[-1].reading) <= LIVE_TAIL_KANA:
+            at -= len(done.pop().reading)
         return "".join(s.text for s in done) + kana[at:] + pending
 
     def view(self):
@@ -347,7 +357,10 @@ class Engine:
             self.on_key_converting(vk, mods, explicit_ch)
             return True
         ch = self.char_of(vk, mods, explicit_ch)
+        self.live_settled = False
         if ch is not None:
+            if self.live_enabled:
+                self.commit_live_head()
             if ch.isupper():
                 self.romaji.add_letter(ch)
             else:
@@ -355,6 +368,7 @@ class Engine:
             self.schedule_prefetch()
         elif vk == VK_BACK:
             self.romaji.backspace()
+            self.live_heads = []
             self.schedule_prefetch()
         elif vk == VK_ESCAPE:
             self.reset()
@@ -472,6 +486,48 @@ class Engine:
         if reading != self.romaji.kana:
             return
         self.live = (reading, self.make_segments(entry))
+        segs = self.live[1]
+        if len(segs) >= 2:
+            self.live_heads.append((segs[0].reading, segs[0].text))
+            del self.live_heads[:-LIVE_HEAD_STABLE]
+        t = threading.Timer(LIVE_SETTLE, self.settle_live, (reading,))
+        t.daemon = True
+        t.start()
+
+    def settle_live(self, kana):
+        """手が止まった: 最後の文節も変換して見せる。"""
+        with self.lock:
+            if self.romaji.kana != kana or self.segments is not None or self.waiting or self.live_settled:
+                return
+            before = self.display_text()
+            self.live_settled = True
+            changed = self.display_text() != before
+            client = self.client
+        if changed and client:
+            self.push(client)
+
+    def commit_live_head(self):
+        """長く打ち続けている: 先頭の文節の変換が何度も変わらず、後ろに文節が 2 つ以上あれば、先頭だけ確定する
+        (前の部分を固めて、変換し直す読みを短く保つ)。確定は Space→Enter と同じ道(覚えた変換・記録・組み立ての判定)。"""
+        if self.live is None or self.romaji.pending or len(self.live_heads) < LIVE_HEAD_STABLE:
+            return
+        reading, segs = self.live
+        if reading != self.romaji.kana or len(segs) < 3:
+            return
+        first = (segs[0].reading, segs[0].text)
+        if any(h != first for h in self.live_heads[-LIVE_HEAD_STABLE:]):
+            return
+        rest = reading[len(first[0]):]
+        if self.trace is not None:
+            self.trace["live"] = True
+        self.segments = [segs[0]]
+        self.commit()  # pending_commit に入り、入力はいったん空になる
+        self.romaji.kana = rest
+        self.live = (rest, segs[1:])  # 残りは前の変換のまま見せておく(新しい結果が届くまで)
+        if self.client is not None:  # 残りは続きの入力として記録する(変換中に次の文字を打ったときと同じ)
+            self.start_trace(self.client, None)
+            self.trace["chained"] = True
+            self.trace["started"] = True
 
     def commit_live(self):
         """ライブ変換中の Enter: 見えている変換で確定する。Space の変換と同じ道を通す(覚えた変換・
