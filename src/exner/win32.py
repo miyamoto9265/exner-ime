@@ -315,6 +315,35 @@ def make_floating(win, click_through=True):
     return hwnd
 
 
+class MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                ("dwFlags", wintypes.DWORD)]
+
+
+user32.MonitorFromPoint.restype = wintypes.HANDLE
+user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MONITORINFO)]
+
+
+def monitor_at(x, y):
+    """(x, y) のあるモニターの作業領域 (左, 上, 右, 下) と拡大率 (1.0 = 96 dpi)。
+    タスクバーを除いた範囲。マルチディスプレイでは、メインのモニターではなくそのモニターの値を返す。"""
+    mon = user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2)  # MONITOR_DEFAULTTONEAREST
+    info = MONITORINFO()
+    info.cbSize = ctypes.sizeof(MONITORINFO)
+    if not mon or not user32.GetMonitorInfoW(mon, ctypes.byref(info)):
+        return None, None
+    r = info.rcWork
+    scale = None
+    try:
+        dx, dy = wintypes.UINT(), wintypes.UINT()
+        if ctypes.windll.shcore.GetDpiForMonitor(mon, 0, ctypes.byref(dx), ctypes.byref(dy)) == 0:  # MDT_EFFECTIVE_DPI
+            scale = dx.value / 96
+    except (AttributeError, OSError):
+        pass
+    return (r.left, r.top, r.right, r.bottom), scale
+
+
 def place(hwnd, x, y, w, h):
     user32.SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)
 

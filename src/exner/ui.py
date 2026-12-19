@@ -88,7 +88,8 @@ class CandidateWindow:
     def __init__(self, root, on_settings=None):
         self.root = root
         self.on_settings = on_settings
-        self.s = root.winfo_fpixels("1i") / 96 * self.ZOOM  # 画面の拡大率 × 窓の大きさ
+        self.base = root.winfo_fpixels("1i") / 96  # メインのモニターの拡大率
+        self.s = self.base * self.ZOOM  # 画面の拡大率 × 窓の大きさ。出すモニターに合わせて render で変える
         self.win = tk.Toplevel(root, bg=LINE)
         self.hwnd = win32.make_floating(self.win, click_through=False)
         body = tk.Frame(self.win, bg="#ffffff")
@@ -97,6 +98,12 @@ class CandidateWindow:
         self.seg_labels = []
         self.canvas = tk.Canvas(body, bg="#ffffff", highlightthickness=0, bd=0)
         self.canvas.pack()
+        self.set_scale(self.s)
+        self.text_x = 0
+        self.visible, self.anchor = False, None
+
+    def set_scale(self, s):
+        self.s = s
         self.fonts = {
             "text": (FONT, -self.px(14)),
             "emoji": (EMOJI_FONT, -self.px(13)),
@@ -104,8 +111,6 @@ class CandidateWindow:
             "small": (FONT, -self.px(8.5)),
         }
         self.images = {}  # 作った画像を覚えておく(大きさごと)
-        self.text_x = 0
-        self.visible, self.anchor = False, None
 
     def px(self, v):
         return max(1, int(round(v * self.s)))
@@ -161,14 +166,22 @@ class CandidateWindow:
         else:
             self.segs.pack_forget()
 
+        # 入力中の文字があるモニターの作業領域と拡大率に合わせる(マルチディスプレイ)
+        area, scale = win32.monitor_at(x, top + h)
+        if area is None:
+            area = (0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight())
+        s = (scale or self.base) * self.ZOOM
+        if abs(s - self.s) > 1e-3:
+            self.set_scale(s)
         self.draw(view)
         self.win.update_idletasks()
         w, wh = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        L, T, R, B = area
         # 候補の文字が入力中の文字の真下に来るよう、色の線と番号の分だけ左に出す
-        px, py = min(max(0, x - self.text_x - 1), sw - w), top + h + 4
-        if py + wh > sh - 8:
-            py = max(0, top - wh - 4)
+        px = min(max(L, x - self.text_x - 1), R - w)
+        py = top + h + 4  # 下に入りきらなければ入力中の文字の上に出す
+        if py + wh > B:
+            py = max(T, top - wh - 4)
         self.win.geometry(f"{w}x{wh}+{px}+{py}")
         win32.place(self.hwnd, px, py, w, wh)
         self.visible = True
@@ -259,8 +272,14 @@ class ModeFlash:
         else:
             x, top, h = win32.caret_rect()
         w, wh = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        self.win.geometry(f"{w}x{wh}+{x}+{top + h + 6}")
-        win32.place(self.hwnd, x, top + h + 6, w, wh)
+        area, _ = win32.monitor_at(x, top + h)
+        y = top + h + 6
+        if area:  # 入力中の文字があるモニターの中に収める
+            x = min(max(area[0], x), area[2] - w)
+            if y + wh > area[3]:
+                y = max(area[1], top - wh - 6)
+        self.win.geometry(f"{w}x{wh}+{x}+{y}")
+        win32.place(self.hwnd, x, y, w, wh)
         if self.timer:
             self.root.after_cancel(self.timer)
         self.timer = self.root.after(700, lambda: win32.hide(self.hwnd))
