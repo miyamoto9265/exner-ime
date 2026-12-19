@@ -16,6 +16,10 @@ if (-not (Select-String -Path packaging\version_info.txt -SimpleMatch "'$version
 }
 
 if (-not (Test-Path models\lm\model.onnx)) { throw "手元のモデルがありません (python tools\export_lm.py で作る。学習済みのモデル models\lm-ft-e1 が必要)" }
+# Exner LM はインストーラーに同梱する（別に入れさせない）。exner-lm-v1.0-int8.zip を models\exner-lm に展開しておく
+foreach ($f in "model.int8.onnx", "tokenizer.json", "exner-lm.json") {
+    if (-not (Test-Path "models\exner-lm\$f")) { throw "Exner LM がありません: models\exner-lm\$f（exner-lm-v1.0-int8.zip をここに展開する）" }
+}
 
 & $python -m unittest discover -s tests -q 2>&1 | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "テストに失敗しました" }

@@ -217,6 +217,28 @@ def install_layout(remove=False):
     return bool(fn(TIP, 1 if remove else 0))
 
 
+def forget_tip_user_settings():
+    """一覧から外したあとに HKCU に残る TIP のキー(Enable=0)を消す。アンインストール時(本人として)。"""
+    def delete_tree(sub):
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sub) as k:
+                children = []
+                while True:
+                    try:
+                        children.append(winreg.EnumKey(k, len(children)))
+                    except OSError:
+                        break
+            for child in children:
+                delete_tree(sub + "\\" + child)
+            winreg.DeleteKey(winreg.HKEY_CURRENT_USER, sub)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            log.warning("could not delete HKCU\\%s", sub, exc_info=True)
+
+    delete_tree(rf"Software\Microsoft\CTF\TIP\{CLSID}")
+
+
 # ---------------------------------------------------------------- キャレット位置 (入力方式から位置が届かないとき用)
 
 class VARIANT(ctypes.Structure):

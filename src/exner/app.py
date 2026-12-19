@@ -9,7 +9,7 @@ import threading
 import time
 import tkinter as tk
 
-from . import APP_NAME, exner_lm, local_lm, updater, win32
+from . import APP_NAME, exner_lm, feedback, local_lm, updater, win32
 from .config import Settings, resource_path, setup_logging
 from .converter import Converter
 from .engine import Engine
@@ -17,7 +17,7 @@ from .ui import CandidateWindow, ModeFlash, SettingsWindow
 
 log = logging.getLogger(__name__)
 MUTEX_NAME = "ExnerIMESingleInstance"
-CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_UPDATE, CMD_LIVE, CMD_QUIT = 1, 2, 3, 4, 5, 9
+CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_UPDATE, CMD_LIVE, CMD_FEEDBACK, CMD_QUIT = 1, 2, 3, 4, 5, 6, 9
 UPDATE_EVERY = 20 * 3600  # 新しい版を確かめる間隔(秒)。起動のたびではなく 1 日 1 回くらい
 POLL_MS = 1000  # 念のための見回りの間隔。ふだんは WakeQueue が知らせた時だけ動く
 
@@ -132,6 +132,8 @@ class App:
             self.open_settings()
         elif cid == CMD_UPDATE:
             self.install_update()
+        elif cid == CMD_FEEDBACK:
+            feedback.open_feedback()
         elif cid == CMD_QUIT:
             self.quit()
 
@@ -141,6 +143,7 @@ class App:
                 (CMD_LIVE, "ライブ変換", self.engine.live_enabled),
                 None,
                 (CMD_SETTINGS, "設定…", False),
+                (CMD_FEEDBACK, "ご意見・不具合の報告…", False),
                 *([(CMD_UPDATE, f"{APP_NAME} {self.update_info['version']} に更新", False)] if self.update_info else []),
                 None,
                 (CMD_QUIT, f"{APP_NAME} を終了", False)]
@@ -226,6 +229,7 @@ def main():
         return
     if "--unsetup" in args:  # アンインストール時(本人として)
         win32.install_layout(remove=True)
+        win32.forget_tip_user_settings()
         win32.set_autostart(APP_NAME, False)
         return
     if not win32.single_instance(MUTEX_NAME):

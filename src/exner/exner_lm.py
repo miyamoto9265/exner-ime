@@ -7,7 +7,7 @@ GPU があれば DirectML、無ければ CPU で動かす。文節の候補は�
 
 モデルの場所(上から順に探す): 環境変数 EXNER_LM、%LOCALAPPDATA%\\Exner IME\\models\\exner-lm、同梱の models\\exner-lm。
   model.int8.onnx(CPU 用。無ければ model.onnx)、GPU なら model.fp16.onnx か model.onnx、tokenizer.json、exner-lm.json、blind.json
-モデルはアプリと別のファイルにしておく(ライセンスが別。インストーラーには入れない)。
+モデルはインストーラーに同梱する(models\\exner-lm、CPU 用の int8 だけ)。%LOCALAPPDATA% に置いたものは差し替え用として優先する。
 """
 import gc
 import json

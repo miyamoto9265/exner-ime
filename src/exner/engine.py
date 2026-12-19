@@ -100,6 +100,7 @@ class Segment:
         self.cands = self.extras.arrange(self.main)
         self.probs, self.touched, self.base_top, self.ai_moved = None, False, self.cands[0], False
         self.learned = False  # 選び直して覚えた変換がある
+        self.ai_saw_user = False  # AI が登録した語も網に入れて採点したか(Exner LM のとき。GPT-2 の並べ替えは見ていない)
 
     @property
     def text(self):
@@ -128,7 +129,7 @@ class Segment:
         out = self.extras.arrange(self.main, self.pinned)
         if self.user and self.user[0] in out:
             cand, n = self.user[:2]
-            if self.probs is not None:
+            if self.probs is not None and self.ai_saw_user:
                 # AI が登録した語も網に入れて採点した: AI の順のまま。AI の上位に入らなかったら後ろに置く
                 if cand not in self.probs:
                     out.remove(cand)
@@ -658,6 +659,7 @@ class Engine:
             return False
         for seg, p in zip(segments, entry["ai"]):
             if p and seg.probs is None:
+                seg.ai_saw_user = entry.get("engine") == "exner-lm"
                 self.apply_ai(seg, p)
         return any(s.ai_moved for s in segments)
 
