@@ -7,7 +7,7 @@ import sys
 import threading
 import tkinter as tk
 
-from . import APP_NAME, local_lm, werni, win32
+from . import APP_NAME, exner_lm, local_lm, win32
 from .config import Settings, resource_path, setup_logging
 from .converter import Converter
 from .engine import Engine
@@ -57,8 +57,8 @@ class App:
         self.root.mainloop()
 
     def load_models(self):
-        """Werni があればそれを使う。無い・読めないときだけ、前の方式(GPT-2 で並べ替え)を読み込む。"""
-        if not werni.load(self.settings["werni_device"]):
+        """Exner LM があればそれを使う。無い・読めないときだけ、前の方式(GPT-2 で並べ替え)を読み込む。"""
+        if not exner_lm.load(self.settings["lm_device"]):
             local_lm.load()
 
     # ---- UI スレッド

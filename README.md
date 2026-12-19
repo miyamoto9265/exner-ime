@@ -5,24 +5,22 @@
 
 ---
 
-Exner IME は、Windows・macOS（Apple Silicon）・Linux（IBus）用の日本語入力ソフト（IME）です。かな漢字変換の候補は Mozc の辞書から作り、どれを選ぶかを自作の変換モデル **Werni** が前後の文脈を読んで決めます。変換もモデルの推論も端末の中（CPU）だけで行い、入力した文章を外部に送りません。
+Exner IME は、Windows・macOS（Apple Silicon）・Linux（IBus）用の日本語入力ソフト（IME）です。かな漢字変換の候補は Mozc の辞書から作り、どれを選ぶかを自作の変換モデル **Exner LM** が前後の文脈を読んで決めます。変換もモデルの推論も端末の中（CPU）だけで行い、入力した文章を外部に送りません。
 
 - 明日、田中さんと **会う** ／ シャツがズボンに **合う**
 - **昨日** 田中さんから電話があって ／ この **機能** は
 
-> **English summary.** Exner IME is a local, context-aware Japanese input method for Windows (TSF), macOS (Apple Silicon InputMethodKit), and Linux (IBus), licensed under the MIT License. Candidates come from the Mozc dictionary lattice; a fine-tuned ModernBERT-Ja encoder (*Werni*) reads the reading, the preceding context and Mozc's draft, scores every edge of the lattice in one forward pass, and Viterbi picks the best path. It runs entirely on CPU (int8 ONNX, about 16 ms for a 5–10 character reading, ~299 MB model bundle).
+> **English summary.** Exner IME is a local, context-aware Japanese input method for Windows (TSF), macOS (Apple Silicon InputMethodKit), and Linux (IBus), licensed under the MIT License. Candidates come from the Mozc dictionary lattice; a fine-tuned ModernBERT-Ja encoder (*Exner LM*) reads the reading, the preceding context and Mozc's draft, scores every edge of the lattice in one forward pass, and Viterbi picks the best path. It runs entirely on CPU (int8 ONNX, about 16 ms for a 5–10 character reading, ~299 MB model bundle).
 
 ## 見どころ
 
 | | 内容 |
 |---|---|
 | 3 OS 対応の IME 本体 | Windows は TSF（C++ DLL ＋ 名前付きパイプ）、macOS は InputMethodKit（Swift ＋ UNIX ドメインソケット）、Linux は IBus（Wayland / X11 対応）で動作する。ローマ字、文節の区切り直し、候補ウィンドウ、分割入力で組み立てた語の自動登録、記号・絵文字・日付の候補などを持つ |
-| 変換モデル Werni（推敲方式） | Mozc の 1 位を「下書き」にして、読み・前の文脈と一緒に encoder（[sbintuitions/modernbert-ja-310m](https://huggingface.co/sbintuitions/modernbert-ja-310m) を学習したもの）に読ませる。読みの文字位置ごとのベクトルと語のベクトルで、Mozc の辞書の候補の網（lattice、ありうる区切りと語の組み合わせを表すグラフ）の全部の辺に点数を付け、ビタビ（最良の道筋を求める動的計画法）で文節の区切りと語をまとめて決める。1 文字ずつ生成する方式ではないので、推論は 1 回で済む |
+| 変換モデル Exner LM（推敲方式） | Mozc の 1 位を「下書き」にして、読み・前の文脈と一緒に encoder（[sbintuitions/modernbert-ja-310m](https://huggingface.co/sbintuitions/modernbert-ja-310m) を学習したもの）に読ませる。読みの文字位置ごとのベクトルと語のベクトルで、Mozc の辞書の候補の網（lattice、ありうる区切りと語の組み合わせを表すグラフ）の全部の辺に点数を付け、ビタビ（最良の道筋を求める動的計画法）で文節の区切りと語をまとめて決める。1 文字ずつ生成する方式ではないので、推論は 1 回で済む |
 | 速さと容量 | 本体・語彙埋め込みとも int8 量子化・未使用語彙削減した ONNX モデル（約 299 MB）を CPU で動かし、5〜10 字の読みで中央値 16ms（i5-14600K） |
-| 自動ユーザー辞書登録 | 辞書にない語を「確定 → 後ろを消す」で分割入力して組み立てたとき、読みと語を組にして自動で覚え、Werni の候補の網に入れて文脈に合わせて出す |
+| 自動ユーザー辞書登録 | 辞書にない語を「確定 → 後ろを消す」で分割入力して組み立てたとき、読みと語を組にして自動で覚え、Exner LM の候補の網に入れて文脈に合わせて出す |
 | 学習データと評価 | 複数の公開コーパスから重複・評価文を除き、読みの付け方・表記の方針・同音異義語の扱いまで整えたデータセットで累計 1,000 万ステップ学習。同音異義語に絞った自作ベンチマーク **MCK**（全文を人手で確認）、公開ベンチマーク AJIMEE-Bench、実際の変換記録での対応のある検定で評価 |
-
-名前は脳科学者から取っています（Exner、Broca、Wernicke）。Broca は前の世代の変換エンジン（1 文字ずつ生成する方式）です。
 
 ## 結果
 
@@ -32,9 +30,8 @@ Exner IME は、Windows・macOS（Apple Silicon）・Linux（IBus）用の日本
 |---|---|---|---|
 | Mozc 2.28（文脈は使わない） | — | 3.0 | 42.8 |
 | Exner 0.3（Mozc ＋ GPT-2 で並べ替え） | 69.0 | — | — |
-| Exner 0.4.0（Werni d3-2000k） | 82.5 | 72.8 | 87.3 |
-| Werni d4-5000k | 87.0 | 72.4 | 86.6 |
-| **Exner 1.0.0（Werni d5-10000k）** | **88.5** | **74.2** | **87.0** |
+| Exner 0.4.0 | 82.5 | 72.8 | 87.3 |
+| **Exner 1.0.0（Exner LM v1.0）** | **88.5** | **74.2** | **87.0** |
 
 - MCK-p1 は MCK-Bench フェーズ 1 の参考用のセット（98 大問・232 文）です。大問は、組の全文が正解のときだけ 1 点です（上の 88.5 / 74.2 / 87.0 は fp32 EMA 測定値）
 - 大きな生成型モデルを GPU で動かす IME はもっと高い点を出していますが、Exner は普通の PC の CPU で動くことを優先しています
@@ -47,15 +44,15 @@ Exner IME は、Windows・macOS（Apple Silicon）・Linux（IBus）用の日本
 - **macOS（Apple Silicon、macOS 13 以上）**: `exner-ime-1.0.0-macos-arm64.tar.gz` を展開して `./packaging/macos/build_macos.sh --install` を実行し、「システム設定 → キーボード → テキスト入力」から「Exner IME」を追加する
 - **Linux（IBus、Wayland / X11）**: `exner-ime-1.0.0-linux.tar.gz` を展開して `./install.sh` を実行し、入力ソースから「日本語 (Exner IME)」を追加する
 
-### 2. Werni 変換モデルの配置
+### 2. 変換モデル Exner LM の配置
 
-[Releases](https://github.com/miyamoto9265/exner-ime/releases) から `werni-d5-10000k-int8.zip` を取得し、次のフォルダーに展開します（`model.int8.onnx`・`tokenizer.json`・`werni.json` が直下に入るように置く）。
+[Releases](https://github.com/miyamoto9265/exner-ime/releases) から `exner-lm-v1.0-int8.zip` を取得し、次のフォルダーに展開します（`model.int8.onnx`・`tokenizer.json`・`exner-lm.json` が直下に入るように置く）。
 
-| OS | Werni モデルの配置先 |
+| OS | Exner LM の配置先 |
 |---|---|
-| Windows | `%LOCALAPPDATA%\Exner IME\models\werni` |
-| macOS | `~/Library/Application Support/ExnerIME/models/werni` |
-| Linux | `~/.local/share/exner-ime/models/werni` |
+| Windows | `%LOCALAPPDATA%\Exner IME\models\exner-lm` |
+| macOS | `~/Library/Application Support/ExnerIME/models/exner-lm` |
+| Linux | `~/.local/share/exner-ime/models/exner-lm` |
 
 モデルが無いときは、同梱の **exner-rerank-gpt2-small-ja-int8**（[rinna/japanese-gpt2-small](https://huggingface.co/rinna/japanese-gpt2-small)、MIT License、を変換候補の比較でファインチューニングし int8 にしたもの。rinna 社の公式モデルではありません）または Mozc の辞書変換で動きます。
 
@@ -84,7 +81,7 @@ Exner IME は、Windows・macOS（Apple Silicon）・Linux（IBus）用の日本
 | 場所 | 中身 |
 |---|---|
 | `tip/` | Windows TSF の DLL（C++） |
-| `src/exner/` | IME の本体（Python）。変換、Werni の実行部（`werni.py`、numpy ＋ ONNX Runtime）、自動ユーザー辞書登録（`userwords.py`）、UNIX ソケットデーモン（`posix_ipc.py`）、Linux IBus エンジン（`ibus_main.py`）、Windows UI・設定 |
+| `src/exner/` | IME の本体（Python）。変換、Exner LM の実行部（`exner_lm.py`、numpy ＋ ONNX Runtime）、自動ユーザー辞書登録（`userwords.py`）、UNIX ソケットデーモン（`posix_ipc.py`）、Linux IBus エンジン（`ibus_main.py`）、Windows UI・設定 |
 | `packaging/macos/` | macOS（Apple Silicon）InputMethodKit フロントエンド（Swift）とビルド・導入スクリプト |
 | `packaging/linux/` | Linux IBus コンポーネント定義と導入・パッケージ作成スクリプト |
 | `packaging/`、`build.ps1` | Windows 用 PyInstaller・Inno Setup インストーラー作成 |
@@ -112,6 +109,6 @@ python3 -m venv .venv
 
 ## ライセンス
 
-Exner IME のコードおよび別配布の Werni 変換モデルの重みは **[MIT License](LICENSE)** です（Werni のベースモデル [sbintuitions/modernbert-ja-310m](https://huggingface.co/sbintuitions/modernbert-ja-310m) も MIT License）。同梱しているソフトウェアとデータのライセンス表示は [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) にあります。
+Exner IME のコードおよび別配布の変換モデル Exner LM の重みは **[MIT License](LICENSE)** です（Exner LM のベースモデル [sbintuitions/modernbert-ja-310m](https://huggingface.co/sbintuitions/modernbert-ja-310m) も MIT License）。同梱しているソフトウェアとデータのライセンス表示は [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt) にあります。
 
-研究・ベンチマーク・ソフトウェアなどでコードや Werni の重みを使われた際は、義務ではありませんが Exner IME / Werni の名前やこのリポジトリへのリンクを紹介していただけると嬉しいです。
+研究・ベンチマーク・ソフトウェアなどでコードや Exner LM の重みを使われた際は、義務ではありませんが Exner IME / Exner LM の名前やこのリポジトリへのリンクを紹介していただけると嬉しいです。

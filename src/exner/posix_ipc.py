@@ -10,7 +10,7 @@ import socket
 import sys
 import threading
 
-from . import local_lm, werni
+from . import exner_lm, local_lm
 from .config import LOCAL, Settings, setup_logging
 from .converter import Converter
 from .engine import Engine
@@ -105,7 +105,7 @@ class HeadlessDaemon:
         threading.Event().wait()
 
     def _load_models(self):
-        if not werni.load(self.settings["werni_device"]):
+        if not exner_lm.load(self.settings["lm_device"]):
             local_lm.load()
 
 

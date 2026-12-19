@@ -3,7 +3,7 @@ import os
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from . import APP_NAME, __version__, werni, win32
+from . import APP_NAME, __version__, exner_lm, win32
 from .config import resource_path
 from .history import HISTORY_DIR
 
@@ -136,13 +136,13 @@ class ModeFlash:
 
 def engine_status():
     """いま使っている変換モデルの説明(設定画面に出す)。"""
-    model = werni.get()
+    model = exner_lm.get()
     if model:
         where = {"DmlExecutionProvider": "GPU", "CUDAExecutionProvider": "GPU"}.get(model.provider, "CPU")
-        return f"モデル: Werni {model.name}（{where} で動作）"
-    if werni.loading():
+        return f"モデル: {model.name}（{where} で動作）"
+    if exner_lm.loading():
         return "モデル: 読み込み中"
-    return "モデル: Werni が見つからないので、前の方式（GPT-2 で並べ替え）で動いています"
+    return "モデル: Exner LM が見つからないので、前の方式（GPT-2 で並べ替え）で動いています"
 
 
 class SettingsWindow:
@@ -213,7 +213,7 @@ class SettingsWindow:
         ttk.Label(f, style="Note.TLabel", wraplength=wrap, justify="left",
                   text="辞書にない語を、別の語を確定して後ろを消す操作で 1 文字ずつ組み立てると、最初に打った読みと組にして"
                        "登録します（例: たいし → 胎児の「胎」と脂肪の「脂」で 胎脂）。登録した語も AI が文脈で採点して並べます"
-                       "（胎脂が残る → 胎脂、それに対して → 対して）。AI を使わないときは、1 回目は候補の 2 番目、2 回目からは先頭に出します。").pack(anchor="w", pady=(2, 6))
+                       "（胎脂が残る → 胎脂、それに対して → 対して）。").pack(anchor="w", pady=(2, 6))
         self.user_auto_var = tk.BooleanVar(value=app.settings["user_words_auto"])
         row = ttk.Frame(f)
         row.pack(fill="x")
@@ -258,13 +258,11 @@ class UserWordsWindow:
             pass
         f = ttk.Frame(self.win, padding=(16, 14, 16, 12))
         f.pack(fill="both", expand=True)
-        ttk.Label(f, style="Note.TLabel", justify="left",
-                  text="回数が 2 以上の語は候補の先頭、1 の語は 2 番目に出ます。").pack(anchor="w", pady=(0, 6))
-        cols = ("reading", "word", "n", "added", "how")
+        cols = ("reading", "word", "added", "how")
         self.tree = ttk.Treeview(f, columns=cols, show="headings", height=12, selectmode="extended")
-        for c, title, w in zip(cols, ("読み", "語", "回数", "登録日", "登録のしかた"), (130, 130, 50, 90, 90)):
+        for c, title, w in zip(cols, ("読み", "語", "登録日", "登録のしかた"), (130, 130, 90, 90)):
             self.tree.heading(c, text=title)
-            self.tree.column(c, width=w, anchor="e" if c == "n" else "w")
+            self.tree.column(c, width=w, anchor="w")
         self.tree.pack(fill="both", expand=True)
         row = ttk.Frame(f)
         row.pack(fill="x", pady=(8, 0))
@@ -287,7 +285,7 @@ class UserWordsWindow:
         self.tree.delete(*self.tree.get_children())
         for r, w, v in self.words.items():
             how = "手動登録" if v.get("how") == "manual" else "自動登録"
-            self.tree.insert("", "end", values=(r, w, v["n"], v.get("added", ""), how))
+            self.tree.insert("", "end", values=(r, w, v.get("added", ""), how))
 
     def remove(self):
         items = self.tree.selection()

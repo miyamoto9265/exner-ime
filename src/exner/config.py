@@ -30,9 +30,9 @@ DEFAULTS = {
     "welcomed": False,
     # 変換の記録(history.py)。入力した文章も残すので、公開版(1.0)では既定でオフにする
     "history_enabled": False,
-    # Werni を動かす先: cpu、gpu(DirectML)、auto(GPU があれば GPU)。RTX 3060 の DirectML は CPU の約 2 倍遅かった
+    # Exner LM を動かす先: cpu、gpu(DirectML)、auto(GPU があれば GPU)。RTX 3060 の DirectML は CPU の約 2 倍遅かった
     # (短い読みの中央値 77ms 対 37ms、2026-11-10)ので、既定は cpu
-    "werni_device": "cpu",
+    "lm_device": "cpu",
     # 分割入力で組み立てた語(辞書にない語)を、読みと組にして自動で登録する(userwords.py)
     "user_words_auto": True,
 }
