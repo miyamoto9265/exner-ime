@@ -291,7 +291,7 @@ final class CandidatePanel: NSPanel {
         card.layer?.borderColor = NSColor(calibratedRed: 0.894, green: 0.906, blue: 0.918, alpha: 1.0).cgColor // #e4e7ea
 
         stack.orientation = .vertical
-        stack.alignment = .width
+        stack.alignment = .leading   // 行の幅は render() で窓の幅に固定する (.width だけでは行が広がらず右に寄った)
         stack.spacing = 1.5
         stack.edgeInsets = NSEdgeInsets(top: 5, left: 5, bottom: 5, right: 5)
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -325,7 +325,10 @@ final class CandidatePanel: NSPanel {
             let aiPick = item[3].boolValue ?? false
             let desc = item[4].stringValue ?? ""
             let row = CandidateRowView(num: num, cand: cand, selected: selected, aiPick: aiPick, desc: desc)
+            row.translatesAutoresizingMaskIntoConstraints = false
             stack.addArrangedSubview(row)
+            // どの行も窓の内側いっぱいの幅にする (番号の列と候補の左端がそろう)
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -10).isActive = true
         }
 
         if let page = view.page, !page.isEmpty {
@@ -333,7 +336,9 @@ final class CandidatePanel: NSPanel {
             footer.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
             footer.textColor = NSColor(calibratedRed: 0.54, green: 0.56, blue: 0.60, alpha: 1.0)
             footer.alignment = .right
+            footer.translatesAutoresizingMaskIntoConstraints = false
             stack.addArrangedSubview(footer)
+            footer.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -14).isActive = true
         }
 
         card.layoutSubtreeIfNeeded()
