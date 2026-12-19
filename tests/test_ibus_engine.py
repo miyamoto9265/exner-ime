@@ -172,6 +172,26 @@ class IBusDaemonFrontendTest(unittest.TestCase):
         self.assertEqual(args[0], "xdg-open")
         self.assertEqual(args[1], "https://exner.jp/feedback?v=1.0.0&os=linux")
 
+    def test_update_menu_talks_to_daemon(self):
+        calls = []
+        up = self.daemon.updates
+        up._check = lambda *a, **k: calls.append("check") or {"version": "9.9.9", "url": "u", "size": 1, "sha256": "0"}
+        up._notify = lambda *a: None
+        eng = self.im.ExnerIBusEngine()
+        _capture(eng)
+        self.assertEqual(self.im.update_label({}), "新しい版を確かめる")
+        self.assertEqual(self.im.update_label({"version": "1.0.1", "state": "x"}), "Exner IME 1.0.1 に更新する…（x）")
+        eng.do_property_activate("exner.update_auto", IBus.PropState.UNCHECKED)
+        self.assertFalse(self.daemon.settings["update_check"])
+        eng.do_property_activate("exner.update", IBus.PropState.UNCHECKED)
+        for _ in range(100):
+            if calls and not up.status()["busy"]:
+                break
+            time.sleep(0.02)
+        self.assertEqual(calls, ["check"])
+        self.assertEqual(eng._refresh_update().get("version"), "9.9.9")
+        self.assertIn("9.9.9", eng.prop_update.get_label().get_text())
+
     def test_no_daemon_passes_keys_through(self):
         self.daemon.server.sock.close()
         os.unlink(self.sock_path)

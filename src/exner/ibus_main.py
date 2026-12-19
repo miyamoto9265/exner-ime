@@ -153,6 +153,8 @@ class LocalCore:
             return "OK"
         if line == "PENDING":
             return "0"
+        if line.startswith("UPDATE_"):  # 更新は常駐プロセスの仕事。同じプロセスで動かすとき(テスト)は無い
+            return "{}"
         return self.engine.handle(client, line)
 
 
@@ -236,6 +238,15 @@ def feedback_url():
     return f"{FEEDBACK_URL}?v={__version__}&os=linux"
 
 
+def update_label(st):
+    """入力メニューの更新の項目の文。状態の一言があれば後ろに添える。"""
+    if st.get("version"):
+        label = f"{APP_NAME} {st['version']} に更新する…"
+    else:
+        label = "新しい版を確かめる"
+    return f"{label}（{st['state']}）" if st.get("state") else label
+
+
 def open_feedback():
     """既定のブラウザーで開くだけ。IME 自身は通信しない。"""
     try:
@@ -302,9 +313,51 @@ class ExnerIBusEngine(IBus.Engine):
             IBus.Text.new_from_string("ブラウザーで報告のページを開きます"),
             True, True, IBus.PropState.UNCHECKED, None,
         )
+        st = self._update_status()
+        self.prop_update = IBus.Property.new(
+            "exner.update", IBus.PropType.NORMAL,
+            IBus.Text.new_from_string(update_label(st)), None,
+            IBus.Text.new_from_string("exner.jp に新しい版があるかを確かめます"),
+            True, True, IBus.PropState.UNCHECKED, None,
+        )
+        self.prop_update_auto = IBus.Property.new(
+            "exner.update_auto", IBus.PropType.TOGGLE,
+            IBus.Text.new_from_string("更新を自動で確かめる"), None,
+            IBus.Text.new_from_string("1 日に 1 回くらい、新しい版があるかを確かめます"),
+            True, True,
+            IBus.PropState.CHECKED if st.get("auto", True) else IBus.PropState.UNCHECKED, None,
+        )
         self.props.append(self.prop_ai)
         self.props.append(self.prop_live)
         self.props.append(self.prop_feedback)
+        self.props.append(self.prop_update)
+        self.props.append(self.prop_update_auto)
+
+    def _update_status(self, line="UPDATE_STATUS"):
+        """常駐プロセスの更新の状態 {"auto","state","busy","version"}。つながらなければ空。"""
+        try:
+            st = json.loads(self._ask(line, "{}"))
+        except ValueError:
+            return {}
+        return st if isinstance(st, dict) else {}
+
+    def _refresh_update(self, st=None):
+        st = self._update_status() if st is None else st
+        self.prop_update.set_label(IBus.Text.new_from_string(update_label(st)))
+        self.prop_update.set_sensitive(not st.get("busy"))
+        self.prop_update_auto.set_state(
+            IBus.PropState.CHECKED if st.get("auto", True) else IBus.PropState.UNCHECKED)
+        self.update_property(self.prop_update)
+        self.update_property(self.prop_update_auto)
+        return st
+
+    def _watch_update(self, left=120):
+        """確かめている・取ってきている間、メニューの一言を 1 秒ごとに新しくする。"""
+        def step():
+            nonlocal left
+            left -= 1
+            return bool(self._refresh_update().get("busy")) and left > 0
+        GLib.timeout_add(1000, step)
 
     def _refresh_props(self):
         info = self._info()
@@ -312,6 +365,7 @@ class ExnerIBusEngine(IBus.Engine):
         self.prop_live.set_state(IBus.PropState.CHECKED if info.get("live_conversion") else IBus.PropState.UNCHECKED)
         self.update_property(self.prop_ai)
         self.update_property(self.prop_live)
+        self._refresh_update()
 
     def do_enable(self):
         self.register_properties(self.props)
@@ -331,6 +385,15 @@ class ExnerIBusEngine(IBus.Engine):
             self._ask(f"SET_LIVE\t{on}")
         elif prop_name == "exner.feedback":
             open_feedback()
+            return
+        elif prop_name == "exner.update":
+            # 新しい版が分かっていれば取ってきて開く。まだなら確かめる
+            have = self._update_status().get("version")
+            self._refresh_update(self._update_status("UPDATE_INSTALL" if have else "UPDATE_CHECK"))
+            self._watch_update()
+            return
+        elif prop_name == "exner.update_auto":
+            self._refresh_update(self._update_status(f"UPDATE_AUTO\t{on}"))
             return
         self._refresh_props()
 
