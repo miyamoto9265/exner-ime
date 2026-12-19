@@ -334,6 +334,96 @@ private:
 
 // ------------------------------------------------------------------ テキストサービス
 
+// ------------------------------------------------------------------ 言語バーの「入力モード」の項目
+// Windows 8 以降のタスクバーの入力インジケーターと入力方式の一覧(Win+Space)は、この項目のアイコンを使う。
+// 無いと言語の略号(「日本」)が出る。アイコンは tip.rc の 1 番(ロゴのアプリ形)。
+
+// {2C77A81E-41CC-4178-A3A7-5F8A987568E6}
+const GUID GUID_LBI_INPUTMODE_ = {0x2c77a81e, 0x41cc, 0x4178, {0xa3, 0xa7, 0x5f, 0x8a, 0x98, 0x75, 0x68, 0xe6}};
+
+class InputModeItem : public ITfLangBarItemButton, public ITfSource {
+public:
+    InputModeItem() { InterlockedIncrement(&g_refs); }
+    virtual ~InputModeItem() {
+        if (sink_) sink_->Release();
+        InterlockedDecrement(&g_refs);
+    }
+    STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override {
+        if (riid == IID_IUnknown || riid == IID_ITfLangBarItem || riid == IID_ITfLangBarItemButton)
+            *ppv = static_cast<ITfLangBarItemButton *>(this);
+        else if (riid == IID_ITfSource)
+            *ppv = static_cast<ITfSource *>(this);
+        else {
+            *ppv = nullptr;
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&refs_); }
+    STDMETHODIMP_(ULONG) Release() override {
+        LONG r = InterlockedDecrement(&refs_);
+        if (!r) delete this;
+        return r;
+    }
+    // ITfLangBarItem
+    STDMETHODIMP GetInfo(TF_LANGBARITEMINFO *info) override {
+        if (!info) return E_INVALIDARG;
+        info->clsidService = CLSID_Exner;
+        info->guidItem = GUID_LBI_INPUTMODE_;
+        info->dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY;
+        info->ulSort = 0;
+        lstrcpynW(info->szDescription, L"Exner IME", TF_LBI_DESC_MAXLEN);
+        return S_OK;
+    }
+    STDMETHODIMP GetStatus(DWORD *status) override {
+        if (!status) return E_INVALIDARG;
+        *status = 0;
+        return S_OK;
+    }
+    STDMETHODIMP Show(BOOL) override { return S_OK; }
+    STDMETHODIMP GetTooltipString(BSTR *tip) override {
+        if (!tip) return E_INVALIDARG;
+        *tip = SysAllocString(L"Exner IME");
+        return *tip ? S_OK : E_OUTOFMEMORY;
+    }
+    // ITfLangBarItemButton
+    STDMETHODIMP OnClick(TfLBIClick, POINT, const RECT *) override { return S_OK; }
+    STDMETHODIMP InitMenu(ITfMenu *) override { return E_NOTIMPL; }
+    STDMETHODIMP OnMenuSelect(UINT) override { return E_NOTIMPL; }
+    STDMETHODIMP GetIcon(HICON *icon) override {
+        if (!icon) return E_INVALIDARG;
+        int cx = GetSystemMetrics(SM_CXSMICON), cy = GetSystemMetrics(SM_CYSMICON);
+        *icon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
+        return *icon ? S_OK : E_FAIL;
+    }
+    STDMETHODIMP GetText(BSTR *text) override {
+        if (!text) return E_INVALIDARG;
+        *text = SysAllocString(L"Exner IME");
+        return *text ? S_OK : E_OUTOFMEMORY;
+    }
+    // ITfSource
+    STDMETHODIMP AdviseSink(REFIID riid, IUnknown *punk, DWORD *cookie) override {
+        if (riid != IID_ITfLangBarItemSink) return CONNECT_E_CANNOTCONNECT;
+        if (sink_) return CONNECT_E_ADVISELIMIT;
+        if (!punk || !cookie) return E_INVALIDARG;
+        if (FAILED(punk->QueryInterface(IID_ITfLangBarItemSink, (void **)&sink_))) return E_NOINTERFACE;
+        *cookie = kCookie;
+        return S_OK;
+    }
+    STDMETHODIMP UnadviseSink(DWORD cookie) override {
+        if (cookie != kCookie || !sink_) return CONNECT_E_NOCONNECTION;
+        sink_->Release();
+        sink_ = nullptr;
+        return S_OK;
+    }
+
+private:
+    static const DWORD kCookie = 0x45786e72;
+    LONG refs_ = 1;
+    ITfLangBarItemSink *sink_ = nullptr;
+};
+
 class TextService;
 
 // 文書に手を加えるのは TSF が渡す edit cookie の中でしかできないので、操作ごとに小さなクラスにする
@@ -426,6 +516,15 @@ public:
             cat->RegisterGUID(GUID_ExnerAttrInput, &attrAtom_);
             cat->Release();
         }
+        ITfLangBarItemMgr *lbm = nullptr;
+        if (SUCCEEDED(tm_->QueryInterface(IID_ITfLangBarItemMgr, (void **)&lbm))) {
+            modeItem_ = new InputModeItem();
+            if (FAILED(lbm->AddItem(modeItem_))) {
+                modeItem_->Release();
+                modeItem_ = nullptr;
+            }
+            lbm->Release();
+        }
         CreateMessageWindow();
         if (!disabled_) {
             if (!EnsureConnected()) LaunchBackend();
@@ -466,6 +565,15 @@ public:
             source->UnadviseSink(tmCookie_);
             source->Release();
             tmCookie_ = TF_INVALID_COOKIE;
+        }
+        if (modeItem_) {
+            ITfLangBarItemMgr *lbm = nullptr;
+            if (tm_ && SUCCEEDED(tm_->QueryInterface(IID_ITfLangBarItemMgr, (void **)&lbm))) {
+                lbm->RemoveItem(modeItem_);
+                lbm->Release();
+            }
+            modeItem_->Release();
+            modeItem_ = nullptr;
         }
         if (msgWnd_) {
             DestroyWindow(msgWnd_);
@@ -599,6 +707,7 @@ private:
     HWND msgWnd_ = nullptr;
     HANDLE eventsThread_ = nullptr, stopEvents_ = nullptr;
     bool disabled_ = false;
+    InputModeItem *modeItem_ = nullptr;
     std::wstring clientId_;
 };
 
