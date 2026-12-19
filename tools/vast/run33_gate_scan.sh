@@ -10,7 +10,7 @@ GATE=${GATE:-d500k}
 MODELS=${MODELS:-"v1-cj1-5000k/ema.pt:d4 run-33-d500k/ema.pt:d500k"}
 P=${P:-8}; DOCS=${DOCS:-28000}
 # HEADS（HF のパス、例 runs/head-r2/heads-C3.pkl）があれば補正の頭を HEAD_ALPHA の強さで足して走査する
-HEADS=${HEADS:-}; HEAD_ALPHA=${HEAD_ALPHA:-0.25}
+HEADS=${HEADS:-}; HEAD_ALPHA=${HEAD_ALPHA:-0.25}; HEAD_KEEP=${HEAD_KEEP:-0}
 W=/workspace; mkdir -p $W && cd $W
 exec > >(tee -a $W/scan.log) 2>&1
 echo "[scan] $(date -u) start gate=$GATE models=$MODELS P=$P docs=$DOCS"
@@ -25,6 +25,7 @@ HOPT=""
 if [ -n "$HEADS" ]; then
   until hf download "$REPO" "$HEADS" --repo-type dataset --local-dir $W/hf -q; do sleep 30; done
   HOPT="--heads $W/hf/$HEADS --head-alpha $HEAD_ALPHA"
+  [ "$HEAD_KEEP" = 1 ] && HOPT="$HOPT --head-keep-mass"
 fi
 up() { cp $W/scan.log $W/scan-log.txt; hf upload "$REPO" $W/scan-log.txt runs/run-33-gate/scan-$GATE.log --repo-type dataset -q; }
 for m in $MODELS; do

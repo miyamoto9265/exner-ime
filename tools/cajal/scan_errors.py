@@ -76,12 +76,13 @@ def main():
     ap.add_argument("--max-docs", type=int, default=0)
     ap.add_argument("--heads", help="補正の頭(heads-C*.pkl)を足して変換する")
     ap.add_argument("--head-alpha", type=float, default=0.25)
+    ap.add_argument("--head-keep-mass", action="store_true", help="頭の語の辺の点の logsumexp を保つ(かな書きとの勝ち負けを動かさない)")
     a = ap.parse_args()
     import torch
     torch.set_num_threads(1)
     from train_werni import Converter
     from notation import Normalizer
-    c = Converter(a.model, heads=a.heads, head_alpha=a.head_alpha)
+    c = Converter(a.model, heads=a.heads, head_alpha=a.head_alpha, head_keep_mass=a.head_keep_mass)
     norm = Normalizer()
     K, N = map(int, a.part.split("/"))
     words = collections.defaultdict(lambda: [0, 0])

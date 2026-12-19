@@ -671,14 +671,15 @@ def distill_loss(batch, scores):
 class Converter:
     """学習したモデルで変換する(tools/eval_sentence.py の werni:<フォルダー> から使う)。"""
 
-    def __init__(self, model_dir, device=None, passes=1, cost_mult=1.0, max_reading=None, heads=None, head_alpha=1.0):
+    def __init__(self, model_dir, device=None, passes=1, cost_mult=1.0, max_reading=None, heads=None, head_alpha=1.0,
+                 head_keep_mass=False):
         """model_dir はフォルダー(model.pt を使う)か、その中の重みのファイル(例: models/x/ema.pt)。
         cost_mult は Mozc のコスト項の倍率(分析用。0 で頭だけの採点)。
         max_reading は読みを分ける上限の字数(既定は学習の設定。--split-long で学習したモデルだけ分ける。0 で分けない)。
         heads は補正の頭(tools/cajal/head_fit.py の heads-C*.pkl)。区間の読みに頭があり、その区間の頭の語の辺が 2 本以上あれば、
         それらの辺に head_alpha × log(K × p(語 | 区間のベクトル)) を足す(K は頭の語の数。一様なら 0 で、ほかの辺の点はそのまま)。"""
         self.passes, self.cost_mult = passes, cost_mult
-        self.heads, self.head_alpha = None, head_alpha
+        self.heads, self.head_alpha, self.head_keep_mass = None, head_alpha, head_keep_mass
         if heads:
             import pickle
             with open(heads, "rb") as f:
@@ -751,8 +752,10 @@ class Converter:
                 out = decode(self.model, self.coll, [ex], self.dev, k)[0]
         return out or [(0.0, reading)]
 
-    def head_bonus(self, ex, ends):
-        """補正の頭の足し分(辺ごと)。ends は辺ごとの [h_start; h_end]。"""
+    def head_bonus(self, ex, ends, sc=None):
+        """補正の頭の足し分(辺ごと)。ends は辺ごとの [h_start; h_end]、sc は今の点(辺ごと)。
+        sc があれば、頭の語の辺の点の logsumexp が変わらないように足し分をずらす(頭の語どうしの間だけで選び直し、
+        かな書きなど頭の外の辺との勝ち負けはなるべく動かさない)。"""
         bonus = torch.zeros(len(ex["edges"]))
         spans = {}
         for k, ed in enumerate(ex["edges"]):
@@ -769,8 +772,12 @@ class Converter:
             if len(cls) == 2:
                 z = torch.cat([torch.zeros(1), z])
             lp = torch.log_softmax(z, 0) + math.log(len(cls))
-            for k in ks:
-                bonus[k] = self.head_alpha * lp[idx[ex["edges"][k][2]]]
+            add = torch.stack([self.head_alpha * lp[idx[ex["edges"][k][2]]] for k in ks])
+            if sc is not None and self.head_keep_mass:
+                s0 = sc[ks].float()
+                add = add - (torch.logsumexp(s0 + add, 0) - torch.logsumexp(s0, 0))
+            for k, v in zip(ks, add):
+                bonus[k] = v
         return bonus
 
     def decode_with_heads(self, ex, k):
@@ -786,7 +793,8 @@ class Converter:
         out = []
         for b, ex in enumerate(exs):
             sel = np.nonzero(eb == b)[0]
-            s = (sc[sel] + self.head_bonus(ex, ends[torch.as_tensor(sel, device=ends.device)])).numpy()
+            s0 = sc[sel]
+            s = (s0 + self.head_bonus(ex, ends[torch.as_tensor(sel, device=ends.device)], s0)).numpy()
             st = np.array([e[0] for e in ex["edges"]]); en = np.array([e[1] for e in ex["edges"]])
             words = [e[2] for e in ex["edges"]]
             if k == 1:
