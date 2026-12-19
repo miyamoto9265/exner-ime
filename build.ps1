@@ -9,6 +9,9 @@ Set-Location $PSScriptRoot
 $python = ".\.venv\Scripts\python.exe"
 $version = (& $python -c "import sys; sys.path.insert(0, 'src'); import exner; print(exner.__version__)").Trim()
 Write-Host "Exner IME $version"
+if (-not (Select-String -Path packaging\version_info.txt -SimpleMatch "'$version'" -Quiet)) {
+    throw "packaging\version_info.txt の版が $version になっていません（exe の版の表記）"
+}
 
 if (-not (Test-Path models\lm\model.onnx)) { throw "手元のモデルがありません (python tools\export_lm.py で作る。学習済みのモデル models\lm-ft-e1 が必要)" }
 

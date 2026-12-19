@@ -13,6 +13,7 @@ ROAMING = _home or os.path.join(os.environ.get("APPDATA") or os.path.expanduser(
 LOCAL = _home or os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~"), APP_NAME)
 SETTINGS_PATH = os.path.join(ROAMING, "settings.json")
 DICT_PATH = os.path.join(ROAMING, "user_dict.json")
+USER_WORDS_PATH = os.path.join(ROAMING, "user_words.json")  # 登録した語(userwords.py)
 LOG_PATH = os.path.join(LOCAL, "exner.log")
 
 DEFAULTS = {
@@ -24,6 +25,8 @@ DEFAULTS = {
     # Werni を動かす先: cpu、gpu(DirectML)、auto(GPU があれば GPU)。RTX 3060 の DirectML は CPU の約 2 倍遅かった
     # (短い読みの中央値 77ms 対 37ms、2026-11-10)ので、既定は cpu
     "werni_device": "cpu",
+    # 分割入力で組み立てた語(辞書にない語)を、読みと組にして自動で登録する(userwords.py)
+    "user_words_auto": True,
 }
 
 
