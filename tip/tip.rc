@@ -13,7 +13,8 @@ BEGIN
   BEGIN
     BLOCK "041104b0"
     BEGIN
-      VALUE "CompanyName", "Exner IME"
+      VALUE "CompanyName", "xoughn"
+      VALUE "LegalCopyright", "(c) 2026 xoughn"
       VALUE "FileDescription", "Exner IME"
       VALUE "FileVersion", "0.3.3"
       VALUE "ProductName", "Exner IME"
