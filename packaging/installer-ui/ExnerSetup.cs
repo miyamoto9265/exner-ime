@@ -29,7 +29,11 @@ namespace ExnerSetup
             app.ShutdownMode = ShutdownMode.OnMainWindowClose;
             var win = new SetupWindow();
             foreach (var a in Environment.GetCommandLineArgs())
+            {
                 if (a.StartsWith("/preview:", StringComparison.OrdinalIgnoreCase)) win.Preview(a.Substring(9).ToLowerInvariant());
+                // 自動更新（ExnerIME.exe が新しい版を取ってきて /update で起動する）: はじめの画面を飛ばしてすぐ入れる
+                if (a.Equals("/update", StringComparison.OrdinalIgnoreCase)) win.StartOnLoad();
+            }
             return app.Run(win);
         }
     }
@@ -433,6 +437,7 @@ namespace ExnerSetup
         {
             startNote.Text = text;
             startNote.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+            if (!string.IsNullOrEmpty(text) && !busy) Show(start);   // 自動更新で UAC を断ったときなども、はじめの画面に戻す
         }
 
         static CroppedBitmap Crop(BitmapSource src, int x, int y, int w, int h)
@@ -460,6 +465,12 @@ namespace ExnerSetup
         {
             if (busy) { e.Cancel = true; return; }
             Cleanup(false);
+        }
+
+        public void StartOnLoad()
+        {
+            Show(run);
+            ContentRendered += delegate { Install(); };
         }
 
         void Install()
