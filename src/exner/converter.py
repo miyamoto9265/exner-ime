@@ -11,7 +11,7 @@ import MeCab
 
 from . import dictfix
 from .config import LOCAL
-from .romaji import to_katakana
+from .romaji import is_alnum_run, to_katakana
 # 辞書の外から足す候補(記号・絵文字・単漢字・数字・日付)は symbols.py。変換の候補とは別に、engine が差し込む
 from .symbols import is_extra  # noqa: F401  (exner_lm・local_lm が使う)
 
@@ -86,7 +86,7 @@ class Converter:
         segments = []
         for w in words:
             # 2024 や ABC のような英数字の並びは 1 つに
-            if segments and w.isascii() and w.isalnum() and segments[-1].isascii() and segments[-1].isalnum():
+            if segments and is_alnum_run(w) and is_alnum_run(segments[-1]):
                 segments[-1] += w
             elif segments and w in FUNCTION_WORDS:
                 segments[-1] += w

@@ -40,6 +40,19 @@ ROMAJI = {
     # z と組み合わせる記号(Google 日本語入力と同じ)
     "zh": "←", "zj": "↓", "zk": "↑", "zl": "→", "z-": "〜", "z.": "…", "z,": "‥", "z/": "・", "z[": "『", "z]": "』",
 }
+# 日本語入力中に打った英字は全角で入れる(変換すると半角も選べる)。数字は半角のまま(表記の方針)
+FULL_LETTERS = str.maketrans({chr(c): chr(c + 0xFEE0) for c in [*range(0x41, 0x5B), *range(0x61, 0x7B)]})
+
+
+def full_letters(s):
+    return s.translate(FULL_LETTERS)
+
+
+def is_alnum_run(s):
+    """英数字だけ(半角・全角)。2024 や ABC、ＡＢＣ を 1 つの文節にまとめるのに使う。"""
+    return bool(s) and all(c.isalnum() and (c.isascii() or "\uff10" <= c <= "\uff5a") for c in s)
+
+
 # 数字のすぐ後の . , - / : は半角のまま(1.5、1,000、090-1234、12/4、10:30)
 AFTER_DIGIT = set(".,-/:")
 for _c, _row in {"k": "き", "s": "し", "t": "ち", "n": "に", "h": "ひ", "m": "み", "r": "り",
@@ -75,11 +88,11 @@ class Romaji:
                 self.kana += ROMAJI[p[:-1]]
                 self.pending = p[-1]
             else:
-                self.kana += p[0]
+                self.kana += full_letters(p[0])
                 self.pending = p[1:]
 
     def flush(self):
-        self.kana += "ん" if self.pending == "n" else self.pending
+        self.kana += "ん" if self.pending == "n" else full_letters(self.pending)
         self.pending = ""
         return self.kana
 
@@ -88,6 +101,11 @@ class Romaji:
             self.pending = self.pending[:-1]
         else:
             self.kana = self.kana[:-1]
+
+    def add_letter(self, ch):
+        """大文字など、ローマ字にしない英字を足す(全角で)。"""
+        self.flush()
+        self.kana += full_letters(ch)
 
     def text(self):
         return self.kana + self.pending
