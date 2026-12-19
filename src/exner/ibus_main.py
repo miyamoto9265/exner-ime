@@ -108,7 +108,7 @@ class ExnerIBusEngine(IBus.Engine):
 
     @staticmethod
     def _load_models():
-        if not exner_lm.load(ExnerIBusEngine._shared_settings["lm_device"]):
+        if not exner_lm.load(ExnerIBusEngine._shared_settings["lm_device"], ExnerIBusEngine._shared_settings["lm_release_minutes"]):
             local_lm.load()
 
     def do_enable(self):

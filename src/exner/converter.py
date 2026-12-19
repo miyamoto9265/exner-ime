@@ -58,14 +58,26 @@ def _without_spaces(path):
     raise RuntimeError(f"辞書の場所に空白が含まれています: {path}")
 
 
+_model = None
+_model_lock = threading.Lock()
+
+
+def tagger():
+    """Mozc の辞書の MeCab.Tagger。辞書は 1 つの MeCab.Model を共有する(Tagger ごとに辞書を開くと、
+    同じ辞書のファイルが何度もメモリに割り当てられ、常駐メモリの見かけが増える)。
+    Tagger は使う側ごとに作る(1 つの Tagger を複数のスレッドで同時に使わない)。"""
+    global _model
+    with _model_lock:
+        if _model is None:
+            _model = MeCab.Model("-d " + _dict_dir().replace("\\", "\\\\") + " -r " + os.devnull)
+        return _model.createTagger()
+
+
 class Converter:
     def __init__(self):
-        args = "-d " + _dict_dir().replace("\\", "\\\\") + " -r " + os.devnull
         self.lock = threading.Lock()
-        self.surface = MeCab.Tagger(args)              # 読み → 変換結果
-        self.wakati = MeCab.Tagger(args + " -Owakati")  # 読みを語に分ける
-        for t in (self.surface, self.wakati):
-            t.parse("")
+        self.surface = tagger()  # 読み → 変換結果
+        self.surface.parse("")
 
     def candidates(self, reading, n=10):
         """1つの文節の読みに対する候補(よく使う順)。ひらがな・カタカナも必ず入れる。
@@ -82,7 +94,11 @@ class Converter:
     def segment(self, kana):
         """読みを文節に分ける。内容語の後ろに続く助詞などは前の文節にくっつける。"""
         with self.lock:
-            words = self.wakati.parse(kana).split()
+            words, node = [], self.surface.parseToNode(kana)
+            while node:
+                if node.surface:
+                    words.append(node.surface)
+                node = node.next
         segments = []
         for w in words:
             # 2024 や ABC のような英数字の並びは 1 つに

@@ -76,7 +76,7 @@ class App:
 
     def load_models(self):
         """Exner LM があればそれを使う。無い・読めないときだけ、前の方式(GPT-2 で並べ替え)を読み込む。"""
-        if not exner_lm.load(self.settings["lm_device"]):
+        if not exner_lm.load(self.settings["lm_device"], self.settings["lm_release_minutes"]):
             local_lm.load()
 
     # ---- UI スレッド

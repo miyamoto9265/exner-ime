@@ -31,6 +31,9 @@ DEFAULTS = {
     # Exner LM を動かす先: cpu、gpu(DirectML)、auto(GPU があれば GPU)。RTX 3060 の DirectML は CPU の約 2 倍遅かった
     # (短い読みの中央値 77ms 対 37ms、2026-11-10)ので、既定は cpu
     "lm_device": "cpu",
+    # これだけの分、変換していなければ Exner LM を手放してメモリを返す(0 なら手放さない)。次のキーで裏で読み直す
+    # (読み直しは 0.6〜0.75 秒。手放すとプライベートメモリが約 430MB → 約 120MB、2026-12-20 PC で測定)
+    "lm_release_minutes": 10,
     # 分割入力で組み立てた語(辞書にない語)を、読みと組にして自動で登録する(userwords.py)
     "user_words_auto": True,
     # ライブ変換: Space を押さなくても、打つそばから漢字かな交じりに変換して見せる(Enter で確定、Space で候補)

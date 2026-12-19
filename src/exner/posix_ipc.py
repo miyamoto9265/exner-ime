@@ -102,7 +102,7 @@ class HeadlessDaemon:
         threading.Event().wait()
 
     def _load_models(self):
-        if not exner_lm.load(self.settings["lm_device"]):
+        if not exner_lm.load(self.settings["lm_device"], self.settings["lm_release_minutes"]):
             local_lm.load()
 
 
