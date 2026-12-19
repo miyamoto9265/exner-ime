@@ -4,7 +4,6 @@
 同じ区間・同じ表記の辺は、コストのいちばん小さいものだけ残す。辞書にない部分を通れるように、
 1文字をそのまま(ひらがな)とカタカナにする辺も必ず入れる(コストは FALLBACK_COST)。
 """
-import os
 
 import MeCab
 
@@ -19,8 +18,7 @@ def to_katakana(s):
 
 class LatticeBuilder:
     def __init__(self):
-        d = converter._dict_dir()
-        self.tagger = MeCab.Tagger("-d " + d.replace("\\", "\\\\") + " -r " + os.devnull)
+        self.tagger = converter.tagger()
 
     def build(self, reading):
         """[(開始, 終了, 表記, コスト)]。開始・終了の順に並べる。"""

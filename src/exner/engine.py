@@ -208,6 +208,7 @@ class Engine:
                     self.last_test = (client, vk, mods, time.monotonic())
                 return "1" if want else "0"
             if cmd == "KEY":
+                exner_lm.touch()  # しばらく打たずに手放していたら、裏で読み直し始める
                 if client != self.client:  # 別のアプリ・入力欄から来た: 前の入力は打ち切る
                     self.end_trace("abandon", "")
                     self.reset()

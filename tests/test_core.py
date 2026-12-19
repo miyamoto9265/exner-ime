@@ -800,6 +800,9 @@ class ExnerLMTest(unittest.TestCase):
         class Fake:
             name, provider = "fake", "CPUExecutionProvider"
 
+            def touch(self):
+                pass
+
             def convert(self, mozc, context, readings, auto=True, extra=(), bonus=0.0):
                 self.context = context
                 return [("あう", ["合う", "会う", "遭う"])], [{"会う": 0.9, "合う": 0.1}]
@@ -827,6 +830,9 @@ class ExnerLMTest(unittest.TestCase):
     def test_engine_falls_back_when_exner_lm_fails(self):
         class Broken:
             name, provider = "broken", "CPUExecutionProvider"
+
+            def touch(self):
+                pass
 
             def convert(self, *a, **k):
                 raise RuntimeError("boom")
