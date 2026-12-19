@@ -12,7 +12,7 @@ import MeCab
 from .config import LOCAL
 from .romaji import to_katakana
 # 辞書の外から足す候補(記号・絵文字・単漢字・数字・日付)は symbols.py。変換の候補とは別に、engine が差し込む
-from .symbols import is_extra  # noqa: F401  (werni・local_lm が使う)
+from .symbols import is_extra  # noqa: F401  (exner_lm・local_lm が使う)
 
 # 前の文節にくっつく語(助詞・助動詞・活用語尾など)。文節の区切りを決めるのに使う
 FUNCTION_WORDS = {

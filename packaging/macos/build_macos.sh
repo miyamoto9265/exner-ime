@@ -25,7 +25,7 @@ codesign --force --deep --sign - "$APP_BUNDLE"
 
 if [[ "${1:-}" == "--install" ]]; then
   echo "==> 2. Python 変換デーモン環境の構築 ($SUPPORT_DIR)"
-  mkdir -p "$SUPPORT_DIR/libexec" "$SUPPORT_DIR/models/werni" "$INSTALL_IM_DIR"
+  mkdir -p "$SUPPORT_DIR/libexec" "$SUPPORT_DIR/models/exner-lm" "$INSTALL_IM_DIR"
   PY_BIN="${PYTHON:-python3}"
   "$PY_BIN" -m venv "$SUPPORT_DIR/venv"
   "$SUPPORT_DIR/venv/bin/pip" install --upgrade pip
@@ -56,8 +56,8 @@ EOF
   cat <<EOF
 
 macOS への導入が完了しました。
-1. Werni モデル(model.int8.onnx, tokenizer.json, werni.json)を次へ配置してください:
-   $SUPPORT_DIR/models/werni/
+1. Exner LM モデル(model.int8.onnx, tokenizer.json, exner-lm.json)を次へ配置してください:
+   $SUPPORT_DIR/models/exner-lm/
 2. システム設定 → キーボード → テキスト入力 → 編集 →「＋」→ 日本語 →「Exner IME」を追加してください。
    (一覧に出ない場合は一度ログアウトして再ログインすると macOS に認識されます)
 EOF

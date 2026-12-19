@@ -12,7 +12,7 @@ import gi
 gi.require_version("IBus", "1.0")
 from gi.repository import GLib, IBus  # noqa: E402
 
-from exner import APP_NAME, local_lm, werni  # noqa: E402
+from exner import APP_NAME, exner_lm, local_lm  # noqa: E402
 from exner.config import Settings, setup_logging  # noqa: E402
 from exner.converter import Converter  # noqa: E402
 from exner.engine import (  # noqa: E402
@@ -112,7 +112,7 @@ class ExnerIBusEngine(IBus.Engine):
 
     @staticmethod
     def _load_models():
-        if not werni.load(ExnerIBusEngine._shared_settings["werni_device"]):
+        if not exner_lm.load(ExnerIBusEngine._shared_settings["lm_device"]):
             local_lm.load()
 
     def do_enable(self):
@@ -239,7 +239,7 @@ class IMApp:
             eng = IBus.EngineDesc.new(
                 "exner",
                 APP_NAME,
-                "文脈で選ぶ日本語入力 (Werni)",
+                "文脈で選ぶ日本語入力",
                 "ja",
                 "MIT",
                 "mymt",
