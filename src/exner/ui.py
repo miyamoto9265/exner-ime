@@ -103,6 +103,7 @@ class CandidateWindow:
             "small": (FONT, -self.px(8.5)),
         }
         self.images = {}  # 作った画像を覚えておく(大きさごと)
+        self.text_x = 0
         self.visible, self.anchor = False, None
 
     def px(self, v):
@@ -163,7 +164,8 @@ class CandidateWindow:
         self.win.update_idletasks()
         w, wh = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        px, py = min(max(0, x), sw - w), top + h + 4
+        # 候補の文字が入力中の文字の真下に来るよう、色の線と番号の分だけ左に出す
+        px, py = min(max(0, x - self.text_x - 1), sw - w), top + h + 4
         if py + wh > sh - 8:
             py = max(0, top - wh - 4)
         self.win.geometry(f"{w}x{wh}+{px}+{py}")
@@ -177,6 +179,7 @@ class CandidateWindow:
         measure = tkfont.Font(root=self.root, font=F["text"]).measure
         small = tkfont.Font(root=self.root, font=F["small"]).measure
         x_text = self.MARGIN + self.INSET + self.NUM_W + self.GAP
+        self.text_x = P(x_text)
         # 幅は 104。長い候補や説明があるときだけ広げる
         need = max([0] + [measure(cand) + (P(10) if ai else 0) + (small(desc) + P(12) if desc else 0)
                           for _, cand, _, ai, desc in cands])
