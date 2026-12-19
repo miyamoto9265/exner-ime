@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import filedialog, messagebox, ttk
 
-from . import APP_NAME, __version__, dictio, exner_lm, win32
+from . import APP_NAME, __version__, dictio, exner_lm, feedback, win32
 from .config import resource_path
 
 FONT = "Yu Gothic UI"
@@ -782,4 +782,10 @@ class SettingsWindow:
                 self.text(cx, b, k, 12.5, self.SUB)
                 b = self.bottom(self.text(cx + cw, b, v, 12.5, INK, anchor="ne")) + 10
             return b - 10
-        self.card(x, y, w, [info])
+
+        def report(cx, cy, cw):
+            self.text(cx, cy + 15, "ご意見・不具合の報告", 13.5, anchor="w")
+            self.pill(cx + cw, cy, "フォームを開く", feedback.open_feedback)
+            return cy + 30
+        y = self.card(x, y, w, [info])
+        self.card(x, y + 14, w, [report])

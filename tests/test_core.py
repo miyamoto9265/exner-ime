@@ -1057,3 +1057,10 @@ class UnixSocketTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class FeedbackTest(unittest.TestCase):
+    def test_url_has_only_version_and_os(self):
+        from exner import __version__, feedback
+        url = feedback.feedback_url()
+        self.assertTrue(url.startswith("https://exner.jp/feedback?"))
+        self.assertEqual(url, f"https://exner.jp/feedback?v={__version__}&os={feedback.os_name()}")
