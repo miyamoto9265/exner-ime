@@ -55,7 +55,7 @@ if [[ "${1:-}" == "--install" ]]; then
   mkdir -p "$SUPPORT_DIR/libexec" "$SUPPORT_DIR/models/exner-lm" "$INSTALL_IM_DIR"
   "$PY_BIN" -m venv "$SUPPORT_DIR/venv"
   "$SUPPORT_DIR/venv/bin/pip" install --upgrade pip
-  "$SUPPORT_DIR/venv/bin/pip" install "mozcpy==0.3.0" "mecab-python3>=1.0.9" "numpy>=2.0" "onnxruntime>=1.20.1" "tokenizers>=0.21.0" "sentencepiece>=0.2.0"
+  "$SUPPORT_DIR/venv/bin/pip" install -r "$REPO_ROOT/requirements.txt"
 
   rm -rf "$SUPPORT_DIR/app"
   mkdir -p "$SUPPORT_DIR/app"
@@ -97,7 +97,7 @@ if [[ "${1:-}" == "--pkg" ]]; then
   rm -rf "$STAGE"
   mkdir -p "$STAGE/packaging/macos"
   cp -R "$APP_BUNDLE" "$STAGE/"
-  cp -R "$REPO_ROOT/src" "$REPO_ROOT/assets" "$REPO_ROOT/THIRD_PARTY_NOTICES.txt" "$REPO_ROOT/README.md" "$STAGE/"
+  cp -R "$REPO_ROOT/src" "$REPO_ROOT/assets" "$REPO_ROOT/THIRD_PARTY_NOTICES.txt" "$REPO_ROOT/README.md" "$REPO_ROOT/requirements.txt" "$STAGE/"
   [ -f "$REPO_ROOT/LICENSE" ] && cp "$REPO_ROOT/LICENSE" "$STAGE/"
   cp "$REPO_ROOT/packaging/macos/ExnerIMK.swift" "$REPO_ROOT/packaging/macos/Info.plist" "$REPO_ROOT/packaging/macos/build_macos.sh" "$STAGE/packaging/macos/"
   chmod +x "$STAGE/packaging/macos/build_macos.sh"

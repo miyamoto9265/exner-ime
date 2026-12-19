@@ -10,7 +10,7 @@ echo "==> Exner IME $VERSION (Linux) 配布アーカイブを作成中"
 rm -rf "$STAGE"
 mkdir -p "$STAGE/packaging/linux"
 
-cp -R "$REPO_ROOT/src" "$REPO_ROOT/assets" "$REPO_ROOT/THIRD_PARTY_NOTICES.txt" "$REPO_ROOT/README.md" "$STAGE/"
+cp -R "$REPO_ROOT/src" "$REPO_ROOT/assets" "$REPO_ROOT/THIRD_PARTY_NOTICES.txt" "$REPO_ROOT/README.md" "$REPO_ROOT/requirements.txt" "$STAGE/"
 [ -f "$REPO_ROOT/LICENSE" ] && cp "$REPO_ROOT/LICENSE" "$STAGE/"
 cp "$REPO_ROOT/packaging/linux/exner.xml.in" "$REPO_ROOT/packaging/linux/install_linux.sh" "$STAGE/packaging/linux/"
 chmod +x "$STAGE/packaging/linux/install_linux.sh"

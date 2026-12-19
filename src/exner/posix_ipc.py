@@ -117,6 +117,10 @@ class HeadlessDaemon:
             val = not bool(self.settings["live_conversion"])
             self.settings["live_conversion"] = val
             return "1" if val else "0"
+        if line.startswith("SET_AI\t") or line.startswith("SET_LIVE\t"):  # Linux の IBus の窓口から
+            key = "ai_enabled" if line.startswith("SET_AI") else "live_conversion"
+            self.settings[key] = line.endswith("\t1")
+            return "OK"
         if line == "PING":
             return "PONG"
         return self.engine.handle(client, line)

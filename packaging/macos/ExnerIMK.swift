@@ -1,8 +1,9 @@
 // macOS (Apple Silicon) 用 Exner IME InputMethodKit フロントエンド。
 // Xcode プロジェクト不要、swiftc 1 コマンドでビルドできる単一ファイル構成。
-// Python 側の変換デーモン(exner.posix_ipc)と ~/Library/Application Support/ExnerIME/exner.sock で通信する。
+// Python 側の変換デーモン(exner.posix_ipc、アプリに同梱)と ~/Library/Application Support/ExnerIME/exner.sock で通信する。
 
 import Cocoa
+import Carbon
 import InputMethodKit
 
 // MARK: - UNIX ドメインソケット通信 & デーモン自動起動
@@ -55,8 +56,12 @@ final class EngineSocket {
             persistentFD = fd
             return fd
         }
-        let launcher = "\(supportDir)/libexec/exner-daemon"
-        guard FileManager.default.isExecutableFile(atPath: launcher) else { return -1 }
+        // .pkg で入れた版はアプリの中 (Contents/Resources/exner-daemon)、開発用の導入は supportDir/libexec
+        let candidates = [
+            Bundle.main.resourceURL?.appendingPathComponent("exner-daemon").path,
+            "\(supportDir)/libexec/exner-daemon",
+        ].compactMap { $0 }
+        guard let launcher = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else { return -1 }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: launcher)
         proc.standardOutput = FileHandle.nullDevice
@@ -169,10 +174,12 @@ struct AnyDecodable: Decodable {
 private final class CandidateRowView: NSView {
     private let selected: Bool
     private let aiPick: Bool
+    private let candLabel: NSTextField
 
     init(num: Int, cand: String, selected: Bool, aiPick: Bool, desc: String) {
         self.selected = selected
         self.aiPick = aiPick
+        candLabel = NSTextField(labelWithString: cand)
         super.init(frame: .zero)
         wantsLayer = true
 
@@ -181,15 +188,23 @@ private final class CandidateRowView: NSView {
         numLabel.textColor = NSColor(calibratedRed: 0.54, green: 0.56, blue: 0.60, alpha: 1.0) // #8a9099
         numLabel.alignment = .right
 
-        let candLabel = NSTextField(labelWithString: cand)
+        candLabel.alignment = .left
+        candLabel.lineBreakMode = .byClipping
         candLabel.font = NSFont.systemFont(ofSize: 13.5, weight: selected ? .medium : .regular)
         candLabel.textColor = NSColor(calibratedRed: 0.086, green: 0.094, blue: 0.114, alpha: 1.0) // #16181d
 
         let row = NSStackView(views: [numLabel, candLabel])
         row.orientation = .horizontal
         row.alignment = .centerY
+        // 番号は左端の 14pt の列に右寄せ、候補はその右から左寄せ(Windows 版と同じ並び)。
+        // 既定の gravityAreas だと行ごとに長さで位置がずれて、番号と候補が右や真ん中に寄る
+        row.distribution = .fill
         row.spacing = 6
-        row.edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: aiPick ? 16 : 10)
+        numLabel.setContentHuggingPriority(.required, for: .horizontal)
+        numLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        candLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        candLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        row.edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: 16)
         row.translatesAutoresizingMaskIntoConstraints = false
 
         NSLayoutConstraint.activate([
@@ -200,6 +215,7 @@ private final class CandidateRowView: NSView {
             let descLabel = NSTextField(labelWithString: desc)
             descLabel.font = NSFont.systemFont(ofSize: 11)
             descLabel.textColor = NSColor(calibratedRed: 0.54, green: 0.56, blue: 0.60, alpha: 1.0)
+            descLabel.setContentHuggingPriority(.required, for: .horizontal)
             row.addArrangedSubview(descLabel)
         }
 
@@ -230,9 +246,10 @@ private final class CandidateRowView: NSView {
             bar.fill()
         }
         if aiPick {
-            // Exner LM が先頭に引き上げた候補を示す緑の小点(直径 4.5)
+            // Exner LM が先頭に引き上げた候補を示す緑の小点(直径 4.5)。Windows 版と同じく候補の文字のすぐ後ろ
             let d: CGFloat = 4.5
-            let dotRect = NSRect(x: bounds.maxX - d - 6, y: (bounds.height - d) / 2.0, width: d, height: d)
+            let textW = candLabel.attributedStringValue.size().width
+            let dotRect = NSRect(x: candLabel.frame.minX + textW + 4, y: (bounds.height - d) / 2.0, width: d, height: d)
             let dot = NSBezierPath(ovalIn: dotRect)
             NSColor(calibratedRed: 0.243, green: 0.706, blue: 0.557, alpha: 1.0).setFill()
             dot.fill()
@@ -386,28 +403,21 @@ final class ExnerInputController: IMKInputController {
     // メニューバーの入力メニュー項目(モデル確認・AI 切り替え・ライブ変換切り替え・設定フォルダー)
     override func menu() -> NSMenu! {
         let m = NSMenu(title: "Exner IME")
-        var modelName = "未接続"
         var aiOn = true
         var liveOn = false
         if let raw = EngineSocket.shared.request(clientID: clientID, line: "INFO"),
            let data = raw.data(using: .utf8),
            let info = try? JSONDecoder().decode(InfoPayload.self, from: data) {
-            modelName = info.model
             aiOn = info.ai_enabled
             liveOn = info.live_conversion
         }
-
-        let modelItem = NSMenuItem(title: "モデル: \(modelName)", action: nil, keyEquivalent: "")
-        modelItem.isEnabled = false
-        m.addItem(modelItem)
-        m.addItem(.separator())
 
         let aiItem = NSMenuItem(title: "AI 変換 (F9)", action: #selector(toggleAI(_:)), keyEquivalent: "")
         aiItem.target = self
         aiItem.state = aiOn ? .on : .off
         m.addItem(aiItem)
 
-        let liveItem = NSMenuItem(title: "ライブ変換（試作）", action: #selector(toggleLive(_:)), keyEquivalent: "")
+        let liveItem = NSMenuItem(title: "ライブ変換", action: #selector(toggleLive(_:)), keyEquivalent: "")
         liveItem.target = self
         liveItem.state = liveOn ? .on : .off
         m.addItem(liveItem)
@@ -416,6 +426,9 @@ final class ExnerInputController: IMKInputController {
         let openItem = NSMenuItem(title: "モデル・設定フォルダーを開く…", action: #selector(openSupportDir(_:)), keyEquivalent: "")
         openItem.target = self
         m.addItem(openItem)
+        let feedbackItem = NSMenuItem(title: "ご意見・不具合の報告…", action: #selector(openFeedback(_:)), keyEquivalent: "")
+        feedbackItem.target = self
+        m.addItem(feedbackItem)
         return m
     }
 
@@ -425,6 +438,14 @@ final class ExnerInputController: IMKInputController {
 
     @objc func toggleLive(_ sender: Any?) {
         _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_LIVE")
+    }
+
+    /// ご意見のページを既定のブラウザーで開くだけ (IME 自身は通信しない)。付けるのは版と OS だけで、入力した内容は付けない
+    @objc func openFeedback(_ sender: Any?) {
+        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        var c = URLComponents(string: "https://exner.jp/feedback")!
+        c.queryItems = [URLQueryItem(name: "v", value: ver), URLQueryItem(name: "os", value: "mac")]
+        if let url = c.url { NSWorkspace.shared.open(url) }
     }
 
     @objc func openSupportDir(_ sender: Any?) {
@@ -602,7 +623,8 @@ final class ExnerInputController: IMKInputController {
             }
             CandidatePanel.shared.render(view: view, caretRect: rect)
 
-            if allowPoll, EngineSocket.shared.request(clientID: clientID, line: "PENDING") == "1" {
+            // キーの返事と変換結果の到着が行き違うことがあるので、待ちが無くても 1 回は取りに行く
+            if allowPoll {
                 schedulePendingPoll(client: client, lastDisp: disp, gen: gen, remaining: 40)
             }
         } else {
@@ -639,6 +661,23 @@ final class ExnerInputController: IMKInputController {
 }
 
 // MARK: - エントリポイント
+
+// インストーラー (.pkg の postinstall) から「--register」で呼ばれたら、入力ソースとして登録して有効にし、すぐ終わる。
+// これで「システム設定 → キーボード → 入力ソース → ＋」の一覧に、ログアウトせずに出る。
+if CommandLine.arguments.contains("--register") {
+    let url = Bundle.main.bundleURL as CFURL
+    let st = TISRegisterInputSource(url)
+    if let list = TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource] {
+        let myID = Bundle.main.bundleIdentifier ?? "jp.exner.inputmethod.ExnerIME"
+        for src in list {
+            guard let raw = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) else { continue }
+            let sid = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
+            if sid.hasPrefix(myID) { TISEnableInputSource(src) }
+        }
+    }
+    print("register: \(st)")
+    exit(st == noErr ? 0 : 1)
+}
 
 signal(SIGPIPE, SIG_IGN)
 let app = NSApplication.shared

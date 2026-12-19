@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>Exner IME __VERSION__</title>
+  <background file="background.png" mime-type="image/png" alignment="bottomleft" scaling="tofit"/>
+  <background-darkAqua file="background.png" mime-type="image/png" alignment="bottomleft" scaling="tofit"/>
+  <conclusion file="conclusion.html" mime-type="text/html"/>
+  <options customize="never" require-scripts="false" hostArchitectures="arm64"/>
+  <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+  <allowed-os-versions><os-version min="13.0"/></allowed-os-versions>
+  <choices-outline><line choice="default"><line choice="exner"/></line></choices-outline>
+  <choice id="default"/>
+  <choice id="exner" visible="false"><pkg-ref id="jp.exner.inputmethod.ExnerIME.pkg"/></choice>
+  <pkg-ref id="jp.exner.inputmethod.ExnerIME.pkg" version="__VERSION__" onConclusion="none">ExnerIME-component.pkg</pkg-ref>
+</installer-gui-script>

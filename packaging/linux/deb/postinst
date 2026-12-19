@@ -1,0 +1,7 @@
+#!/bin/sh
+set -e
+# IBus に新しいエンジンを知らせる (動いている IBus は各ユーザーが再起動するかログインし直すまで古いまま)
+if command -v ibus >/dev/null 2>&1; then
+  ibus write-cache --system >/dev/null 2>&1 || true
+fi
+exit 0

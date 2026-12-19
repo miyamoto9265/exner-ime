@@ -4,23 +4,51 @@
 Wayland / X11 の両方で候補ウィンドウが正しいカーソル位置に出るよう、IBus 標準の LookupTable と Preedit を使う。
 Engine の変換スレッド完了通知(push)は GLib.idle_add でメインループに戻して画面を更新する。
 """
+import json
 import logging
 import os
+import socket
+import subprocess
 import sys
+import threading
+import time
 
 import gi
 gi.require_version("IBus", "1.0")
 from gi.repository import GLib, IBus  # noqa: E402
 
-from exner import APP_NAME, exner_lm, local_lm  # noqa: E402
-from exner.config import Settings, setup_logging  # noqa: E402
-from exner.converter import Converter  # noqa: E402
-from exner.engine import (  # noqa: E402
-    ALT, CAPS, CTRL, PAGE_SIZE, SHIFT, WIN,
-    VK_BACK, VK_DOWN, VK_ESCAPE, VK_F6, VK_F7, VK_F9,
-    VK_LEFT, VK_OEM_3, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
-    Engine, escape, unescape,
-)
+from exner import APP_NAME, __version__  # noqa: E402
+from exner.config import LOCAL, setup_logging  # noqa: E402
+
+# Engine と同じ値(tests/test_ibus_engine.py で一致を確かめる)。
+# 変換部(MeCab・onnxruntime など)を読み込まずに済むよう、ここに写しておく。
+# Linux の配布版では、この IBus の窓口はシステムの Python(python3-gi)で動き、
+# 変換はパッケージに同梱した Python の常駐プロセス(exner.posix_ipc)が受け持つ。
+VK_BACK, VK_TAB, VK_RETURN, VK_ESCAPE, VK_SPACE = 0x08, 0x09, 0x0D, 0x1B, 0x20
+VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_F6, VK_F7, VK_F9 = 0x25, 0x26, 0x27, 0x28, 0x75, 0x76, 0x78
+VK_OEM_3 = 0xC0
+SHIFT, CTRL, ALT, WIN, CAPS = 1, 2, 4, 8, 16
+PAGE_SIZE = 9
+SOCKET_PATH = os.environ.get("EXNER_SOCKET") or os.path.join(LOCAL, "exner.sock")
+POLL_MS = 35          # 変換待ちのあいだ常駐プロセスに様子を聞く間隔
+POLL_MAX = 60         # 聞く回数の上限(約 2 秒)
+
+
+def escape(s):
+    return s.replace("\\", "\\\\").replace("\t", "\\t").replace("\n", "\\n").replace("\r", "\\r")
+
+
+def unescape(s):
+    out, i = [], 0
+    while i < len(s):
+        if s[i] == "\\" and i + 1 < len(s):
+            out.append({"t": "\t", "n": "\n", "r": "\r"}.get(s[i + 1], s[i + 1]))
+            i += 2
+        else:
+            out.append(s[i])
+            i += 1
+    return "".join(out)
+
 
 log = logging.getLogger(__name__)
 
@@ -83,67 +111,209 @@ def _map_key(keyval, state):
     return 0, mods, ""
 
 
+class LocalCore:
+    """同じプロセスの中で変換する(開発・テスト用)。変換部をここで初めて読み込む。"""
+
+    _shared = None
+
+    def __init__(self, push):
+        from exner import exner_lm, local_lm
+        from exner.config import Settings
+        from exner.converter import Converter
+        from exner.engine import Engine
+
+        cls = type(self)
+        if cls._shared is None:
+            settings = Settings()
+            cls._shared = (settings, Converter())
+
+            def load():
+                if not exner_lm.load(settings["lm_device"], settings["lm_release_minutes"]):
+                    local_lm.load()
+            threading.Thread(target=load, daemon=True, name="models").start()
+        self.settings, converter = cls._shared
+        self.engine = Engine(converter, self.settings, on_change=lambda what: None, push=push)
+        self.polls = False  # 変換の終わりは push で知らされる
+
+    @property
+    def waiting(self):
+        return self.engine.waiting
+
+    def request(self, client, line):
+        if line == "VIEW":
+            return json.dumps(self.engine.view(), ensure_ascii=False)
+        if line == "INFO":
+            return json.dumps({"ai_enabled": bool(self.settings["ai_enabled"]),
+                               "live_conversion": bool(self.settings["live_conversion"])})
+        if line in ("SET_AI\t1", "SET_AI\t0"):
+            self.settings["ai_enabled"] = line.endswith("1")
+            return "OK"
+        if line in ("SET_LIVE\t1", "SET_LIVE\t0"):
+            self.settings["live_conversion"] = line.endswith("1")
+            return "OK"
+        if line == "PENDING":
+            return "0"
+        return self.engine.handle(client, line)
+
+
+class DaemonCore:
+    """常駐プロセス(exner.posix_ipc)に UNIX ソケットで頼む。macOS の ExnerIMK.swift と同じやり方。
+
+    つながらなければ launcher で常駐プロセスを起こし、少し待ってつなぎ直す。
+    """
+
+    def __init__(self, launcher, path=SOCKET_PATH):
+        self.launcher = launcher
+        self.path = path
+        self.sock = None
+        self.lock = threading.Lock()
+        self.polls = True  # 変換の終わりは PENDING を聞いて知る
+
+    def _connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(5.0)
+        try:
+            s.connect(self.path)
+        except OSError:
+            s.close()
+            return None
+        return s
+
+    def _ensure(self):
+        if self.sock is not None:
+            return self.sock
+        s = self._connect()
+        if s is None and self.launcher and os.access(self.launcher, os.X_OK):
+            log.info("starting daemon: %s", self.launcher)
+            subprocess.Popen([self.launcher], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+            deadline = time.monotonic() + 8.0  # 初回は辞書の読み込みで数秒かかる
+            while s is None and time.monotonic() < deadline:
+                time.sleep(0.1)
+                s = self._connect()
+        self.sock = s
+        return s
+
+    def _drop(self):
+        if self.sock is not None:
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+            self.sock = None
+
+    def _send(self, client, line):
+        s = self._ensure()
+        if s is None:
+            return None
+        s.sendall(f"CLIENT\t{client}\n{line}\n".encode("utf-8"))
+        buf = b""
+        while buf.count(b"\n") < 2:
+            chunk = s.recv(65536)
+            if not chunk:
+                raise OSError("closed")
+            buf += chunk
+        return buf.decode("utf-8").split("\n")[1]
+
+    def request(self, client, line):
+        with self.lock:
+            for _ in range(2):  # 常駐プロセスが入れ替わったときは 1 回だけつなぎ直す
+                try:
+                    reply = self._send(client, line)
+                    if reply is None:
+                        return None
+                    return reply
+                except OSError:
+                    self._drop()
+            return None
+
+
+FEEDBACK_URL = "https://exner.jp/feedback"
+
+
+def feedback_url():
+    """ご意見のページの URL。付けるのは版と OS だけ (入力した内容は付けない)。"""
+    return f"{FEEDBACK_URL}?v={__version__}&os=linux"
+
+
+def open_feedback():
+    """既定のブラウザーで開くだけ。IME 自身は通信しない。"""
+    try:
+        subprocess.Popen(["xdg-open", feedback_url()], stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError:
+        logging.exception("feedback page")
+
+
 class ExnerIBusEngine(IBus.Engine):
     __gtype_name__ = "ExnerIBusEngine"
-    _shared_converter = None
-    _shared_settings = None
-    _models_started = False
+    daemon_launcher = None  # main() で --daemon が渡されたら、常駐プロセスに頼む
 
     def __init__(self):
         super().__init__()
+        self.client_id = f"ibus:{os.getpid()}:{id(self)}"
         cls = type(self)
-        if cls._shared_settings is None:
-            cls._shared_settings = Settings()
-            cls._shared_converter = Converter()
-        if not cls._models_started:
-            cls._models_started = True
-            import threading
-            threading.Thread(target=self._load_models, daemon=True, name="models").start()
-
-        self.client_id = f"ibus:{id(self)}"
-        self.core = Engine(
-            cls._shared_converter,
-            cls._shared_settings,
-            on_change=lambda what: self._refresh_props() if what == "mode" else None,
-            push=self._on_async_push,
-        )
+        if cls.daemon_launcher:
+            self.core = DaemonCore(cls.daemon_launcher)
+        else:
+            self.core = LocalCore(push=self._on_async_push)
+        self._poll_gen = 0
         self.lookup = IBus.LookupTable.new(PAGE_SIZE, 0, True, True)
         self.props = IBus.PropList()
         self._init_props()
 
+    # ---- 常駐プロセスとのやりとり
+    def _ask(self, line, default=""):
+        reply = self.core.request(self.client_id, line)
+        return default if reply is None else reply
+
+    def _info(self):
+        try:
+            return json.loads(self._ask("INFO", "{}"))
+        except ValueError:
+            return {}
+
+    def _view(self):
+        try:
+            return json.loads(self._ask("VIEW", "null"))
+        except ValueError:
+            return None
+
+    # ---- 入力メニューの項目
     def _init_props(self):
-        s = self._shared_settings
+        info = self._info()
         self.prop_ai = IBus.Property.new(
             "exner.ai", IBus.PropType.TOGGLE,
             IBus.Text.new_from_string("AI 変換 (F9)"), None,
             IBus.Text.new_from_string("文脈を使った AI 変換のオン/オフ"),
             True, True,
-            IBus.PropState.CHECKED if s["ai_enabled"] else IBus.PropState.UNCHECKED, None,
+            IBus.PropState.CHECKED if info.get("ai_enabled", True) else IBus.PropState.UNCHECKED, None,
         )
         self.prop_live = IBus.Property.new(
             "exner.live", IBus.PropType.TOGGLE,
-            IBus.Text.new_from_string("ライブ変換（試作）"), None,
+            IBus.Text.new_from_string("ライブ変換"), None,
             IBus.Text.new_from_string("入力と同時に自動変換するモード"),
             True, True,
-            IBus.PropState.CHECKED if s["live_conversion"] else IBus.PropState.UNCHECKED, None,
+            IBus.PropState.CHECKED if info.get("live_conversion") else IBus.PropState.UNCHECKED, None,
+        )
+        self.prop_feedback = IBus.Property.new(
+            "exner.feedback", IBus.PropType.NORMAL,
+            IBus.Text.new_from_string("ご意見・不具合の報告…"), None,
+            IBus.Text.new_from_string("ブラウザーで報告のページを開きます"),
+            True, True, IBus.PropState.UNCHECKED, None,
         )
         self.props.append(self.prop_ai)
         self.props.append(self.prop_live)
+        self.props.append(self.prop_feedback)
 
     def _refresh_props(self):
-        s = self._shared_settings
-        self.prop_ai.set_state(IBus.PropState.CHECKED if s["ai_enabled"] else IBus.PropState.UNCHECKED)
-        self.prop_live.set_state(IBus.PropState.CHECKED if s["live_conversion"] else IBus.PropState.UNCHECKED)
+        info = self._info()
+        self.prop_ai.set_state(IBus.PropState.CHECKED if info.get("ai_enabled", True) else IBus.PropState.UNCHECKED)
+        self.prop_live.set_state(IBus.PropState.CHECKED if info.get("live_conversion") else IBus.PropState.UNCHECKED)
         self.update_property(self.prop_ai)
         self.update_property(self.prop_live)
 
-    @staticmethod
-    def _load_models():
-        if not exner_lm.load(ExnerIBusEngine._shared_settings["lm_device"], ExnerIBusEngine._shared_settings["lm_release_minutes"]):
-            local_lm.load()
-
     def do_enable(self):
-        self.set_capabilities(IBus.Capabilite.PREEDIT_TEXT | IBus.Capabilite.LOOKUP_TABLE | IBus.Capabilite.SURROUNDING_TEXT)
         self.register_properties(self.props)
         self.get_surrounding_text()
 
@@ -154,22 +324,25 @@ class ExnerIBusEngine(IBus.Engine):
         self._sync_ui("")
 
     def do_property_activate(self, prop_name, prop_state):
-        s = self._shared_settings
-        checked = (prop_state == IBus.PropState.CHECKED)
+        on = "1" if prop_state == IBus.PropState.CHECKED else "0"
         if prop_name == "exner.ai":
-            s["ai_enabled"] = checked
-            self._refresh_props()
+            self._ask(f"SET_AI\t{on}")
         elif prop_name == "exner.live":
-            s["live_conversion"] = checked
-            self._refresh_props()
+            self._ask(f"SET_LIVE\t{on}")
+        elif prop_name == "exner.feedback":
+            open_feedback()
+            return
+        self._refresh_props()
 
     def do_focus_out(self):
-        self.core.handle(self.client_id, "FOCUS")
+        self._poll_gen += 1
+        self._ask("FOCUS")
         self.hide_preedit_text()
         self.hide_lookup_table()
 
     def do_reset(self):
-        self.core.handle(self.client_id, "ENDED")
+        self._poll_gen += 1
+        self._ask("ENDED")
         self.hide_preedit_text()
         self.hide_lookup_table()
 
@@ -184,6 +357,7 @@ class ExnerIBusEngine(IBus.Engine):
             pass
         return ""
 
+    # ---- キー
     def do_process_key_event(self, keyval, keycode, state):
         if state & IBus.ModifierType.RELEASE_MASK:
             return False
@@ -191,7 +365,15 @@ class ExnerIBusEngine(IBus.Engine):
         if vk == 0 and not ch:
             return False
         doc = escape(self._surrounding_context())
-        resp = self.core.handle(self.client_id, f"KEY\t{vk}\t{mods}\t{doc}\t{escape(ch)}")
+        resp = self.core.request(self.client_id, f"KEY\t{vk}\t{mods}\t{doc}\t{escape(ch)}")
+        if resp is None:  # 常駐プロセスが動かない: キーはアプリにそのまま渡す
+            return False
+        eat = self._apply(resp)
+        if self.core.polls:
+            self._start_poll()
+        return eat
+
+    def _apply(self, resp):
         eat_s, commit_s, disp_s = (resp.split("\t") + ["", "", ""])[:3]
         commit = unescape(commit_s)
         disp = unescape(disp_s)
@@ -200,26 +382,42 @@ class ExnerIBusEngine(IBus.Engine):
         self._sync_ui(disp)
         return eat_s == "1"
 
+    def _start_poll(self):
+        """変換やライブ変換の結果が後から届くので、終わるまで少しずつ様子を聞く。
+
+        キーの返事と結果の到着が行き違うことがあるので、待ちが無くても 1 回は取りに行く。
+        """
+        self._poll_gen += 1
+        gen = self._poll_gen
+        left = [POLL_MAX]
+
+        def tick():
+            if gen != self._poll_gen:
+                return False
+            left[0] -= 1
+            pending = self._ask("PENDING", "0") == "1"
+            if not pending or left[0] <= 0:
+                self._pull_async_state()
+                return False
+            return True
+        GLib.timeout_add(POLL_MS, tick)
+
     def _on_async_push(self, client):
         if client == self.client_id:
             GLib.idle_add(self._pull_async_state)
 
     def _pull_async_state(self):
-        resp = self.core.handle(self.client_id, "STATE")
-        _, commit_s, disp_s = (resp.split("\t") + ["", "", ""])[:3]
-        commit = unescape(commit_s)
-        disp = unescape(disp_s)
-        if commit:
-            self.commit_text(IBus.Text.new_from_string(commit))
-        self._sync_ui(disp)
+        resp = self.core.request(self.client_id, "STATE")
+        if resp is not None:
+            self._apply(resp)
         return False
 
     def _sync_ui(self, disp):
-        view = self.core.view()
         if not disp:
             self.hide_preedit_text()
             self.hide_lookup_table()
             return
+        view = self._view()
 
         ib_text = IBus.Text.new_from_string(disp)
         attrs = IBus.AttrList()
@@ -262,7 +460,7 @@ class IMApp:
         self.bus = IBus.Bus()
         self.bus.connect("disconnected", lambda *_: self.mainloop.quit())
         self.factory = IBus.Factory.new(self.bus.get_connection())
-        self.factory.add_engine("exner", GLib.Type.from_name("ExnerIBusEngine"))
+        self.factory.add_engine("exner", ExnerIBusEngine.__gtype__)
         if exec_by_ibus:
             self.bus.request_name("jp.exner.IBus.ExnerIME", 0)
         else:
@@ -271,8 +469,8 @@ class IMApp:
                 f"{APP_NAME} Input Method",
                 "1.0.0",
                 "MIT",
-                "mymt",
-                "https://github.com/miyamoto9265/exner-ime",
+                "xoughn",
+                "https://exner.jp",
                 "",
                 "exner-ime",
             )
@@ -282,7 +480,7 @@ class IMApp:
                 "文脈で選ぶ日本語入力",
                 "ja",
                 "MIT",
-                "mymt",
+                "xoughn",
                 "",
                 "default",
             )
@@ -295,8 +493,11 @@ class IMApp:
 
 def main():
     setup_logging()
-    _ = ExnerIBusEngine  # GType 登録を確定させる
-    IMApp("--ibus" in sys.argv).run()
+    args = sys.argv[1:]
+    if "--daemon" in args:  # --daemon <常駐プロセスを起こすスクリプト>
+        i = args.index("--daemon")
+        ExnerIBusEngine.daemon_launcher = args[i + 1] if i + 1 < len(args) else None
+    IMApp("--ibus" in args).run()
 
 
 if __name__ == "__main__":
