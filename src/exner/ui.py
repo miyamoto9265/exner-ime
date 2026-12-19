@@ -355,7 +355,8 @@ class SettingsWindow:
     """
 
     W, H, NAV_W = 760, 540, 190
-    BG, NAV_BG, CARD_LINE, ROW_LINE, SUB = "#f4f5f7", "#eceef1", "#e4e7ea", "#eef0f2", "#6b717b"
+    # 灰色の文字は使わない(2026-12-20 ユーザー「灰色文字全部消す」)。説明文は出さず、見出しなども墨で
+    BG, NAV_BG, CARD_LINE, ROW_LINE, SUB = "#f4f5f7", "#eceef1", "#e4e7ea", "#eef0f2", INK
     PAGES = [("general", "全般"), ("dict", "ユーザー辞書"), ("about", "Exner について")]
 
     def __init__(self, root, app, welcome=False, page="general"):
@@ -500,9 +501,7 @@ class SettingsWindow:
 
     def srow(self, title, sub, on, command):
         def draw(x, y, w):
-            b = self.bottom(self.text(x, y, title, 13.5))
-            if sub:
-                b = self.bottom(self.text(x, b + 4, sub, 12, self.SUB, width=w - 64))
+            b = self.bottom(self.text(x, y, title, 13.5))  # 説明文(sub)は出さない
             self.toggle(x + w, (y + b) / 2 - 11, on, command)
             return max(b, y + 22)
         return draw
@@ -557,7 +556,7 @@ class SettingsWindow:
             tag = "nav_" + key
             if key == self.page:
                 self.rrect(12, y, self.NAV_W - 24, 36, 7, "#ffffff", self.NAV_BG, tags=(tag,))
-            self.text(24, y + 18, name, 13, INK if key == self.page else "#4a505a", key == self.page,
+            self.text(24, y + 18, name, 13, INK, key == self.page,
                       anchor="w", tags=(tag,))
             if key != self.page:
                 c.create_rectangle(self.P(12), self.P(y), self.P(self.NAV_W - 12), self.P(y + 36),
@@ -687,14 +686,14 @@ class SettingsWindow:
             lc.create_rectangle(0, self.P(top), self.P(w), self.P(top + rh), fill="#eaf7f2" if sel else "#ffffff",
                                 outline="", tags=(tag,))
             lc.create_line(0, self.P(top), self.P(w), self.P(top), fill=self.ROW_LINE)
-            for (cx, _), val, col, bold in zip(cols, (r, wd, v.get("added", "")[5:].replace("-", "/")),
-                                               ("#4a505a", INK, self.SUB), (False, True, False)):
-                lc.create_text(self.P(cx), self.P(top + rh / 2), text=val, anchor="w", fill=col, tags=(tag,),
-                               font=self.font(13.5 if col != self.SUB else 12, bold))
+            for (cx, _), val, size, bold in zip(cols, (r, wd, v.get("added", "")[5:].replace("-", "/")),
+                                                (13.5, 13.5, 12), (False, True, False)):
+                lc.create_text(self.P(cx), self.P(top + rh / 2), text=val, anchor="w", fill=INK, tags=(tag,),
+                               font=self.font(size, bold))
             manual = v.get("how") == "manual"
             chip = "手動" if manual else "自動"
             lc.create_text(self.P(w - 30), self.P(top + rh / 2), text=chip, anchor="center", tags=(tag,),
-                           fill="#4a505a" if manual else "#1f7e62", font=self.font(11.5))
+                           fill=INK if manual else "#1f7e62", font=self.font(11.5))
             lc.tag_bind(tag, "<Button-1>", lambda e, k=key: self.pick(k, e))
         if not rows:
             lc.create_text(self.P((w - 2) / 2), self.P(40), text="まだ登録した語はありません", fill=self.SUB,
@@ -761,6 +760,4 @@ class SettingsWindow:
                 self.text(cx, b, k, 12.5, self.SUB)
                 b = self.bottom(self.text(cx + cw, b, v, 12.5, INK, anchor="ne")) + 10
             return b - 10
-        y = self.card(x, y, w, [info])
-        self.text(x + 2, y + 14, "かな漢字変換と AI による並べ替えは、このPCの中だけで行います。"
-                  "入力した文章を外部に送ることはありません。", 12, self.SUB, width=w - 4)
+        self.card(x, y, w, [info])
