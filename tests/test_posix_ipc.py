@@ -46,14 +46,15 @@ class PosixIPCTest(unittest.TestCase):
         self.assertEqual(_req_ephemeral(self.sock_path, cid, "MODE"), "1")
 
         # 1 キーごとにソケットを開閉しても「k」+「a」→「か」が維持されること
+        # (打ちかけのローマ字は入力中から全角で出る: k → ｋ)
         r1 = _req_ephemeral(self.sock_path, cid, "KEY\t75\t0\t\tk")
-        self.assertEqual(r1, "1\t\tk")
+        self.assertEqual(r1, "1\t\tｋ")
         r2 = _req_ephemeral(self.sock_path, cid, "KEY\t65\t0\t\ta")
         self.assertEqual(r2, "1\t\tか")
 
-        # 大文字 A は全角 Ａ として入力に入ること
+        # 大文字 A は英語の語として半角のまま入力に入ること(変換で全角も選べる)
         r3 = _req_ephemeral(self.sock_path, cid, "KEY\t65\t1\t\tA")
-        self.assertEqual(r3, "1\t\tかＡ")
+        self.assertEqual(r3, "1\t\tかA")
 
         # 永続接続での Space 変換 → VIEW JSON → Enter 確定
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
