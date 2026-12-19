@@ -31,7 +31,7 @@ class App:
         self.root.withdraw()
         self.settings_window = None
         ctypes.windll.ole32.CoInitialize(None)  # MSAA でキャレット位置を聞くため
-        self.candidates = CandidateWindow(self.root)
+        self.candidates = CandidateWindow(self.root, on_settings=self.open_settings)
         self.flash = ModeFlash(self.root)
         self.tray = win32.TrayIcon(
             {"on": resource_path("assets", "tray_on.ico"), "off": resource_path("assets", "tray_off.ico")},

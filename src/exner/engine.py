@@ -103,13 +103,10 @@ class Segment:
         return self.cands[self.idx]
 
     def note(self, cand):
-        """候補の説明(記号の名前、[全]・[半]、絵文字、ひらがな・カタカナなど)。"""
+        """候補の説明(記号の名前、[全]・[半]、自動登録など)。見れば分かる「ひらがな」「カタカナ」「絵文字」は出さない。"""
         note = self.extras.notes.get(cand, "")
-        if not note and cand != self.cands[0]:
-            if cand == self.reading:
-                note = "ひらがな"
-            elif cand == to_katakana(self.reading):
-                note = "カタカナ"
+        if note == "絵文字":
+            note = ""
         if not note and self.user and cand == self.user[0]:
             note = self.user[4]  # 自動登録・手動登録
         return note
