@@ -21,6 +21,7 @@ import MeCab
 
 from . import converter as converter_mod
 from .config import LOCAL, resource_path
+from .romaji import is_alnum_run
 from .lattice import FALLBACK_COST, LatticeBuilder, add_number_edges
 
 log = logging.getLogger(__name__)
@@ -102,7 +103,7 @@ class Analysis:
         bounds, prev = [], ""
         for s, e, w in self.path:
             glue = self.reading[s:e] in converter_mod.FUNCTION_WORDS and is_kana(w)
-            glue = glue or (w.isascii() and prev.isascii() and w.isalnum() and prev.isalnum())  # 2024 や ABC は 1 つに
+            glue = glue or (is_alnum_run(w) and is_alnum_run(prev))  # 2024 や ABC・ＡＢＣ は 1 つに
             if bounds and glue:
                 bounds[-1] = (bounds[-1][0], e)
             else:
