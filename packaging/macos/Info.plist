@@ -73,9 +73,9 @@
   </dict>
   <key>tsInputMethodCharacterRepertoireKey</key>
   <array>
-    <string>Hiragana</string>
-    <string>Katakana</string>
-    <string>Kanji</string>
+    <string>Hira</string>
+    <string>Kana</string>
+    <string>Hani</string>
     <string>Latn</string>
   </array>
   <key>tsInputMethodIconFileKey</key>
