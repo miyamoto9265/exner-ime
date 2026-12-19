@@ -290,7 +290,7 @@ class Engine:
         if vk == VK_F9:
             return True
         ch = self.char_of(vk, mods, explicit_ch)
-        return ch is not None  # 大文字も入力に入れる(全角。変換で半角も選べる)
+        return ch is not None and not ch.isupper()  # 大文字はそのまま英数で
 
     def on_key(self, vk, mods, explicit_ch=None):
         if not self.wants(vk, mods, explicit_ch):

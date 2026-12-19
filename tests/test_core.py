@@ -253,25 +253,24 @@ class EngineTest(unittest.TestCase):
         self.app.key(0xF3)
         self.assertEqual((self.app.doc, self.app.comp), ("か", ""))
 
-    def test_ctrl_and_numpad_pass_through(self):
+    def test_ctrl_and_capitals_pass_through(self):
         self.assertFalse(self.app.key(ord("C"), engine_mod.CTRL))
+        self.assertFalse(self.app.key(ord("A"), engine_mod.SHIFT))  # 大文字はそのまま(半角)
         self.assertFalse(self.app.key(0x61))  # テンキーの 1 もそのまま
 
-    def test_letters_are_full_width_with_half_width_second(self):
-        self.assertTrue(self.app.key(ord("A"), engine_mod.SHIFT))  # 大文字も入力に入る(全角)
-        self.app.key(ord("B"), engine_mod.SHIFT)
-        self.assertEqual(self.app.comp, "ＡＢ")
-        self.app.key(0x20)
-        self.app.wait()
-        self.app.apply(self.e.handle("1:1", "STATE"))
-        self.assertEqual(self.e.segments[0].cands[:2], ["ＡＢ", "AB"])
-        self.app.key(0x0D)
-        self.assertEqual(self.app.doc, "ＡＢ")
-
-    def test_capital_inside_kana_is_full_width(self):
+    def test_capital_inside_kana_stays_half_width(self):
         self.app.type("tesuto")
         self.app.key(ord("A"), engine_mod.SHIFT)
-        self.assertEqual(self.app.comp, "てすとＡ")
+        self.assertEqual(self.app.comp, "てすとA")
+
+    def test_typed_romaji_is_shown_full_width(self):
+        # 打ちかけのローマ字は、確定したときと同じ全角で見せる(にゅうりょくちゅうのy → ｙ)
+        self.app.type("nyuuryokuy")
+        self.assertEqual(self.app.comp, "にゅうりょくｙ")
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "にゅうりょくｙ")
+        self.app.type("pdf")
+        self.assertEqual(self.app.comp, "ｐｄｆ")
 
     def test_digits_and_symbols_are_composed(self):
         self.app.type("10~20")
