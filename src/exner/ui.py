@@ -534,6 +534,22 @@ class SettingsWindow:
             self.pill(cx + cw, cy, "消去…", self.clear_learned)
             return cy + 26
         y = self.card(x, y, w, [learned])
+        y = self.label(x, y + 14, "更新")
+        app = self.app
+
+        def status(cx, cy, cw):
+            info = getattr(app, "update_info", None)
+            msg = getattr(app, "update_state", "") or (f"新しい版 {info['version']} があります" if info
+                                                       else f"いまの版は {__version__} です")
+            self.text(cx, cy + 13, msg, 12 if info else 11, INK if info else self.SUB, anchor="w", width=cw - 110)
+            if info:
+                self.pill(cx + cw, cy, "更新する", app.install_update, primary=True)
+            else:
+                self.pill(cx + cw, cy, "今すぐ確かめる", lambda: app.maybe_check_update(force=True))
+            return cy + 26
+        y = self.card(x, y, w, [self.srow("更新を自動で確かめる",
+                                          "1 日 1 回、新しい版があるかを確かめます。入力した文章・辞書・設定は送りません。",
+                                          st["update_check"], flip("update_check")), status])
         from .config import DEFAULTS
         if "history_enabled" in DEFAULTS:  # 変換の記録(開発用)。公開版から外したら出ない
             y = self.label(x, y + 14, "記録（開発用）")
