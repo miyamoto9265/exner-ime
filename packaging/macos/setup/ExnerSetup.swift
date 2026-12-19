@@ -384,12 +384,12 @@ final class SetupController: NSObject, NSWindowDelegate {
 
     // インストール中: 回る輪と進み具合
     func buildRun() {
-        loader.frame.origin = NSPoint(x: (Self.W - LoaderView.W) / 2, y: 6)
+        loader.frame.origin = NSPoint(x: (Self.W - LoaderView.W) / 2, y: 46)
         run.addSubview(loader)
         let title = Theme.label("インストール中", size: 15, bold: true)
-        title.frame = NSRect(x: 0, y: 186, width: Self.W, height: 22)
+        title.frame = NSRect(x: 0, y: 226, width: Self.W, height: 22)
         run.addSubview(title)
-        let track = NSView(frame: NSRect(x: 110, y: 222, width: 220, height: 4))
+        let track = NSView(frame: NSRect(x: 110, y: 262, width: 220, height: 4))
         track.wantsLayer = true
         track.layer?.backgroundColor = Theme.track.cgColor
         track.layer?.cornerRadius = 2
@@ -401,7 +401,7 @@ final class SetupController: NSObject, NSWindowDelegate {
         g.mask = bar
         track.layer?.addSublayer(g)
         run.addSubview(track)
-        runNote.frame = NSRect(x: 0, y: 236, width: Self.W, height: 18)
+        runNote.frame = NSRect(x: 0, y: 276, width: Self.W, height: 18)
         run.addSubview(runNote)
     }
 
@@ -525,28 +525,40 @@ final class SetupController: NSObject, NSWindowDelegate {
     }
 
     /// 入力ソースとして登録し、有効になったかを見る。macOS が有効にさせてくれないときは設定で足してもらう
+    /// 有効かどうかは「有効な入力ソースの一覧」(TISCreateInputSourceList の includeAllInstalled = false) に入っているかで見る。
+    /// kTISPropertyInputSourceIsEnabled は追加される前から true を返すことがある (macOS 27 で確認) ので使わない
     func registerAndCheck() {
         let app = URL(fileURLWithPath: "/Library/Input Methods/ExnerIME.app")
         TISRegisterInputSource(app as CFURL)
-        var enabled = false
-        if let list = TISCreateInputSourceList(nil, true)?.takeRetainedValue() as? [TISInputSource] {
-            for src in list {
-                guard let raw = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) else { continue }
+        let prefix = "jp.exner.inputmethod.ExnerIME"
+        func ids(_ all: Bool) -> [(TISInputSource, String)] {
+            guard let list = TISCreateInputSourceList(nil, all)?.takeRetainedValue() as? [TISInputSource] else { return [] }
+            return list.compactMap { src in
+                guard let raw = TISGetInputSourceProperty(src, kTISPropertyInputSourceID) else { return nil }
                 let sid = Unmanaged<CFString>.fromOpaque(raw).takeUnretainedValue() as String
-                guard sid.hasPrefix("jp.exner.inputmethod.ExnerIME") else { continue }
-                TISEnableInputSource(src)
-                if let e = TISGetInputSourceProperty(src, kTISPropertyInputSourceIsEnabled),
-                   CFBooleanGetValue(Unmanaged<CFBoolean>.fromOpaque(e).takeUnretainedValue()) { enabled = true }
+                return sid.hasPrefix(prefix) ? (src, sid) : nil
             }
         }
+        for (src, _) in ids(true) { TISEnableInputSource(src) }
+        let enabled = ids(false).contains { $0.1 == prefix + ".Japanese" }
         needsAddInSettings = !enabled
         if needsAddInSettings {
-            doneNote.stringValue = "最後に、キーボードの設定の「入力ソース」→「編集…」→「＋」→「日本語」から Exner IME を追加してください。"
+            setDoneNote("最後に、キーボードの設定の「入力ソース」→「編集…」→「＋」→「日本語」から Exner IME を追加してください。")
             doneButton.title = "設定を開く"
         } else {
-            doneNote.stringValue = "Control ＋ Space で入力方法を切り替えて、\nExner IME を選んでください。"
+            setDoneNote("Control ＋ Space で入力方法を切り替えて、\nExner IME を選んでください。")
             doneButton.title = "はじめる"
         }
+    }
+
+    /// 終わりの画面の説明。行の高さは Windows 版と同じ 18
+    func setDoneNote(_ text: String) {
+        let ps = NSMutableParagraphStyle()
+        ps.alignment = .center
+        ps.minimumLineHeight = 18
+        ps.maximumLineHeight = 18
+        doneNote.attributedStringValue = NSAttributedString(string: text, attributes: [
+            .font: doneNote.font ?? Theme.font(11.5), .foregroundColor: Theme.ink, .paragraphStyle: ps])
     }
 
     func finish() {
