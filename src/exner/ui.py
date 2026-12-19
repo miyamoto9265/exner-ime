@@ -83,11 +83,13 @@ class CandidateWindow:
     """
 
     W, ROW, PAD_TOP, PAD_BOTTOM, MARGIN, INSET, NUM_W, GAP, RIGHT = 104, 22, 4, 5, 2.5, 4, 14, 5, 5
+    ZOOM = 1.35  # 窓全体の大きさ(上の数字は 1 倍のときの px)。1.0 では小さすぎた
 
     def __init__(self, root, on_settings=None):
         self.root = root
         self.on_settings = on_settings
-        self.s = root.winfo_fpixels("1i") / 96  # 画面の拡大率
+        self.base = root.winfo_fpixels("1i") / 96  # メインのモニターの拡大率
+        self.s = self.base * self.ZOOM  # 画面の拡大率 × 窓の大きさ。出すモニターに合わせて render で変える
         self.win = tk.Toplevel(root, bg=LINE)
         self.hwnd = win32.make_floating(self.win, click_through=False)
         body = tk.Frame(self.win, bg="#ffffff")
@@ -96,15 +98,19 @@ class CandidateWindow:
         self.seg_labels = []
         self.canvas = tk.Canvas(body, bg="#ffffff", highlightthickness=0, bd=0)
         self.canvas.pack()
+        self.set_scale(self.s)
+        self.text_x = 0
+        self.visible, self.anchor = False, None
+
+    def set_scale(self, s):
+        self.s = s
         self.fonts = {
             "text": (FONT, -self.px(14)),
             "emoji": (EMOJI_FONT, -self.px(13)),
-            "num": (NUM_FONT, -self.px(9.5), "bold"),
+            "num": (NUM_FONT, -self.px(11), "bold"),
             "small": (FONT, -self.px(8.5)),
         }
         self.images = {}  # 作った画像を覚えておく(大きさごと)
-        self.text_x = 0
-        self.visible, self.anchor = False, None
 
     def px(self, v):
         return max(1, int(round(v * self.s)))
@@ -160,14 +166,22 @@ class CandidateWindow:
         else:
             self.segs.pack_forget()
 
+        # 入力中の文字があるモニターの作業領域と拡大率に合わせる(マルチディスプレイ)
+        area, scale = win32.monitor_at(x, top + h)
+        if area is None:
+            area = (0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight())
+        s = (scale or self.base) * self.ZOOM
+        if abs(s - self.s) > 1e-3:
+            self.set_scale(s)
         self.draw(view)
         self.win.update_idletasks()
         w, wh = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        L, T, R, B = area
         # 候補の文字が入力中の文字の真下に来るよう、色の線と番号の分だけ左に出す
-        px, py = min(max(0, x - self.text_x - 1), sw - w), top + h + 4
-        if py + wh > sh - 8:
-            py = max(0, top - wh - 4)
+        px = min(max(L, x - self.text_x - 1), R - w)
+        py = top + h + 4  # 下に入りきらなければ入力中の文字の上に出す
+        if py + wh > B:
+            py = max(T, top - wh - 4)
         self.win.geometry(f"{w}x{wh}+{px}+{py}")
         win32.place(self.hwnd, px, py, w, wh)
         self.visible = True
@@ -181,7 +195,7 @@ class CandidateWindow:
         x_text = self.MARGIN + self.INSET + self.NUM_W + self.GAP
         self.text_x = P(x_text)
         # 幅は 104。長い候補や説明があるときだけ広げる
-        need = max([0] + [measure(cand) + (P(10) if ai else 0) + (small(desc) + P(12) if desc else 0)
+        need = max([0] + [measure(cand) + (P(14) if ai else 0) + (small(desc) + P(12) if desc else 0)
                           for _, cand, _, ai, desc in cands])
         w = max(P(self.W), P(x_text) + need + P(self.RIGHT + self.MARGIN))
         rh, y = P(self.ROW), P(self.PAD_TOP)
@@ -194,12 +208,13 @@ class CandidateWindow:
                           fill=ACCENT if selected else SUBTLE)
             emoji = any(ord(ch) >= 0x1F000 or 0x2600 <= ord(ch) <= 0x27BF or ch == "\ufe0f" for ch in cand)
             c.create_text(P(x_text), mid, text=cand, anchor="w", font=F["emoji" if emoji else "text"], fill=INK)
-            if ai_pick:  # Exner LM が上に上げた候補: 文字の後ろに緑の小さな点
-                dx, r = P(x_text) + measure(cand) + P(5), self.s * 2
-                c.create_oval(dx, mid - r, dx + 2 * r, mid + r, fill=ACCENT, outline="")
+            right = w - P(self.MARGIN + self.RIGHT)
+            if ai_pick:  # Exner LM が上に上げた候補: 行の右端、上下のまん中に緑の小さな点
+                r = self.s * 2
+                c.create_oval(right - 2 * r, mid - r, right, mid + r, fill=ACCENT, outline="")
+                right -= 2 * r + P(6)
             if desc:
-                c.create_text(w - P(self.MARGIN + self.RIGHT), mid, text=desc, anchor="e", font=F["small"],
-                              fill=SUBTLE)
+                c.create_text(right, mid, text=desc, anchor="e", font=F["small"], fill=SUBTLE)
             y += rh
         # 下の帯: 線、左にロゴの輪(押すと設定)、右に頁
         y += P(4)
@@ -222,10 +237,12 @@ class CandidateWindow:
 class ModeFlash:
     """オン/オフを切り替えたとき、入力位置のそばに「あ」「A」を一瞬だけ出す。
 
-    24 角(100% のとき)の角丸の板。日本語はロゴのグラデーション、英字は灰色。角の外は透明にする。
+    24 角(100% のとき)の白い角丸の板に細い縁。日本語は縁がロゴのグラデーションで「あ」が緑、英字は縁も文字も灰色。
+    ほかの IME のように控えめに(2026-12-20 ユーザー「彩度高めの緑が毎回出るのはうざい、白ベースの輪郭緑で」)。
+    角の外は透明にする(外の縁はにじませると透明色が混ざるので、にじみは内側の縁だけ)。
     """
 
-    KEY, OFF = "#ff00fe", "#5b616b"  # 透明にする色、英字のときの灰色
+    KEY, OFF, OFF_LINE, ON_TEXT = "#ff00fe", "#5b616b", "#c3c8cf", "#2a9877"  # 透明、英字の文字、英字の縁、あ
 
     def __init__(self, root):
         self.root = root
@@ -240,25 +257,51 @@ class ModeFlash:
         self.canvas = tk.Canvas(self.win, width=self.size, height=self.size, bg=self.KEY, highlightthickness=0, bd=0)
         self.canvas.pack()
         n, r = self.size, self.size * 0.23
-        on = _shape(n, n, [(_in_round_rect(0, 0, n, n, r), lambda x, y: _brand_at((x + y) / (2 * n)))], self.KEY, n=1)
-        off = _shape(n, n, [(_in_round_rect(0, 0, n, n, r), lambda x, y: _rgb(self.OFF))], self.KEY, n=1)
+        on = self.tile(n, r, s, lambda x, y: _brand_at((x + y) / (2 * n)))
+        off = self.tile(n, r, s, lambda x, y: _rgb(self.OFF_LINE))
         self.tiles = {True: tk.PhotoImage(data=on), False: tk.PhotoImage(data=off)}
         self.font = (FONT, -int(round(15 * s)), "bold")
         self.timer = None
+
+    def tile(self, n, r, s, line):
+        """白い角丸に太さ 1.5 (100% のとき) の縁。"""
+        bw = max(1.0, 1.5 * s)
+        outer, inner = _in_round_rect(0, 0, n, n, r), _in_round_rect(bw, bw, n - bw, n - bw, max(0.0, r - bw))
+        key, white, k = _rgb(self.KEY), (255, 255, 255), 4
+        offs = [(i + 0.5) / k for i in range(k)]
+
+        def pixel(x, y):
+            if not outer(x + 0.5, y + 0.5):
+                return key
+            acc = [0.0, 0.0, 0.0]
+            for dy in offs:
+                for dx in offs:
+                    col = white if inner(x + dx, y + dy) else line(x + dx, y + dy)
+                    for i in range(3):
+                        acc[i] += col[i]
+            return [v / (k * k) for v in acc]
+        return _png(n, n, pixel)
 
     def show(self, enabled, rect=None):
         c, n = self.canvas, self.size
         c.delete("all")
         c.create_image(0, 0, anchor="nw", image=self.tiles[bool(enabled)])
-        c.create_text(n / 2, n / 2, text="あ" if enabled else "A", font=self.font, fill="#ffffff")
+        c.create_text(n / 2, n / 2, text="あ" if enabled else "A", font=self.font,
+                      fill=self.ON_TEXT if enabled else self.OFF)
         self.win.update_idletasks()
         if rect:
             x, top, h = rect[0], rect[1], rect[3] - rect[1]
         else:
             x, top, h = win32.caret_rect()
         w, wh = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        self.win.geometry(f"{w}x{wh}+{x}+{top + h + 6}")
-        win32.place(self.hwnd, x, top + h + 6, w, wh)
+        area, _ = win32.monitor_at(x, top + h)
+        y = top + h + 6
+        if area:  # 入力中の文字があるモニターの中に収める
+            x = min(max(area[0], x), area[2] - w)
+            if y + wh > area[3]:
+                y = max(area[1], top - wh - 6)
+        self.win.geometry(f"{w}x{wh}+{x}+{y}")
+        win32.place(self.hwnd, x, y, w, wh)
         if self.timer:
             self.root.after_cancel(self.timer)
         self.timer = self.root.after(700, lambda: win32.hide(self.hwnd))

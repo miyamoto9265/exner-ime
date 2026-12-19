@@ -222,6 +222,11 @@ class Engine:
                 eat = self.on_key(vk, mods, ch)
                 self.after_key(client, vk, mods)
                 return self.state(eat)
+            if cmd == "MODE":  # 日本語入力がオンか(入力方式が Windows のタスクバーの「あ/A」に知らせる)
+                return "1" if self.enabled else "0"
+            if cmd == "SETMODE":  # タスクバーの「あ/A」を押されたなど、Windows の側でオン/オフが変わった
+                self.set_enabled(parts[1:2] == ["1"])
+                return "OK"
             if cmd == "STATE":
                 return self.state(True) if client == self.client else "0\t\t"
             if cmd == "RECT":
@@ -319,7 +324,7 @@ class Engine:
         if vk == VK_F9:
             return True
         ch = self.char_of(vk, mods, explicit_ch)
-        return ch is not None  # 大文字も入力に入れる(全角。変換で半角も選べる)
+        return ch is not None and not ch.isupper()  # 大文字はそのまま英数で
 
     def on_key(self, vk, mods, explicit_ch=None):
         if not self.wants(vk, mods, explicit_ch):

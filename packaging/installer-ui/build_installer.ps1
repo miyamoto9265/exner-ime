@@ -21,7 +21,8 @@ $v4 = ($Version -replace '[^0-9.]', '') + ".0"
 using System.Reflection;
 [assembly: AssemblyTitle("Exner IME セットアップ")]
 [assembly: AssemblyProduct("Exner IME")]
-[assembly: AssemblyCompany("Exner IME")]
+[assembly: AssemblyCompany("xoughn")]
+[assembly: AssemblyCopyright("(c) 2026 xoughn")]
 [assembly: AssemblyVersion("$v4")]
 [assembly: AssemblyFileVersion("$v4")]
 [assembly: AssemblyInformationalVersion("$Version")]
