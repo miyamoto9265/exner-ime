@@ -70,8 +70,11 @@ def _map_key(keyval, state):
     if keyval in _KEYVAL_TO_VK:
         return _KEYVAL_TO_VK[keyval], mods, ""
 
-    cp = IBus.keyval_to_unicode(keyval)
-    ch = chr(cp) if cp and 0x20 < cp <= 0x7E else ""
+    raw = IBus.keyval_to_unicode(keyval)
+    cp = ord(raw) if isinstance(raw, str) and len(raw) == 1 else (raw if isinstance(raw, int) else 0)
+    if cp == 0xA5:  # JIS キーボードの ¥ キー
+        return 0xBA, mods, "\\"
+    ch = chr(cp) if 0x20 < cp <= 0x7E else ""
     if "a" <= ch <= "z" or "A" <= ch <= "Z":
         return ord(ch.upper()), mods, ch
     if "0" <= ch <= "9":
@@ -104,11 +107,39 @@ class ExnerIBusEngine(IBus.Engine):
         self.core = Engine(
             cls._shared_converter,
             cls._shared_settings,
-            on_change=lambda what: None,
+            on_change=lambda what: self._refresh_props() if what == "mode" else None,
             push=self._on_async_push,
             history=cls._shared_history,
         )
         self.lookup = IBus.LookupTable.new(PAGE_SIZE, 0, True, True)
+        self.props = IBus.PropList()
+        self._init_props()
+
+    def _init_props(self):
+        s = self._shared_settings
+        self.prop_ai = IBus.Property.new(
+            "exner.ai", IBus.PropType.TOGGLE,
+            IBus.Text.new_from_string("AI 変換 (F9)"), None,
+            IBus.Text.new_from_string("文脈を使った AI 変換のオン/オフ"),
+            True, True,
+            IBus.PropState.CHECKED if s["ai_enabled"] else IBus.PropState.UNCHECKED, None,
+        )
+        self.prop_live = IBus.Property.new(
+            "exner.live", IBus.PropType.TOGGLE,
+            IBus.Text.new_from_string("ライブ変換（試作）"), None,
+            IBus.Text.new_from_string("入力と同時に自動変換するモード"),
+            True, True,
+            IBus.PropState.CHECKED if s["live_conversion"] else IBus.PropState.UNCHECKED, None,
+        )
+        self.props.append(self.prop_ai)
+        self.props.append(self.prop_live)
+
+    def _refresh_props(self):
+        s = self._shared_settings
+        self.prop_ai.set_state(IBus.PropState.CHECKED if s["ai_enabled"] else IBus.PropState.UNCHECKED)
+        self.prop_live.set_state(IBus.PropState.CHECKED if s["live_conversion"] else IBus.PropState.UNCHECKED)
+        self.update_property(self.prop_ai)
+        self.update_property(self.prop_live)
 
     @staticmethod
     def _load_models():
@@ -117,11 +148,24 @@ class ExnerIBusEngine(IBus.Engine):
 
     def do_enable(self):
         self.set_capabilities(IBus.Capabilite.PREEDIT_TEXT | IBus.Capabilite.LOOKUP_TABLE | IBus.Capabilite.SURROUNDING_TEXT)
+        self.register_properties(self.props)
         self.get_surrounding_text()
 
     def do_focus_in(self):
+        self.register_properties(self.props)
+        self._refresh_props()
         self.get_surrounding_text()
         self._sync_ui("")
+
+    def do_property_activate(self, prop_name, prop_state):
+        s = self._shared_settings
+        checked = (prop_state == IBus.PropState.CHECKED)
+        if prop_name == "exner.ai":
+            s["ai_enabled"] = checked
+            self._refresh_props()
+        elif prop_name == "exner.live":
+            s["live_conversion"] = checked
+            self._refresh_props()
 
     def do_focus_out(self):
         self.core.handle(self.client_id, "FOCUS")

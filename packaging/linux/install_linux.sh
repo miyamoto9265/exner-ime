@@ -3,22 +3,30 @@
 # システムの Python パッケージは汚さず、~/.local/share/exner-ime/venv (--system-site-packages で python3-gi を共有) に導入する。
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 SHARE_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/exner-ime"
 VENV_DIR="$SHARE_DIR/venv"
 LIBEXEC_DIR="$SHARE_DIR/libexec"
 IBUS_COMP_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/ibus/component"
 
 echo "==> 1. IBus / PyGObject の確認"
-python3 -c "import gi; gi.require_version('IBus', '1.0'); from gi.repository import IBus" 2>/dev/null || {
+PY_BIN=""
+for cand in /usr/bin/python3 python3; do
+  if command -v "$cand" >/dev/null 2>&1 && "$cand" -c "import gi; gi.require_version('IBus', '1.0'); from gi.repository import IBus" 2>/dev/null; then
+    PY_BIN="$cand"
+    break
+  fi
+done
+if [[ -z "$PY_BIN" ]]; then
   echo "エラー: python3-gi または gir1.2-ibus-1.0 が見つかりません。" >&2
   echo "Ubuntu/Debian の場合: sudo apt-get install -y ibus python3-gi python3-venv gir1.2-ibus-1.0" >&2
   exit 1
-}
+fi
+echo "    使用する Python: $("$PY_BIN" --version) ($PY_BIN)"
 
 echo "==> 2. 仮想環境と依存パッケージの導入 ($VENV_DIR)"
 mkdir -p "$SHARE_DIR" "$LIBEXEC_DIR" "$IBUS_COMP_DIR" "$SHARE_DIR/models/exner-lm"
-python3 -m venv --system-site-packages "$VENV_DIR"
+"$PY_BIN" -m venv --system-site-packages "$VENV_DIR"
 "$VENV_DIR/bin/pip" install --upgrade pip
 "$VENV_DIR/bin/pip" install "mozcpy==0.3.0" "mecab-python3>=1.0.9" "numpy>=2.0" "onnxruntime>=1.20.1" "tokenizers>=0.21.0" "sentencepiece>=0.2.0"
 
@@ -46,9 +54,9 @@ sed -e "s|__EXNER_LIBEXEC__|$LIBEXEC_DIR|g" \
 
 # システム全体 (/usr/share/ibus/component) を参照するディストリビューション向けの案内
 echo "==> 4. IBus キャッシュの更新"
-if command -v ibus >/dev/null 2>&1; then
-  ibus write-cache || true
-  ibus restart || true
+if [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] && command -v ibus >/dev/null 2>&1; then
+  ibus write-cache 2>/dev/null || true
+  ibus restart 2>/dev/null || true
 fi
 
 cat <<EOF

@@ -9,15 +9,21 @@ import InputMethodKit
 
 final class EngineSocket {
     static let shared = EngineSocket()
-    private let supportDir: String = {
+    let supportDir: String = {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return "\(home)/Library/Application Support/ExnerIME"
     }()
     var socketPath: String { "\(supportDir)/exner.sock" }
 
+    private let lock = NSLock()
+    private var persistentFD: Int32 = -1
+
     private func connectFD() -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         if fd < 0 { return -1 }
+        var one: Int32 = 1
+        _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
         let bytes = Array(socketPath.utf8CString)
@@ -40,40 +46,44 @@ final class EngineSocket {
         return fd
     }
 
-    private func ensureDaemon() {
+    private func ensureDaemonConnected() -> Int32 {
+        if persistentFD >= 0 {
+            return persistentFD
+        }
         var fd = connectFD()
         if fd >= 0 {
-            close(fd)
-            return
+            persistentFD = fd
+            return fd
         }
         let launcher = "\(supportDir)/libexec/exner-daemon"
-        guard FileManager.default.isExecutableFile(atPath: launcher) else { return }
+        guard FileManager.default.isExecutableFile(atPath: launcher) else { return -1 }
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: launcher)
         proc.standardOutput = FileHandle.nullDevice
         proc.standardError = FileHandle.nullDevice
         try? proc.run()
-        for _ in 0..<25 {
+        // 初回起動時(MeCab / Mozc 辞書の読み込み)は 1〜2 秒かかることがあるため最大 3 秒待つ
+        for _ in 0..<50 {
             usleep(60_000)
             fd = connectFD()
             if fd >= 0 {
-                close(fd)
-                return
+                persistentFD = fd
+                return fd
             }
+        }
+        return -1
+    }
+
+    private func dropConnection() {
+        if persistentFD >= 0 {
+            close(persistentFD)
+            persistentFD = -1
         }
     }
 
-    func request(clientID: String, line: String) -> String? {
-        var fd = connectFD()
-        if fd < 0 {
-            ensureDaemon()
-            fd = connectFD()
-        }
-        if fd < 0 { return nil }
-        defer { close(fd) }
-
+    private func sendTwoLines(fd: Int32, clientID: String, line: String) -> String? {
         let payload = "CLIENT\t\(clientID)\n\(line)\n"
-        let ok = payload.withCString { ptr -> Bool in
+        let wrote = payload.withCString { ptr -> Bool in
             let total = strlen(ptr)
             var sent = 0
             while sent < total {
@@ -83,16 +93,16 @@ final class EngineSocket {
             }
             return true
         }
-        if !ok { return nil }
+        if !wrote { return nil }
 
         var data = Data()
         var buf = [UInt8](repeating: 0, count: 4096)
         var newlines = 0
         while newlines < 2 {
             let n = read(fd, &buf, buf.count)
-            if n <= 0 { break }
-            for i in 0..<n {
-                if buf[i] == 0x0A { newlines += 1 }
+            if n <= 0 { return nil }
+            for i in 0..<n where buf[i] == 0x0A {
+                newlines += 1
             }
             data.append(buf, count: n)
         }
@@ -100,15 +110,39 @@ final class EngineSocket {
         let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
         return lines.count >= 2 ? String(lines[1]) : nil
     }
+
+    func request(clientID: String, line: String) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+
+        for attempt in 0..<2 {
+            let fd = ensureDaemonConnected()
+            if fd < 0 { return nil }
+            if let resp = sendTwoLines(fd: fd, clientID: clientID, line: line) {
+                return resp
+            }
+            // デーモン再起動などで切断されていた場合は 1 回だけ再接続してやり直す
+            dropConnection()
+            if attempt == 1 { return nil }
+        }
+        return nil
+    }
 }
 
-// MARK: - フォーカスを奪わない候補ウィンドウ (NSPanel)
+// MARK: - ペイロード定義
 
 struct ViewPayload: Decodable {
     let note: String
     let page: String?
     let segs: [[AnyDecodable]]
     let cands: [[AnyDecodable]]
+}
+
+struct InfoPayload: Decodable {
+    let model: String
+    let ai_enabled: Bool
+    let live_conversion: Bool
+    let support_dir: String
 }
 
 struct AnyDecodable: Decodable {
@@ -130,39 +164,129 @@ struct AnyDecodable: Decodable {
     }
 }
 
+// MARK: - フォーカスを奪わない候補ウィンドウ (Exner 1.0 ブランドデザイン NSPanel)
+
+private final class CandidateRowView: NSView {
+    private let selected: Bool
+    private let aiPick: Bool
+
+    init(num: Int, cand: String, selected: Bool, aiPick: Bool, desc: String) {
+        self.selected = selected
+        self.aiPick = aiPick
+        super.init(frame: .zero)
+        wantsLayer = true
+
+        let numLabel = NSTextField(labelWithString: "\(num)")
+        numLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        numLabel.textColor = NSColor(calibratedRed: 0.54, green: 0.56, blue: 0.60, alpha: 1.0) // #8a9099
+        numLabel.alignment = .right
+
+        let candLabel = NSTextField(labelWithString: cand)
+        candLabel.font = NSFont.systemFont(ofSize: 13.5, weight: selected ? .medium : .regular)
+        candLabel.textColor = NSColor(calibratedRed: 0.086, green: 0.094, blue: 0.114, alpha: 1.0) // #16181d
+
+        let row = NSStackView(views: [numLabel, candLabel])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 6
+        row.edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: aiPick ? 16 : 10)
+        row.translatesAutoresizingMaskIntoConstraints = false
+
+        NSLayoutConstraint.activate([
+            numLabel.widthAnchor.constraint(equalToConstant: 14),
+        ])
+
+        if !desc.isEmpty {
+            let descLabel = NSTextField(labelWithString: desc)
+            descLabel.font = NSFont.systemFont(ofSize: 11)
+            descLabel.textColor = NSColor(calibratedRed: 0.54, green: 0.56, blue: 0.60, alpha: 1.0)
+            row.addArrangedSubview(descLabel)
+        }
+
+        addSubview(row)
+        NSLayoutConstraint.activate([
+            row.leadingAnchor.constraint(equalTo: leadingAnchor),
+            row.trailingAnchor.constraint(equalTo: trailingAnchor),
+            row.topAnchor.constraint(equalTo: topAnchor),
+            row.bottomAnchor.constraint(equalTo: bottomAnchor),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 23),
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        if selected {
+            // #e7f6ef 淡い緑の選択ピル + #3eb48e 左アクセント縦バー
+            let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 0.5), xRadius: 5, yRadius: 5)
+            NSColor(calibratedRed: 0.906, green: 0.965, blue: 0.937, alpha: 1.0).setFill()
+            pill.fill()
+
+            let barH = bounds.height * 0.72
+            let barRect = NSRect(x: 2, y: (bounds.height - barH) / 2.0, width: 3.0, height: barH)
+            let bar = NSBezierPath(roundedRect: barRect, xRadius: 1.5, yRadius: 1.5)
+            NSColor(calibratedRed: 0.243, green: 0.706, blue: 0.557, alpha: 1.0).setFill()
+            bar.fill()
+        }
+        if aiPick {
+            // Exner LM が先頭に引き上げた候補を示す緑の小点(直径 4.5)
+            let d: CGFloat = 4.5
+            let dotRect = NSRect(x: bounds.maxX - d - 6, y: (bounds.height - d) / 2.0, width: d, height: d)
+            let dot = NSBezierPath(ovalIn: dotRect)
+            NSColor(calibratedRed: 0.243, green: 0.706, blue: 0.557, alpha: 1.0).setFill()
+            dot.fill()
+        }
+    }
+}
+
 final class CandidatePanel: NSPanel {
     static let shared = CandidatePanel()
+    private let card = NSView()
     private let stack = NSStackView()
 
     private init() {
         super.init(
-            contentRect: NSRect(x: 0, y: 0, width: 220, height: 120),
+            contentRect: NSRect(x: 0, y: 0, width: 180, height: 120),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: true
         )
         isFloatingPanel = true
         level = .popUpMenu
+        isOpaque = false
         hasShadow = true
-        backgroundColor = NSColor.windowBackgroundColor
+        backgroundColor = .clear
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
 
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor(calibratedWhite: 1.0, alpha: 0.98).cgColor
+        card.layer?.cornerRadius = 8
+        card.layer?.borderWidth = 1
+        card.layer?.borderColor = NSColor(calibratedRed: 0.894, green: 0.906, blue: 0.918, alpha: 1.0).cgColor // #e4e7ea
+
         stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 2
-        stack.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
-        contentView = stack
+        stack.alignment = .width
+        stack.spacing = 1.5
+        stack.edgeInsets = NSEdgeInsets(top: 5, left: 5, bottom: 5, right: 5)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+
+        card.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: card.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+        ])
+        contentView = card
     }
 
     func hidePanel() {
         orderOut(nil)
     }
 
-    func render(jsonText: String, caretRect: NSRect) {
-        guard let data = jsonText.data(using: .utf8),
-              jsonText != "null",
-              let view = try? JSONDecoder().decode(ViewPayload.self, from: data),
-              !view.cands.isEmpty else {
+    func render(view: ViewPayload?, caretRect: NSRect) {
+        guard let view = view, !view.cands.isEmpty else {
             hidePanel()
             return
         }
@@ -175,35 +299,29 @@ final class CandidatePanel: NSPanel {
             let selected = item[2].boolValue ?? false
             let aiPick = item[3].boolValue ?? false
             let desc = item[4].stringValue ?? ""
-
-            let row = NSTextField(labelWithString: "")
-            row.font = NSFont.systemFont(ofSize: 13)
-            var line = "\(num)  \(cand)"
-            if aiPick { line += " •" }
-            if !desc.isEmpty { line += "   \(desc)" }
-            row.stringValue = line
-            row.drawsBackground = true
-            row.backgroundColor = selected ? NSColor.selectedContentBackgroundColor.withAlphaComponent(0.22) : .clear
-            row.textColor = NSColor.labelColor
+            let row = CandidateRowView(num: num, cand: cand, selected: selected, aiPick: aiPick, desc: desc)
             stack.addArrangedSubview(row)
         }
 
         if let page = view.page, !page.isEmpty {
-            let footer = NSTextField(labelWithString: view.note.isEmpty ? page : "\(view.note)   \(page)")
-            footer.font = NSFont.systemFont(ofSize: 10)
-            footer.textColor = NSColor.secondaryLabelColor
+            let footer = NSTextField(labelWithString: page)
+            footer.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
+            footer.textColor = NSColor(calibratedRed: 0.54, green: 0.56, blue: 0.60, alpha: 1.0)
+            footer.alignment = .right
             stack.addArrangedSubview(footer)
         }
 
-        stack.layoutSubtreeIfNeeded()
+        card.layoutSubtreeIfNeeded()
         let size = stack.fittingSize
-        let w = max(size.width, 180)
-        let h = max(size.height, 36)
-        var x = caretRect.origin.x
+        let w = max(size.width, 124)
+        let h = max(size.height, 34)
+        // 候補本文の先頭が入力中の文字の真下にそろうように番号列の分(28pt)だけ左へずらす
+        var x = caretRect.origin.x - 28
         var y = caretRect.origin.y - h - 4
-        if let screen = NSScreen.main?.visibleFrame {
-            x = min(max(screen.minX, x), screen.maxX - w)
-            if y < screen.minY {
+        let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(caretRect.origin) }) ?? NSScreen.main
+        if let screen = targetScreen?.visibleFrame {
+            x = min(max(screen.minX + 4, x), screen.maxX - w - 4)
+            if y < screen.minY + 4 {
                 y = caretRect.maxY + 4
             }
         }
@@ -243,12 +361,14 @@ private func unescapeTSV(_ s: String) -> String {
 final class ExnerInputController: IMKInputController {
     private lazy var clientID: String = "mac:\(ObjectIdentifier(self).hashValue)"
     private var composing = false
+    private var pollGen: UInt64 = 0
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
     }
 
     override func deactivateServer(_ sender: Any!) {
+        pollGen &+= 1
         _ = EngineSocket.shared.request(clientID: clientID, line: "FOCUS")
         composing = false
         CandidatePanel.shared.hidePanel()
@@ -256,10 +376,61 @@ final class ExnerInputController: IMKInputController {
     }
 
     override func commitComposition(_ sender: Any!) {
+        pollGen &+= 1
         _ = EngineSocket.shared.request(clientID: clientID, line: "ENDED")
         composing = false
         CandidatePanel.shared.hidePanel()
         super.commitComposition(sender)
+    }
+
+    // メニューバーの入力メニュー項目(モデル確認・AI 切り替え・ライブ変換切り替え・設定フォルダー)
+    override func menu() -> NSMenu! {
+        let m = NSMenu(title: "Exner IME")
+        var modelName = "未接続"
+        var aiOn = true
+        var liveOn = false
+        if let raw = EngineSocket.shared.request(clientID: clientID, line: "INFO"),
+           let data = raw.data(using: .utf8),
+           let info = try? JSONDecoder().decode(InfoPayload.self, from: data) {
+            modelName = info.model
+            aiOn = info.ai_enabled
+            liveOn = info.live_conversion
+        }
+
+        let modelItem = NSMenuItem(title: "モデル: \(modelName)", action: nil, keyEquivalent: "")
+        modelItem.isEnabled = false
+        m.addItem(modelItem)
+        m.addItem(.separator())
+
+        let aiItem = NSMenuItem(title: "AI 変換 (F9)", action: #selector(toggleAI(_:)), keyEquivalent: "")
+        aiItem.target = self
+        aiItem.state = aiOn ? .on : .off
+        m.addItem(aiItem)
+
+        let liveItem = NSMenuItem(title: "ライブ変換（試作）", action: #selector(toggleLive(_:)), keyEquivalent: "")
+        liveItem.target = self
+        liveItem.state = liveOn ? .on : .off
+        m.addItem(liveItem)
+
+        m.addItem(.separator())
+        let openItem = NSMenuItem(title: "モデル・設定フォルダーを開く…", action: #selector(openSupportDir(_:)), keyEquivalent: "")
+        openItem.target = self
+        m.addItem(openItem)
+        return m
+    }
+
+    @objc func toggleAI(_ sender: Any?) {
+        _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_AI")
+    }
+
+    @objc func toggleLive(_ sender: Any?) {
+        _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_LIVE")
+    }
+
+    @objc func openSupportDir(_ sender: Any?) {
+        let url = URL(fileURLWithPath: EngineSocket.shared.supportDir, isDirectory: true)
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(url)
     }
 
     private func mapKey(_ event: NSEvent) -> (vk: Int, mods: Int, ch: String)? {
@@ -297,8 +468,14 @@ final class ExnerInputController: IMKInputController {
         default: break
         }
 
-        guard let chars = event.characters, let scalar = chars.unicodeScalars.first,
-              scalar.value > 0x20 && scalar.value <= 0x7E else {
+        guard let chars = event.characters, let scalar = chars.unicodeScalars.first else {
+            return nil
+        }
+        // Mac JIS キーボードの ¥ キー(U+00A5)は Engine の "\\" (→ 全角「￥」、変換で半角可)に渡す
+        if scalar.value == 0xA5 {
+            return (0xBA, mods, "\\")
+        }
+        guard scalar.value > 0x20 && scalar.value <= 0x7E else {
             return nil
         }
         let ch = String(scalar)
@@ -325,13 +502,16 @@ final class ExnerInputController: IMKInputController {
             return false
         }
 
+        pollGen &+= 1
+        let gen = pollGen
+
         // JIS 英数(-102) / かな(-104) は現在のモードを確認して必要時のみトグルを送る
         if mapped.vk == -102 || mapped.vk == -104 {
             let wantOn = (mapped.vk == -104)
             let curOn = (EngineSocket.shared.request(clientID: clientID, line: "MODE") == "1")
             if curOn != wantOn {
                 if let resp = EngineSocket.shared.request(clientID: clientID, line: "KEY\t243\t0\t\t") {
-                    applyResponse(resp, client: client)
+                    applyResponse(resp, client: client, gen: gen)
                 }
             }
             return true
@@ -342,11 +522,59 @@ final class ExnerInputController: IMKInputController {
         guard let resp = EngineSocket.shared.request(clientID: clientID, line: cmd) else {
             return false
         }
-        return applyResponse(resp, client: client)
+        return applyResponse(resp, client: client, gen: gen)
+    }
+
+    private func decodeView(_ raw: String?) -> ViewPayload? {
+        guard let raw = raw, raw != "null", let data = raw.data(using: .utf8) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(ViewPayload.self, from: data)
+    }
+
+    private func buildMarkedString(disp: String, view: ViewPayload?) -> (NSAttributedString, NSRange, Int) {
+        guard let view = view, !view.cands.isEmpty else {
+            let attr = NSAttributedString(
+                string: disp,
+                attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue]
+            )
+            return (attr, NSRange(location: disp.utf16.count, length: 0), 0)
+        }
+        if view.segs.isEmpty {
+            let attr = NSAttributedString(
+                string: disp,
+                attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue]
+            )
+            return (attr, NSRange(location: 0, length: disp.utf16.count), 0)
+        }
+        let mas = NSMutableAttributedString()
+        var focusStart = 0
+        var focusLen = 0
+        var offset = 0
+        for seg in view.segs where seg.count >= 2 {
+            let text = seg[0].stringValue ?? ""
+            let focused = seg[1].boolValue ?? false
+            let u16 = text.utf16.count
+            let style = focused ? NSUnderlineStyle.thick.rawValue : NSUnderlineStyle.single.rawValue
+            mas.append(NSAttributedString(string: text, attributes: [.underlineStyle: style]))
+            if focused {
+                focusStart = offset
+                focusLen = u16
+            }
+            offset += u16
+        }
+        if mas.length == 0 {
+            let attr = NSAttributedString(
+                string: disp,
+                attributes: [.underlineStyle: NSUnderlineStyle.thick.rawValue]
+            )
+            return (attr, NSRange(location: 0, length: disp.utf16.count), 0)
+        }
+        return (mas, NSRange(location: focusStart, length: focusLen), focusStart)
     }
 
     @discardableResult
-    private func applyResponse(_ resp: String, client: IMKTextInput) -> Bool {
+    private func applyResponse(_ resp: String, client: IMKTextInput, gen: UInt64, allowPoll: Bool = true) -> Bool {
         let parts = resp.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
         let eat = (parts.first == "1")
         let commit = parts.count > 1 ? unescapeTSV(parts[1]) : ""
@@ -357,33 +585,25 @@ final class ExnerInputController: IMKInputController {
         }
         if !disp.isEmpty {
             composing = true
-            let attr = NSAttributedString(
-                string: disp,
-                attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue]
-            )
+            let view = decodeView(EngineSocket.shared.request(clientID: clientID, line: "VIEW"))
+            let (marked, selRange, focusCharIdx) = buildMarkedString(disp: disp, view: view)
             client.setMarkedText(
-                attr,
-                selectionRange: NSRange(location: disp.utf16.count, length: 0),
+                marked,
+                selectionRange: selRange,
                 replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
             )
-            var rect = NSRect(x: 200, y: 200, width: 1, height: 18)
-            _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
-            if let viewJSON = EngineSocket.shared.request(clientID: clientID, line: "VIEW") {
-                CandidatePanel.shared.render(jsonText: viewJSON, caretRect: rect)
+            var rect = NSRect.zero
+            _ = client.attributes(forCharacterIndex: focusCharIdx, lineHeightRectangle: &rect)
+            if rect.origin == .zero && focusCharIdx > 0 {
+                _ = client.attributes(forCharacterIndex: 0, lineHeightRectangle: &rect)
             }
-            // Exner LM が非同期計算中の場合(waiting)、80ms 後に STATE を 1 回取りに行く
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
-                guard let self = self, self.composing else { return }
-                if let st = EngineSocket.shared.request(clientID: self.clientID, line: "STATE") {
-                    let sp = st.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
-                    let c2 = sp.count > 1 ? unescapeTSV(sp[1]) : ""
-                    let d2 = sp.count > 2 ? unescapeTSV(sp[2]) : ""
-                    if !c2.isEmpty || d2 != disp {
-                        self.applyResponse(st, client: client)
-                    } else if let vj = EngineSocket.shared.request(clientID: self.clientID, line: "VIEW") {
-                        CandidatePanel.shared.render(jsonText: vj, caretRect: rect)
-                    }
-                }
+            if rect.origin == .zero {
+                rect = NSRect(x: 200, y: 200, width: 1, height: 18)
+            }
+            CandidatePanel.shared.render(view: view, caretRect: rect)
+
+            if allowPoll, EngineSocket.shared.request(clientID: clientID, line: "PENDING") == "1" {
+                schedulePendingPoll(client: client, lastDisp: disp, gen: gen, remaining: 40)
             }
         } else {
             if composing {
@@ -398,10 +618,29 @@ final class ExnerInputController: IMKInputController {
         }
         return eat
     }
+
+    private func schedulePendingPoll(client: IMKTextInput, lastDisp: String, gen: UInt64, remaining: Int) {
+        guard remaining > 0 else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) { [weak self] in
+            guard let self = self, self.composing, self.pollGen == gen else { return }
+            guard let st = EngineSocket.shared.request(clientID: self.clientID, line: "STATE") else { return }
+            let sp = st.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+            let c2 = sp.count > 1 ? unescapeTSV(sp[1]) : ""
+            let d2 = sp.count > 2 ? unescapeTSV(sp[2]) : ""
+            let stillPending = (EngineSocket.shared.request(clientID: self.clientID, line: "PENDING") == "1")
+            if !c2.isEmpty || d2 != lastDisp || !stillPending {
+                self.applyResponse(st, client: client, gen: gen, allowPoll: false)
+            }
+            if stillPending && self.composing && self.pollGen == gen {
+                self.schedulePendingPoll(client: client, lastDisp: d2, gen: gen, remaining: remaining - 1)
+            }
+        }
+    }
 }
 
 // MARK: - エントリポイント
 
+signal(SIGPIPE, SIG_IGN)
 let app = NSApplication.shared
 let bundleID = Bundle.main.bundleIdentifier ?? "jp.exner.inputmethod.ExnerIME"
 let server = IMKServer(name: "ExnerIME_1_Connection", bundleIdentifier: bundleID)
