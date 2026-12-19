@@ -1,0 +1,11 @@
+#!/bin/sh
+set -e
+if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
+  # 同梱の Python が作ったコンパイル済みファイルなど、パッケージ外に残ったものを消す
+  rm -rf /usr/lib/exner-ime
+  if command -v ibus >/dev/null 2>&1; then
+    ibus write-cache --system >/dev/null 2>&1 || true
+  fi
+fi
+# ユーザーごとの設定・ユーザー辞書 (~/.local/share/exner-ime) は消さない
+exit 0

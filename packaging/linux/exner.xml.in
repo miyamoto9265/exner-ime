@@ -4,16 +4,16 @@
   <description>Exner IME Input Method</description>
   <exec>__EXNER_LIBEXEC__/exner-ibus-launcher --ibus</exec>
   <version>1.0.0</version>
-  <author>mymt</author>
+  <author>xoughn</author>
   <license>MIT</license>
-  <homepage>https://github.com/miyamoto9265/exner-ime</homepage>
+  <homepage>https://exner.jp</homepage>
   <textdomain>exner-ime</textdomain>
   <engines>
     <engine>
       <name>exner</name>
       <language>ja</language>
       <license>MIT</license>
-      <author>mymt</author>
+      <author>xoughn</author>
       <icon>__EXNER_ICON__</icon>
       <layout>default</layout>
       <longname>Exner IME</longname>

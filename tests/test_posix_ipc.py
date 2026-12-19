@@ -31,6 +31,10 @@ class PosixIPCTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.sock_path = os.path.join(self.tmp.name, "exner-test.sock")
         self.daemon = posix_ipc.HeadlessDaemon(socket_path=self.sock_path)
+        # 本人の設定ファイルを読み書きしない(切り替えのテストが本物の設定を変えてしまう)
+        from exner.config import DEFAULTS
+        self.daemon.settings.path = os.path.join(self.tmp.name, "settings.json")
+        self.daemon.settings.data = dict(DEFAULTS)
         self.daemon.settings["ai_enabled"] = False
         self.daemon.settings["live_conversion"] = False
         self.daemon.server.start()

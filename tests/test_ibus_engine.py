@@ -1,5 +1,6 @@
 import os
 import sys
+import tempfile
 import time
 import unittest
 
@@ -8,45 +9,78 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "src
 try:
     import gi
     gi.require_version("IBus", "1.0")
-    from gi.repository import IBus
+    from gi.repository import GLib, IBus
     HAS_IBUS = True
 except Exception:
     HAS_IBUS = False
 
 
+def _capture(eng):
+    got = {"commit": [], "preedit": [], "lookup": []}
+    eng.commit_text = lambda t: got["commit"].append(t.get_text())
+    eng.update_preedit_text_with_mode = lambda t, pos, vis, mode: got["preedit"].append((t.get_text(), vis))
+    eng.hide_preedit_text = lambda: got["preedit"].append(("", False))
+    eng.update_lookup_table = lambda tbl, vis: got["lookup"].append((tbl.get_number_of_candidates(), vis))
+    eng.hide_lookup_table = lambda: got["lookup"].append((0, False))
+    eng.update_property = lambda prop: None
+    eng.register_properties = lambda props: None
+    return got
+
+
+KYOUHA_PDF = (("k", 0), ("y", 0), ("o", 0), ("u", 0), ("h", 0), ("a", 0),
+              ("P", 1), ("D", 1), ("F", 1))
+
+
 @unittest.skipUnless(HAS_IBUS, "PyGObject / IBus 1.0 がない環境")
 class IBusEngineTest(unittest.TestCase):
-    def test_key_mapping_and_conversion_flow(self):
+    def setUp(self):
         import exner.ibus_main as im
+        self.im = im
+        im.ExnerIBusEngine.daemon_launcher = None
 
+    def _keys(self, eng, keys):
+        for ch, shift in keys:
+            kv = getattr(IBus, "KEY_" + ch)
+            self.assertTrue(eng.do_process_key_event(kv, 0, IBus.ModifierType.SHIFT_MASK if shift else 0))
+
+    def test_constants_match_engine(self):
+        from exner import engine
+        im = self.im
+        for name in ("VK_BACK", "VK_TAB", "VK_RETURN", "VK_ESCAPE", "VK_SPACE", "VK_LEFT", "VK_UP", "VK_RIGHT",
+                     "VK_DOWN", "VK_F6", "VK_F7", "VK_F9", "VK_OEM_3", "SHIFT", "CTRL", "ALT", "WIN", "CAPS",
+                     "PAGE_SIZE"):
+            self.assertEqual(getattr(im, name), getattr(engine, name), name)
+        for s in ("a\tb\\c\nd\re", ""):
+            self.assertEqual(im.escape(s), engine.escape(s))
+            self.assertEqual(im.unescape(im.escape(s)), s)
+
+    def test_frontend_does_not_load_converter(self):
+        # 配布版の窓口はシステムの Python で動くので、変換部(MeCab など)を読み込んではいけない
+        import subprocess
+        code = ("import sys; sys.path.insert(0, %r); import exner.ibus_main; "
+                "bad = [m for m in ('MeCab', 'onnxruntime', 'numpy', 'exner.engine') if m in sys.modules]; "
+                "print(','.join(bad))") % os.path.join(os.path.dirname(os.path.dirname(__file__)), "src")
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout.strip()
+        self.assertEqual(out, "")
+
+    def test_key_mapping_and_conversion_flow(self):
+        im = self.im
         self.assertEqual(im._map_key(IBus.KEY_k, 0), (75, 0, "k"))
         self.assertEqual(im._map_key(IBus.KEY_A, IBus.ModifierType.SHIFT_MASK), (65, 1, "A"))
         self.assertEqual(im._map_key(IBus.KEY_yen, 0), (0xBA, 0, "\\"))
         self.assertEqual(im._map_key(IBus.KEY_space, IBus.ModifierType.CONTROL_MASK), (0xF3, 0, ""))
 
         eng = im.ExnerIBusEngine()
-        eng._shared_settings["ai_enabled"] = False
-        eng._shared_settings["live_conversion"] = False
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        eng.core.settings.path = os.path.join(tmp.name, "settings.json")  # 本人の設定を書き換えない
+        eng.core.settings["ai_enabled"] = False
+        eng.core.settings["live_conversion"] = False
+        got = _capture(eng)
 
-        committed = []
-        preedits = []
-        lookups = []
-        eng.commit_text = lambda t: committed.append(t.get_text())
-        eng.update_preedit_text_with_mode = lambda t, pos, vis, mode: preedits.append((t.get_text(), vis))
-        eng.hide_preedit_text = lambda: preedits.append(("", False))
-        eng.update_lookup_table = lambda tbl, vis: lookups.append((tbl.get_number_of_candidates(), vis))
-        eng.hide_lookup_table = lambda: lookups.append((0, False))
-
-        # 「kyouha」+ 大文字「PDF」→ かな + 全角英字
-        for kv, st in (
-            (IBus.KEY_k, 0), (IBus.KEY_y, 0), (IBus.KEY_o, 0), (IBus.KEY_u, 0),
-            (IBus.KEY_h, 0), (IBus.KEY_a, 0),
-            (IBus.KEY_P, IBus.ModifierType.SHIFT_MASK),
-            (IBus.KEY_D, IBus.ModifierType.SHIFT_MASK),
-            (IBus.KEY_F, IBus.ModifierType.SHIFT_MASK),
-        ):
-            self.assertTrue(eng.do_process_key_event(kv, 0, st))
-        self.assertEqual(preedits[-1], ("きょうはＰＤＦ", True))
+        # 「kyouha」+ 大文字「PDF」→ かな + 半角の英字(大文字は英語の語なので半角のまま)
+        self._keys(eng, KYOUHA_PDF)
+        self.assertEqual(got["preedit"][-1], ("きょうはPDF", True))
 
         # Space で変換 → 候補テーブルが出る
         self.assertTrue(eng.do_process_key_event(IBus.KEY_space, 0, 0))
@@ -54,14 +88,86 @@ class IBusEngineTest(unittest.TestCase):
         while eng.core.waiting and time.monotonic() < deadline:
             time.sleep(0.01)
         eng._pull_async_state()
-        self.assertGreater(lookups[-1][0], 0)
-        self.assertTrue(lookups[-1][1])
+        self.assertGreater(got["lookup"][-1][0], 0)
+        self.assertTrue(got["lookup"][-1][1])
 
         # Return で確定
         self.assertTrue(eng.do_process_key_event(IBus.KEY_Return, 0, 0))
-        self.assertEqual(len(committed), 1)
-        self.assertIn("ＰＤＦ", committed[0])
-        self.assertEqual(preedits[-1], ("", False))
+        self.assertEqual(len(got["commit"]), 1)
+        self.assertIn("PDF", got["commit"][0])
+        self.assertEqual(got["preedit"][-1], ("", False))
+
+
+@unittest.skipUnless(HAS_IBUS, "PyGObject / IBus 1.0 がない環境")
+class IBusDaemonFrontendTest(unittest.TestCase):
+    """配布版の形: IBus の窓口は常駐プロセス(posix_ipc)にソケットで頼む。"""
+
+    def setUp(self):
+        import exner.ibus_main as im
+        from exner import posix_ipc
+        self.im = im
+        self.tmp = tempfile.TemporaryDirectory()
+        self.sock_path = os.path.join(self.tmp.name, "exner.sock")
+        self.daemon = posix_ipc.HeadlessDaemon(socket_path=self.sock_path)
+        # 本人の設定ファイルを読み書きしない(切り替えのテストが本物の設定を変えてしまう)
+        from exner.config import DEFAULTS
+        self.daemon.settings.path = os.path.join(self.tmp.name, "settings.json")
+        self.daemon.settings.data = dict(DEFAULTS)
+        self.daemon.settings["ai_enabled"] = False
+        self.daemon.settings["live_conversion"] = False
+        self.daemon.server.start()
+        im.ExnerIBusEngine.daemon_launcher = "/nonexistent/exner-daemon"
+        self._old_path = im.SOCKET_PATH
+        im.SOCKET_PATH = self.sock_path
+        im.DaemonCore.__init__.__defaults__ = (self.sock_path,)
+
+    def tearDown(self):
+        self.im.ExnerIBusEngine.daemon_launcher = None
+        self.im.DaemonCore.__init__.__defaults__ = (self._old_path,)
+        if self.daemon.server.sock:
+            self.daemon.server.sock.close()
+        self.tmp.cleanup()
+
+    def _run_loop_until(self, cond, timeout=3.0):
+        ctx = GLib.MainContext.default()
+        deadline = time.monotonic() + timeout
+        while not cond() and time.monotonic() < deadline:
+            ctx.iteration(False)
+            time.sleep(0.005)
+
+    def test_conversion_through_daemon(self):
+        eng = self.im.ExnerIBusEngine()
+        self.assertIsInstance(eng.core, self.im.DaemonCore)
+        got = _capture(eng)
+        for ch, shift in KYOUHA_PDF:
+            kv = getattr(IBus, "KEY_" + ch)
+            self.assertTrue(eng.do_process_key_event(kv, 0, IBus.ModifierType.SHIFT_MASK if shift else 0))
+        self.assertEqual(got["preedit"][-1], ("きょうはPDF", True))
+
+        self.assertTrue(eng.do_process_key_event(IBus.KEY_space, 0, 0))
+        self._run_loop_until(lambda: got["lookup"] and got["lookup"][-1][0] > 0)
+        self.assertGreater(got["lookup"][-1][0], 0)
+
+        self.assertTrue(eng.do_process_key_event(IBus.KEY_Return, 0, 0))
+        self.assertEqual(len(got["commit"]), 1)
+        self.assertIn("PDF", got["commit"][0])
+
+    def test_menu_toggles_reach_daemon(self):
+        eng = self.im.ExnerIBusEngine()
+        _capture(eng)
+        eng.do_property_activate("exner.ai", IBus.PropState.CHECKED)
+        self.assertTrue(self.daemon.settings["ai_enabled"])
+        eng.do_property_activate("exner.live", IBus.PropState.CHECKED)
+        self.assertTrue(self.daemon.settings["live_conversion"])
+        eng.do_property_activate("exner.ai", IBus.PropState.UNCHECKED)
+        self.assertFalse(self.daemon.settings["ai_enabled"])
+
+    def test_no_daemon_passes_keys_through(self):
+        self.daemon.server.sock.close()
+        os.unlink(self.sock_path)
+        eng = self.im.ExnerIBusEngine()
+        _capture(eng)
+        self.assertFalse(eng.do_process_key_event(IBus.KEY_k, 0, 0))
 
 
 if __name__ == "__main__":

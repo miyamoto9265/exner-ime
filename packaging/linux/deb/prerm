@@ -1,0 +1,5 @@
+#!/bin/sh
+set -e
+# 入れ替え・削除の前に、古い版の変換の常駐プロセスを止める (次のキー入力で新しい版が起きる)
+pkill -f "/usr/lib/exner-ime/python/bin/python3 -s -m exner.posix_ipc" >/dev/null 2>&1 || true
+exit 0
