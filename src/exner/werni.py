@@ -1,7 +1,7 @@
-"""Werni(推敲方式)で変換する。学習は tools/train_werni.py、ここは変換だけ(torch は使わない)。
+"""Werni(推敲方式)で変換する。学習は研究用リポジトリ(非公開)、ここは変換だけ(torch は使わない)。
 
 Mozc の第1候補(下書き)と読みを encoder(ModernBERT-Ja)に読ませ、Mozc の辞書のラティスの全部の辺に点数を付けて、
-点数の合計がいちばん高い道筋を選ぶ。encoder と辺の採点は ONNX(tools/export_werni.py で作る)で、
+点数の合計がいちばん高い道筋を選ぶ。encoder と辺の採点は ONNX(研究用リポジトリの export_werni.py で作る)で、
 GPU があれば DirectML、無ければ CPU で動かす。文節の候補は、同じ点数から文節の区間の中の上位の道筋として出す
 (encoder は 1 回の変換で 1 回しか動かさない)。
 
