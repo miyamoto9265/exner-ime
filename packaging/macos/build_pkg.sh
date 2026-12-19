@@ -105,5 +105,5 @@ cp "$REPO_ROOT/packaging/macos/pkg-resources/"* "$WORK/resources/" 2>/dev/null |
 PB_OPTS=()
 [[ -n "${EXNER_PKG_SIGN_ID:-}" ]] && PB_OPTS+=(--sign "$EXNER_PKG_SIGN_ID")
 productbuild --distribution "$WORK/distribution.xml" --package-path "$WORK" --resources "$WORK/resources" \
-  "${PB_OPTS[@]}" "$OUT"
+  ${PB_OPTS[@]+"${PB_OPTS[@]}"} "$OUT"
 echo "作成完了: $OUT ($(du -h "$OUT" | cut -f1))"
