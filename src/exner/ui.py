@@ -86,7 +86,7 @@ class CandidateWindow:
                     note.pack_forget()
                 bar.config(bg=ACCENT if selected else bg)
                 num.config(text=str(n), fg=ACCENT if selected else SUBTLE)
-                emoji = desc == "絵文字" or any(ord(c) >= 0x1F000 for c in cand)
+                emoji = any(ord(c) >= 0x1F000 or 0x2600 <= ord(c) <= 0x27BF or c == "\ufe0f" for c in cand)
                 text.config(text=cand, font=(EMOJI_FONT if emoji else FONT, 12))
                 if ai_pick:
                     mark.pack(side="left", padx=(0, 10))
