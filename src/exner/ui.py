@@ -194,9 +194,9 @@ class CandidateWindow:
                           fill=ACCENT if selected else SUBTLE)
             emoji = any(ord(ch) >= 0x1F000 or 0x2600 <= ord(ch) <= 0x27BF or ch == "\ufe0f" for ch in cand)
             c.create_text(P(x_text), mid, text=cand, anchor="w", font=F["emoji" if emoji else "text"], fill=INK)
-            if ai_pick:
-                c.create_text(P(x_text) + measure(cand) + P(4), mid, text="•", anchor="w", font=F["small"],
-                              fill=ACCENT)
+            if ai_pick:  # Exner LM が上に上げた候補: 文字の後ろに緑の小さな点
+                dx, r = P(x_text) + measure(cand) + P(5), self.s * 2
+                c.create_oval(dx, mid - r, dx + 2 * r, mid + r, fill=ACCENT, outline="")
             if desc:
                 c.create_text(w - P(self.MARGIN + self.RIGHT), mid, text=desc, anchor="e", font=F["small"],
                               fill=SUBTLE)
