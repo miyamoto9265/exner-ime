@@ -103,6 +103,7 @@ class CandidateWindow:
             "small": (FONT, -self.px(8.5)),
         }
         self.images = {}  # 作った画像を覚えておく(大きさごと)
+        self.text_x = 0
         self.visible, self.anchor = False, None
 
     def px(self, v):
@@ -163,7 +164,8 @@ class CandidateWindow:
         self.win.update_idletasks()
         w, wh = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
         sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        px, py = min(max(0, x), sw - w), top + h + 4
+        # 候補の文字が入力中の文字の真下に来るよう、色の線と番号の分だけ左に出す
+        px, py = min(max(0, x - self.text_x - 1), sw - w), top + h + 4
         if py + wh > sh - 8:
             py = max(0, top - wh - 4)
         self.win.geometry(f"{w}x{wh}+{px}+{py}")
@@ -177,6 +179,7 @@ class CandidateWindow:
         measure = tkfont.Font(root=self.root, font=F["text"]).measure
         small = tkfont.Font(root=self.root, font=F["small"]).measure
         x_text = self.MARGIN + self.INSET + self.NUM_W + self.GAP
+        self.text_x = P(x_text)
         # 幅は 104。長い候補や説明があるときだけ広げる
         need = max([0] + [measure(cand) + (P(10) if ai else 0) + (small(desc) + P(12) if desc else 0)
                           for _, cand, _, ai, desc in cands])
@@ -191,9 +194,9 @@ class CandidateWindow:
                           fill=ACCENT if selected else SUBTLE)
             emoji = any(ord(ch) >= 0x1F000 or 0x2600 <= ord(ch) <= 0x27BF or ch == "\ufe0f" for ch in cand)
             c.create_text(P(x_text), mid, text=cand, anchor="w", font=F["emoji" if emoji else "text"], fill=INK)
-            if ai_pick:
-                c.create_text(P(x_text) + measure(cand) + P(4), mid, text="•", anchor="w", font=F["small"],
-                              fill=ACCENT)
+            if ai_pick:  # Exner LM が上に上げた候補: 文字の後ろに緑の小さな点
+                dx, r = P(x_text) + measure(cand) + P(5), self.s * 2
+                c.create_oval(dx, mid - r, dx + 2 * r, mid + r, fill=ACCENT, outline="")
             if desc:
                 c.create_text(w - P(self.MARGIN + self.RIGHT), mid, text=desc, anchor="e", font=F["small"],
                               fill=SUBTLE)
@@ -217,26 +220,45 @@ class CandidateWindow:
 
 
 class ModeFlash:
-    """オン/オフを切り替えたとき、入力位置のそばに「あ」「A」を一瞬だけ出す。"""
+    """オン/オフを切り替えたとき、入力位置のそばに「あ」「A」を一瞬だけ出す。
+
+    24 角(100% のとき)の角丸の板。日本語はロゴのグラデーション、英字は灰色。角の外は透明にする。
+    """
+
+    KEY, OFF = "#ff00fe", "#5b616b"  # 透明にする色、英字のときの灰色
 
     def __init__(self, root):
         self.root = root
-        self.win = tk.Toplevel(root, bg="#2b2b2b")
+        s = root.winfo_fpixels("1i") / 96
+        self.size = max(16, int(round(24 * s)))
+        self.win = tk.Toplevel(root, bg=self.KEY)
         self.hwnd = win32.make_floating(self.win)
-        self.label = tk.Label(self.win, font=(FONT, 16, "bold"), fg="#ffffff", bg="#2b2b2b", width=2, pady=2)
-        self.label.pack(padx=6, pady=4)
+        try:
+            self.win.attributes("-transparentcolor", self.KEY)
+        except tk.TclError:
+            pass
+        self.canvas = tk.Canvas(self.win, width=self.size, height=self.size, bg=self.KEY, highlightthickness=0, bd=0)
+        self.canvas.pack()
+        n, r = self.size, self.size * 0.23
+        on = _shape(n, n, [(_in_round_rect(0, 0, n, n, r), lambda x, y: _brand_at((x + y) / (2 * n)))], self.KEY, n=1)
+        off = _shape(n, n, [(_in_round_rect(0, 0, n, n, r), lambda x, y: _rgb(self.OFF))], self.KEY, n=1)
+        self.tiles = {True: tk.PhotoImage(data=on), False: tk.PhotoImage(data=off)}
+        self.font = (FONT, -int(round(15 * s)), "bold")
         self.timer = None
 
     def show(self, enabled, rect=None):
-        self.label.config(text="あ" if enabled else "A")
+        c, n = self.canvas, self.size
+        c.delete("all")
+        c.create_image(0, 0, anchor="nw", image=self.tiles[bool(enabled)])
+        c.create_text(n / 2, n / 2, text="あ" if enabled else "A", font=self.font, fill="#ffffff")
         self.win.update_idletasks()
         if rect:
             x, top, h = rect[0], rect[1], rect[3] - rect[1]
         else:
             x, top, h = win32.caret_rect()
         w, wh = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        self.win.geometry(f"{w}x{wh}+{x}+{top + h + 8}")
-        win32.place(self.hwnd, x, top + h + 8, w, wh)
+        self.win.geometry(f"{w}x{wh}+{x}+{top + h + 6}")
+        win32.place(self.hwnd, x, top + h + 6, w, wh)
         if self.timer:
             self.root.after_cancel(self.timer)
         self.timer = self.root.after(700, lambda: win32.hide(self.hwnd))
