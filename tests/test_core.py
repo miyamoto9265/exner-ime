@@ -850,18 +850,32 @@ class PrivacyTest(unittest.TestCase):
         self.assertNotIn("ひみつのよみ", buf.getvalue())
 
     def test_source_has_no_recording(self):
-        """前面のウィンドウ名・アプリ名を調べる処理や、記録・通信の仕組みがコードにない。"""
-        banned = ["GetWindowText", "QueryFullProcessImageName", "history", "jsonl", "urllib", "http.client",
-                  "requests", "WinHttp", "InternetOpen", "URLDownload"]
-        for top in ("src", "tip"):
+        """前面のウィンドウ名・アプリ名を調べる処理や、記録の仕組みがコードにない。通信するのは updater.py だけ。"""
+        banned = ["GetWindowText", "QueryFullProcessImageName", "history", "jsonl"]
+        network = ["urllib", "http.client", "requests", "WinHttp", "InternetOpen", "URLDownload", "URLSession",
+                   "NSURL", "curl"]
+        for top in ("src", "tip", os.path.join("packaging", "macos")):
             for dirpath, _, files in os.walk(os.path.join(self.ROOT, top)):
                 for name in files:
                     if not name.endswith((".py", ".cpp", ".h", ".swift")):
                         continue
                     with open(os.path.join(dirpath, name), encoding="utf-8", errors="replace") as f:
                         text = f.read()
-                    for word in banned:
+                    for word in banned + ([] if name == "updater.py" else network):
                         self.assertNotIn(word, text, f"{name}: {word}")
+
+    def test_updater_sends_nothing_about_the_user(self):
+        """updater.py は決まった URL に、決まったヘッダーで GET するだけ。入力・辞書・設定・端末の情報を読まない。"""
+        with open(os.path.join(self.ROOT, "src", "exner", "updater.py"), encoding="utf-8") as f:
+            text = f.read()
+        imports = [line.strip() for line in text.splitlines() if line.startswith(("import ", "from "))]
+        self.assertEqual([i for i in imports if i.startswith("from ")], ["from . import __version__"])
+        for word in ("data=", "method=", "settings", "user_dict", "user_words", "engine", "getnode", "uuid",
+                     "platform", "socket", "environ", "getlogin"):
+            self.assertNotIn(word, text.split('"""', 2)[2], word)
+        from exner import updater
+        self.assertEqual(updater.HEADERS["User-Agent"], "Exner-IME")
+        self.assertEqual(updater.LATEST, "https://api.github.com/repos/miyamoto9265/exner-ime/releases/latest")
 
 
 class LocalModelTest(unittest.TestCase):
