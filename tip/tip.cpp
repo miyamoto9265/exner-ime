@@ -341,6 +341,27 @@ private:
 // {2C77A81E-41CC-4178-A3A7-5F8A987568E6}
 const GUID GUID_LBI_INPUTMODE_ = {0x2c77a81e, 0x41cc, 0x4178, {0xa3, 0xa7, 0x5f, 0x8a, 0x98, 0x75, 0x68, 0xe6}};
 
+// llvm-mingw の ctfutb.h には言語バーのボタンの宣言が無いので、Windows SDK と同じ並びで書く
+#ifndef TF_LBI_STYLE_BTN_BUTTON
+#define TF_LBI_STYLE_SHOWNINTRAY 0x00000002
+#define TF_LBI_STYLE_BTN_BUTTON 0x00010000
+typedef enum { TF_LBI_CLK_RIGHT = 1, TF_LBI_CLK_LEFT = 2 } TfLBIClick;
+struct ITfMenu : public IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE AddMenuItem(UINT uId, DWORD dwFlags, HBITMAP hbmp, HBITMAP hbmpMask,
+                                                  const WCHAR *pch, ULONG cch, ITfMenu **ppMenu) = 0;
+};
+// {28C7F1D0-DE25-11D2-AFDD-00105A2799B5}
+static const IID IID_ITfLangBarItemButton_ = {0x28c7f1d0, 0xde25, 0x11d2, {0xaf, 0xdd, 0x00, 0x10, 0x5a, 0x27, 0x99, 0xb5}};
+#define IID_ITfLangBarItemButton IID_ITfLangBarItemButton_
+struct ITfLangBarItemButton : public ITfLangBarItem {
+    virtual HRESULT STDMETHODCALLTYPE OnClick(TfLBIClick click, POINT pt, const RECT *prcArea) = 0;
+    virtual HRESULT STDMETHODCALLTYPE InitMenu(ITfMenu *pMenu) = 0;
+    virtual HRESULT STDMETHODCALLTYPE OnMenuSelect(UINT wID) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetIcon(HICON *phIcon) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetText(BSTR *pbstrText) = 0;
+};
+#endif
+
 class InputModeItem : public ITfLangBarItemButton, public ITfSource {
 public:
     InputModeItem() { InterlockedIncrement(&g_refs); }
