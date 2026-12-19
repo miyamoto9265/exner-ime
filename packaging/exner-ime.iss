@@ -66,7 +66,9 @@ Filename: "{sys}\icacls.exe"; Parameters: """{app}"" /grant *S-1-15-2-1:(OI)(CI)
 ; インストールした本人のキーボード一覧に入れ、ログイン時に新しい版を起動するようにする。
 ; その直前に古い版の本体を止め(BeforeInstall)、すぐ新しい版を起動する。止まっているのは一瞬だけ
 Filename: "{app}\{#DllDir}\{#ExeName}.exe"; Parameters: "--setup"; Flags: runasoriginaluser runhidden waituntilterminated; BeforeInstall: StopOldApp
-Filename: "{app}\{#DllDir}\{#ExeName}.exe"; Flags: runasoriginaluser nowait
+; 新しい版の起動。画面付きのインストーラー(無音実行)では、画面の側が昇格していない本人として起動する。
+; ここで起動すると、画面が UAC で昇格させた Inno からは「元のユーザー」も昇格したままなので、管理者の ExnerIME.exe になってしまう
+Filename: "{app}\{#DllDir}\{#ExeName}.exe"; Description: "{#AppName} を起動する"; Flags: runasoriginaluser nowait postinstall skipifsilent
 
 [UninstallRun]
 Filename: "{cmd}"; Parameters: "/C taskkill /IM {#ExeName}.exe /F"; Flags: runhidden; RunOnceId: "StopApp"
