@@ -2,7 +2,9 @@
 #   準備: python -m venv .venv; .\.venv\Scripts\pip install -r requirements.txt
 #         winget install JRSoftware.InnoSetup MartinStorsjo.LLVM-MinGW.UCRT
 #   実行: .\build.ps1      → dist\exner-ime-<版>-setup.exe（画面は packaging\installer-ui、中身は Inno Setup）
+#         -Spec <PyInstaller の spec>  別の spec で作るとき（既定は packaging\exner-ime.spec）
 # 外部コマンドは標準エラーに進み具合を書くので、失敗は終了コードで判断する
+param([string]$Spec = "packaging\exner-ime.spec")
 $ErrorActionPreference = "Continue"
 Set-Location $PSScriptRoot
 
@@ -21,7 +23,7 @@ if ($LASTEXITCODE -ne 0) { throw "テストに失敗しました" }
 & "$PSScriptRoot\tip\build.ps1" | Out-Host
 if (-not (Test-Path build\tip\ExnerTIP32.dll)) { throw "入力方式の DLL を作れませんでした" }
 
-& $python -m PyInstaller packaging\exner-ime.spec --noconfirm --clean `
+& $python -m PyInstaller $Spec --noconfirm --clean `
     --distpath build\pyinstaller\dist --workpath build\pyinstaller\work 2>&1 | Select-Object -Last 3 | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller に失敗しました" }
 

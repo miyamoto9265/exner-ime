@@ -287,7 +287,6 @@ class Assembler:
                 return
             if not suffix_reading_ok(reading, [(r, t) for _, r, t in ch["pieces"]]):
                 return
-        log.info("assembled word: %s (%s)", word, ch["kind"])
         self.on_word(reading, word)
         if self.on_pieces and ch.get("undo"):
             self.on_pieces(ch["undo"])
