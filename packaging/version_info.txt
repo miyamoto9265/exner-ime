@@ -3,7 +3,8 @@ VSVersionInfo(
                     fileType=0x1, subtype=0x0, date=(0, 0)),
   kids=[
     StringFileInfo([StringTable('041104b0', [
-      StringStruct('CompanyName', 'Exner IME'),
+      StringStruct('CompanyName', 'xoughn'),
+      StringStruct('LegalCopyright', '(c) 2026 xoughn'),
       StringStruct('FileDescription', 'Exner IME'),
       StringStruct('FileVersion', '1.0.0'),
       StringStruct('InternalName', 'ExnerIME'),

@@ -14,7 +14,6 @@ from . import exner_lm, local_lm
 from .config import LOCAL, Settings, setup_logging
 from .converter import Converter
 from .engine import Engine
-from .history import History
 
 log = logging.getLogger(__name__)
 SOCKET_PATH = os.environ.get("EXNER_SOCKET") or os.path.join(LOCAL, "exner.sock")
@@ -79,9 +78,7 @@ class HeadlessDaemon:
 
     def __init__(self, socket_path=SOCKET_PATH):
         self.settings = Settings()
-        self.history = History(enabled=lambda: bool(self.settings["history_enabled"]))
-        self.engine = Engine(Converter(), self.settings, on_change=lambda what: None,
-                             push=lambda client: None, history=self.history)
+        self.engine = Engine(Converter(), self.settings, on_change=lambda what: None, push=lambda client: None)
         self.server = UnixSocketServer(self.handle, path=socket_path)
 
     def _is_pending(self):

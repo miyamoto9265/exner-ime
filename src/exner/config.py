@@ -28,8 +28,6 @@ DEFAULTS = {
     "ai_enabled": True,  # 手元のモデルで、文脈に合う順に並べ替える
     "start_on": True,    # 日本語入力から始める
     "welcomed": False,
-    # 変換の記録(history.py)。入力した文章も残すので、公開版(1.0)では既定でオフにする
-    "history_enabled": False,
     # Exner LM を動かす先: cpu、gpu(DirectML)、auto(GPU があれば GPU)。RTX 3060 の DirectML は CPU の約 2 倍遅かった
     # (短い読みの中央値 77ms 対 37ms、2026-11-10)ので、既定は cpu
     "lm_device": "cpu",
@@ -39,6 +37,9 @@ DEFAULTS = {
     "live_conversion": False,
     # ライブ変換で、最後のキーからこれだけ待って変換する(ミリ秒)。遅い PC で打鍵中の変換を減らすなら大きく
     "live_delay_ms": 30,
+    # 1 日 1 回、GitHub に新しい版があるかを聞く(updater.py。送るものはそこに書いてある)
+    "update_check": True,
+    "update_checked_at": 0,
 }
 
 
@@ -72,11 +73,20 @@ class Settings:
             os.replace(tmp, self.path)
 
 
+class NoDataFormatter(logging.Formatter):
+    """例外は種類と場所(スタックトレース)だけを書き、メッセージは書かない。例外のメッセージには
+    読みや候補など入力した文字が入ることがあるため。"""
+
+    def formatException(self, ei):
+        import traceback
+        return "".join(traceback.format_tb(ei[2])) + ei[0].__name__
+
+
 def setup_logging():
     """エラーだけを記録する。入力した文章は書かない。"""
     os.makedirs(LOCAL, exist_ok=True)
     handler = RotatingFileHandler(LOG_PATH, maxBytes=512_000, backupCount=1, encoding="utf-8")
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    handler.setFormatter(NoDataFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     root = logging.getLogger()
     root.setLevel(logging.INFO)
     root.addHandler(handler)

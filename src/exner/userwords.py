@@ -71,6 +71,24 @@ class UserWords:
                 e["last"] = today
         self.save()
 
+    def add_many(self, entries, how="manual", n=2):
+        """[(読み, 語, 品詞 か None)] をまとめて登録する(ほかの IME の辞書の読み込み)。登録済みの語は重ねない。
+        入れた数を返す。手で足した語と同じく初めから先頭に出す(n=2)。"""
+        added = 0
+        with self.lock:
+            today = time.strftime("%Y-%m-%d")
+            for reading, word, pos in entries:
+                ws = self.data.setdefault(reading, {})
+                if word in ws:
+                    continue
+                ws[word] = {"n": n, "added": today, "last": today, "how": how}
+                if pos:
+                    ws[word]["pos"] = pos
+                added += 1
+        if added:
+            self.save()
+        return added
+
     def bump(self, reading, word):
         """登録した語を候補から選んで確定した。"""
         with self.lock:
@@ -287,7 +305,6 @@ class Assembler:
                 return
             if not suffix_reading_ok(reading, [(r, t) for _, r, t in ch["pieces"]]):
                 return
-        log.info("assembled word: %s (%s)", word, ch["kind"])
         self.on_word(reading, word)
         if self.on_pieces and ch.get("undo"):
             self.on_pieces(ch["undo"])

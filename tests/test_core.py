@@ -1,5 +1,4 @@
 import datetime
-import json
 import ctypes
 import os
 import sys
@@ -13,7 +12,6 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from exner import engine as engine_mod, exner_lm, local_lm  # noqa: E402
 win32 = __import__("exner.win32", fromlist=["win32"]) if sys.platform == "win32" else None
-from exner.history import History  # noqa: E402
 from exner.config import Settings  # noqa: E402
 from exner import symbols  # noqa: E402
 from exner.converter import Converter, is_extra  # noqa: E402
@@ -253,25 +251,24 @@ class EngineTest(unittest.TestCase):
         self.app.key(0xF3)
         self.assertEqual((self.app.doc, self.app.comp), ("か", ""))
 
-    def test_ctrl_and_numpad_pass_through(self):
+    def test_ctrl_and_capitals_pass_through(self):
         self.assertFalse(self.app.key(ord("C"), engine_mod.CTRL))
+        self.assertFalse(self.app.key(ord("A"), engine_mod.SHIFT))  # 大文字はそのまま(半角)
         self.assertFalse(self.app.key(0x61))  # テンキーの 1 もそのまま
 
-    def test_letters_are_full_width_with_half_width_second(self):
-        self.assertTrue(self.app.key(ord("A"), engine_mod.SHIFT))  # 大文字も入力に入る(全角)
-        self.app.key(ord("B"), engine_mod.SHIFT)
-        self.assertEqual(self.app.comp, "ＡＢ")
-        self.app.key(0x20)
-        self.app.wait()
-        self.app.apply(self.e.handle("1:1", "STATE"))
-        self.assertEqual(self.e.segments[0].cands[:2], ["ＡＢ", "AB"])
-        self.app.key(0x0D)
-        self.assertEqual(self.app.doc, "ＡＢ")
-
-    def test_capital_inside_kana_is_full_width(self):
+    def test_capital_inside_kana_stays_half_width(self):
         self.app.type("tesuto")
         self.app.key(ord("A"), engine_mod.SHIFT)
-        self.assertEqual(self.app.comp, "てすとＡ")
+        self.assertEqual(self.app.comp, "てすとA")
+
+    def test_typed_romaji_is_shown_full_width(self):
+        # 打ちかけのローマ字は、確定したときと同じ全角で見せる(にゅうりょくちゅうのy → ｙ)
+        self.app.type("nyuuryokuy")
+        self.assertEqual(self.app.comp, "にゅうりょくｙ")
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "にゅうりょくｙ")
+        self.app.type("pdf")
+        self.assertEqual(self.app.comp, "ｐｄｆ")
 
     def test_digits_and_symbols_are_composed(self):
         self.app.type("10~20")
@@ -680,16 +677,78 @@ class LiveTest(unittest.TestCase):
         e = self.e
         e.live = ("きょうは", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("は", ["は"])])
         e.romaji.kana = "きょうはいい"
-        # 打ち足した: 前の文節は変換のまま、最後の文節と打ち足した部分はかな
+        # 打ち足した: 前の変換は(最後の文節も)変換のまま、打ち足した部分だけかな。最後の文節をかなに戻すと
+        # 変換→かな→変換 とちらつく
         self.assertEqual(e.live_text(), "今日はいい")
         e.live = ("きょうはい", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("はい", ["肺"])])
-        self.assertEqual(e.live_text(), "今日はいい")
+        self.assertEqual(e.live_text(), "今日肺い")
+        e.romaji.kana = "きょうはえ"  # 最後の文節の読みが変わった(消して打ち直した): その文節はかな
+        self.assertEqual(e.live_text(), "今日はえ")
+        e.romaji.kana = "きょうはいい"
         e.romaji.kana = "きょう"  # 消した: 残った文節は変換のまま
         self.assertEqual(e.live_text(), "今日")
         # 子音だけ打った(まだかなになっていない): 読みは同じなので変換のまま、ローマ字を後ろに見せる
         # (子音を打つたびに最後の文節がかなに戻るとちらつく)
         e.romaji.kana, e.romaji.pending = "きょうはい", "k"
+        self.assertEqual(e.live_text(), "今日はいk")  # 最後の文節は読みが 2 字以下なのでかな(打ちかけ)
+        e.live_settled = True  # 手が止まった: 最後の文節も変換して見せる
         self.assertEqual(e.live_text(), "今日肺k")
+
+    def test_short_tail_waits_for_pause(self):
+        e = self.e
+        e.romaji.kana = "きょうはいい"
+        e.live = ("きょうはいい", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("は", ["は"]),
+                                   engine_mod.Segment("いい", ["良い"])])
+        self.assertEqual(e.live_text(), "今日はいい")
+        e.live_settled = True
+        self.assertEqual(e.live_text(), "今日は良い")
+        e.live = ("きょうはいい", [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("はいい", ["灰色"])])
+        e.live_settled = False
+        self.assertEqual(e.live_text(), "今日灰色")  # 3 字以上の文節は打っている間も変換で見せる
+        e.live = ("きょう", [engine_mod.Segment("きょう", ["今日"])])
+        e.romaji.kana = "きょう"
+        self.assertEqual(e.live_text(), "今日")  # 文節が 1 つだけならそのまま
+
+    def test_settles_after_pause(self):
+        import exner.engine as em
+        old, em.LIVE_SETTLE = em.LIVE_SETTLE, 0.05
+        try:
+            self.app.type("kyouhaii")
+            self.wait_live()
+            for _ in range(100):
+                if self.e.live_settled:
+                    break
+                time.sleep(0.01)
+            self.assertTrue(self.e.live_settled)
+            self.app.type("i")
+            self.assertFalse(self.e.live_settled)  # 打ったら、また最後の文節はかな
+        finally:
+            em.LIVE_SETTLE = old
+
+    def test_stable_head_is_committed(self):
+        e = self.e
+        segs = [engine_mod.Segment("きょう", ["今日"]), engine_mod.Segment("は", ["は"]),
+                engine_mod.Segment("てんき", ["天気"])]
+        e.romaji.kana = "きょうはてんき"
+        e.live = ("きょうはてんき", segs)
+        e.live_heads = [("きょう", "今日")] * (engine_mod.LIVE_HEAD_STABLE - 1)
+        e.commit_live_head()
+        self.assertEqual(e.pending_commit, "")  # まだ回数が足りない
+        e.live_heads.append(("きょう", "今日"))
+        e.commit_live_head()
+        self.assertEqual(e.pending_commit, "今日")
+        self.assertEqual(e.romaji.kana, "はてんき")
+        self.assertEqual(e.context[-2:], "今日")
+        self.assertEqual(e.live_text(), "は天気")  # 残りは前の変換のまま
+
+    def test_head_not_committed_when_changing(self):
+        e = self.e
+        e.romaji.kana = "きしゃのてんき"
+        e.live = ("きしゃのてんき", [engine_mod.Segment("きしゃ", ["汽車"]), engine_mod.Segment("の", ["の"]),
+                                     engine_mod.Segment("てんき", ["天気"])])
+        e.live_heads = [("きしゃ", "記者")] * 3 + [("きしゃ", "汽車")] * (engine_mod.LIVE_HEAD_STABLE - 1)
+        e.commit_live_head()
+        self.assertEqual(e.pending_commit, "")
 
     def test_learned_choice_shows_live(self):
         self.e.learned = {"てすと": {"てすと": 2}}
@@ -760,7 +819,7 @@ class ExnerLMTest(unittest.TestCase):
             self.assertEqual(app.comp, "会う")
             self.assertEqual(fake.context, "友だちに")
             seg = e.segments[0]
-            self.assertEqual((seg.mozc_top, seg.ai_moved, seg.cands), ("合う", True, ["会う", "合う", "遭う"]))
+            self.assertEqual((seg.base_top, seg.ai_moved, seg.cands), ("合う", True, ["会う", "合う", "遭う"]))
             self.assertEqual(e.cache[e.key]["engine"], "exner-lm")
         finally:
             exner_lm._model = saved
@@ -790,129 +849,95 @@ class ExnerLMTest(unittest.TestCase):
             local_lm.rerank, local_lm.loading = saved_lm
 
 
-class HistoryTest(unittest.TestCase):
-    """変換の記録(history.py)。1 回の入力が 1 行になる。"""
+class PrivacyTest(unittest.TestCase):
+    """配布版は入力した文章を記録しない。書くのは、覚えた変換(user_dict.json)と登録した語(user_words.json)だけ。"""
+    ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-    @classmethod
-    def setUpClass(cls):
-        cls.converter = Converter()
-
-    def setUp(self):
-        self.saved = local_lm.rerank, local_lm.loading
+    def test_typing_writes_only_learning_files(self):
+        import builtins
+        saved = local_lm.rerank, local_lm.loading, engine_mod.DICT_PATH, engine_mod.USER_WORDS_PATH, builtins.open
         local_lm.rerank = lambda ctx, segs: [None] * len(segs)
         local_lm.loading = lambda: False
-        engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
+        d = tempfile.mkdtemp()
+        engine_mod.DICT_PATH = os.path.join(d, "user_dict.json")
+        engine_mod.USER_WORDS_PATH = os.path.join(d, "user_words.json")
         settings = FakeSettings()
         settings["ai_enabled"] = False
-        self.dir = tempfile.mkdtemp()
-        self.history = History(self.dir)
-        self.e = engine_mod.Engine(self.converter, settings, lambda what: None, lambda c: None, self.history)
-        self.app = FakeApp(self.e)
+        e = engine_mod.Engine(Converter(), settings, lambda what: None)
+        app = FakeApp(e)
+        written, real_open = [], builtins.open
 
-    def tearDown(self):
-        local_lm.rerank, local_lm.loading = self.saved
+        def spy(file, mode="r", *args, **kwargs):
+            if any(c in mode for c in "wax+"):
+                written.append(os.path.abspath(str(file)))
+            return real_open(file, mode, *args, **kwargs)
 
-    def records(self):
-        self.history.flush()
-        out = []
-        for name in sorted(os.listdir(self.dir)):
-            with open(os.path.join(self.dir, name), encoding="utf-8") as f:
-                out += [json.loads(line) for line in f]
-        return out
+        builtins.open = spy
+        try:
+            app.doc = "前の文。"
+            for romaji in ("kyouha", "ame", "desu"):
+                app.type(romaji + " ")
+                app.wait()
+                app.apply(e.handle("1:1", "STATE"))
+                app.key(0x20)  # 2 番目の候補を選ぶ(覚えた変換が書かれる)
+                app.key(0x20)
+                app.key(0x0D)
+            app.type("ka")
+            app.key(0x0D)
+            app.key(0x08)  # 確定のあとの BackSpace
+            e.pool.shutdown(wait=True)
+        finally:
+            builtins.open = saved[4]
+            local_lm.rerank, local_lm.loading, engine_mod.DICT_PATH, engine_mod.USER_WORDS_PATH = saved[:4]
+        allowed = {os.path.join(d, "user_dict.json"), os.path.join(d, "user_words.json")}
+        self.assertTrue(set(written) <= allowed, written)
+        self.assertEqual(set(os.listdir(d)) - {"user_dict.json", "user_words.json"}, set())
 
-    def convert(self, romaji):
-        self.app.type(romaji + " ")
-        self.app.wait()
-        self.app.apply(self.e.handle("1:1", "STATE"))
+    def test_log_leaves_out_exception_messages(self):
+        import io
+        import logging
+        from exner.config import NoDataFormatter
+        buf = io.StringIO()
+        handler = logging.StreamHandler(buf)
+        handler.setFormatter(NoDataFormatter("%(message)s"))
+        logger = logging.getLogger("exner.test-privacy")
+        logger.addHandler(handler)
+        logger.propagate = False
+        secret = "".join(["ひみつ", "のよみ"])  # ソースの行に出ないように組み立てる
+        try:
+            {}[secret]
+        except KeyError:
+            logger.exception("conversion failed")
+        self.assertIn("KeyError", buf.getvalue())
+        self.assertNotIn("ひみつのよみ", buf.getvalue())
 
-    def test_conversion_is_recorded(self):
-        self.app.doc = "昨日は"
-        self.convert("au")
-        self.app.key(0x20)  # 2 番目の候補
-        chosen = self.app.comp
-        self.app.key(0x0D)
-        (r,) = self.records()
-        self.assertEqual((r["kind"], r["text"], r["doc"], r["context"]), ("convert", chosen, "昨日は", "昨日は"))
-        (seg,) = r["segments"]
-        self.assertEqual((seg["reading"], seg["text"], seg["idx"], seg["picks"], seg["touched"]),
-                         ("あう", chosen, 1, 1, True))
-        self.assertEqual(seg["cands"][1], chosen)
-        self.assertEqual(len(r["keys"]), 5)  # a u Space Space Enter
-        (conv,) = r["convs"]
-        self.assertEqual((conv["readings"], conv["segs"]), (["あう"], ["あう"]))
-        self.assertIsNotNone(conv["cands_ms"])
+    def test_source_has_no_recording(self):
+        """前面のウィンドウ名・アプリ名を調べる処理や、記録の仕組みがコードにない。通信するのは updater.py だけ。"""
+        banned = ["GetWindowText", "QueryFullProcessImageName", "history", "jsonl"]
+        network = ["urllib", "http.client", "requests", "WinHttp", "InternetOpen", "URLDownload", "URLSession",
+                   "NSURL", "curl"]
+        for top in ("src", "tip", os.path.join("packaging", "macos")):
+            for dirpath, _, files in os.walk(os.path.join(self.ROOT, top)):
+                for name in files:
+                    if not name.endswith((".py", ".cpp", ".h", ".swift")):
+                        continue
+                    with open(os.path.join(dirpath, name), encoding="utf-8", errors="replace") as f:
+                        text = f.read()
+                    for word in banned + ([] if name == "updater.py" else network):
+                        self.assertNotIn(word, text, f"{name}: {word}")
 
-    def test_kana_cancel_and_chain(self):
-        self.app.type("ka")
-        self.app.key(0x0D)  # かなのまま確定
-        self.app.type("sa")
-        self.app.key(0x1B)  # 取り消し
-        self.app.key(0xF3)  # 英字へ(入力にならないキーは残さない)
-        self.app.key(0xF3)
-        self.convert("au")
-        self.app.type("ka")  # 変換中に次の文字: 確定して続ける
-        self.app.key(0x0D)
-        kinds = [(r["kind"], r["text"], r["chained"]) for r in self.records()]
-        self.assertEqual(kinds[:2], [("kana", "か", False), ("cancel", "", False)])
-        self.assertEqual(kinds[2][0], "convert")
-        self.assertEqual(kinds[3], ("kana", "か", True))
-
-    def test_edit_after_commit_is_noticed(self):
-        self.app.doc = "前の文。"  # 文書が空のとき(送信して入力欄が空になったなど)は判定しない
-        self.app.type("ka")
-        self.app.key(0x0D)
-        self.app.doc = self.app.doc[:-1]  # アプリで消した
-        self.app.type("sa")
-        self.app.key(0x0D)
-        self.app.type("ta")
-        self.app.key(0x0D)
-        r = self.records()
-        self.assertIsNone(r[0]["prev"])
-        self.assertEqual((r[1]["prev"]["text"], r[1]["prev"]["intact"]), ("か", False))
-        self.assertEqual((r[2]["prev"]["text"], r[2]["prev"]["intact"]), ("さ", True))
-
-    def test_keys_after_commit_are_counted(self):
-        self.app.type("ka")
-        self.app.key(0x0D)
-        self.app.key(0x08)  # BackSpace はアプリにそのまま届く
-        self.app.doc = self.app.doc[:-1]
-        self.app.key(0x5A, 2)  # Ctrl+Z
-        self.app.type("sa")
-        self.app.key(0x0D)
-        r = self.records()
-        after = r[1]["prev"]["after"]
-        self.assertEqual((after["bs"], after["del"], after["undo"]), (1, 0, 1))
-        self.assertIn("title", r[1])
-
-    def test_keys_after_commit_key_only_and_both(self):
-        # TEST を通らずに KEY だけ来るアプリ(Chrome・Electron)と、TEST と KEY の両方が来るアプリ
-        self.app.type("ka")
-        self.app.key(0x0D)
-        self.e.handle("1:1", f"KEY\t{0x08}\t0\t{engine_mod.escape(self.app.doc)}")  # KEY だけ
-        self.e.handle("1:1", f"TEST\t{0x08}\t0")  # TEST と KEY の両方: 1 回と数える
-        self.e.handle("1:1", f"KEY\t{0x08}\t0\t{engine_mod.escape(self.app.doc)}")
-        self.app.doc = self.app.doc[:-1]
-        self.app.type("sa")
-        self.app.key(0x0D)
-        after = self.records()[1]["prev"]["after"]
-        self.assertEqual(after["bs"], 2)
-
-    def test_typing_after_commit_keeps_intact(self):
-        self.app.type("ka")
-        self.app.key(0x0D)
-        self.app.key(0xF3)  # 英字にして、そのままアプリに打つ
-        self.app.type("ab")
-        self.app.key(0xF3)
-        self.app.type("sa")
-        self.app.key(0x0D)
-        prev = self.records()[1]["prev"]
-        self.assertEqual((prev["text"], prev["intact"], prev["at_end"]), ("か", True, False))
-
-    def test_disabled_writes_nothing(self):
-        self.history.enabled = lambda: False
-        self.app.type("ka")
-        self.app.key(0x0D)
-        self.assertEqual(self.records(), [])
+    def test_updater_sends_nothing_about_the_user(self):
+        """updater.py は決まった URL に、決まったヘッダーで GET するだけ。入力・辞書・設定・端末の情報を読まない。"""
+        with open(os.path.join(self.ROOT, "src", "exner", "updater.py"), encoding="utf-8") as f:
+            text = f.read()
+        imports = [line.strip() for line in text.splitlines() if line.startswith(("import ", "from "))]
+        self.assertEqual([i for i in imports if i.startswith("from ")], ["from . import __version__"])
+        for word in ("data=", "method=", "settings", "user_dict", "user_words", "engine", "getnode", "uuid",
+                     "platform", "socket", "environ", "getlogin"):
+            self.assertNotIn(word, text.split('"""', 2)[2], word)
+        from exner import updater
+        self.assertEqual(updater.HEADERS["User-Agent"], "Exner-IME")
+        self.assertEqual(updater.LATEST, "https://api.github.com/repos/miyamoto9265/exner-ime/releases/latest")
 
 
 class LocalModelTest(unittest.TestCase):

@@ -21,7 +21,6 @@ from exner.engine import (  # noqa: E402
     VK_LEFT, VK_OEM_3, VK_RETURN, VK_RIGHT, VK_SPACE, VK_TAB, VK_UP,
     Engine, escape, unescape,
 )
-from exner.history import History  # noqa: E402
 
 log = logging.getLogger(__name__)
 
@@ -88,7 +87,6 @@ class ExnerIBusEngine(IBus.Engine):
     __gtype_name__ = "ExnerIBusEngine"
     _shared_converter = None
     _shared_settings = None
-    _shared_history = None
     _models_started = False
 
     def __init__(self):
@@ -97,7 +95,6 @@ class ExnerIBusEngine(IBus.Engine):
         if cls._shared_settings is None:
             cls._shared_settings = Settings()
             cls._shared_converter = Converter()
-            cls._shared_history = History(enabled=lambda: bool(cls._shared_settings["history_enabled"]))
         if not cls._models_started:
             cls._models_started = True
             import threading
@@ -109,7 +106,6 @@ class ExnerIBusEngine(IBus.Engine):
             cls._shared_settings,
             on_change=lambda what: self._refresh_props() if what == "mode" else None,
             push=self._on_async_push,
-            history=cls._shared_history,
         )
         self.lookup = IBus.LookupTable.new(PAGE_SIZE, 0, True, True)
         self.props = IBus.PropList()

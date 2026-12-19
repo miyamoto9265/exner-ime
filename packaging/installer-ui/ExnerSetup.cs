@@ -9,8 +9,10 @@ using System.Text;
 using System.Threading;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
@@ -23,9 +25,31 @@ namespace ExnerSetup
         [STAThread]
         static int Main()
         {
+#if UNINSTALLER
+            // アンインストールの画面（ExnerUninstall.exe）。同じソースから -Uninstaller でビルドする
+            var args = Environment.GetCommandLineArgs();
+            var rest = new string[Math.Max(0, args.Length - 1)];
+            Array.Copy(args, 1, rest, 0, rest.Length);
+            int pre = Uninstall.Prepare(rest);
+            if (pre >= 0) return pre;
+            var uapp = new Application();
+            uapp.ShutdownMode = ShutdownMode.OnMainWindowClose;
+            var uwin = new UninstallWindow(rest);
+            foreach (var a in rest)
+                if (a.StartsWith("/preview:", StringComparison.OrdinalIgnoreCase)) uwin.Preview(a.Substring(9).ToLowerInvariant());
+            return uapp.Run(uwin);
+#else
             var app = new Application();
             app.ShutdownMode = ShutdownMode.OnMainWindowClose;
-            return app.Run(new SetupWindow());
+            var win = new SetupWindow();
+            foreach (var a in Environment.GetCommandLineArgs())
+            {
+                if (a.StartsWith("/preview:", StringComparison.OrdinalIgnoreCase)) win.Preview(a.Substring(9).ToLowerInvariant());
+                // 自動更新（ExnerIME.exe が新しい版を取ってきて /update で起動する）: はじめの画面を飛ばしてすぐ入れる
+                if (a.Equals("/update", StringComparison.OrdinalIgnoreCase)) win.StartOnLoad();
+            }
+            return app.Run(win);
+#endif
         }
     }
 
@@ -79,25 +103,61 @@ namespace ExnerSetup
                                    HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center };
         }
 
-        // 丸いボタン（グラデの地に白い文字）
-        public static Button Pill(string text)
+        // 丸いボタン（グラデの地に白い文字）。マウスが乗ると明るく・影が濃く、押している間は沈む（縮んで暗く）
+        public static Button Pill(string text, double width = 200, double height = 40, double fontSize = 14)
         {
-            var border = new FrameworkElementFactory(typeof(Border));
-            border.SetValue(Border.CornerRadiusProperty, new CornerRadius(20));
-            border.SetValue(Border.BackgroundProperty, Gradient());
+            var radius = new CornerRadius(height / 2);
+            var grid = new FrameworkElementFactory(typeof(Grid));
+            var bg = new FrameworkElementFactory(typeof(Border));
+            bg.SetValue(Border.CornerRadiusProperty, radius);
+            bg.SetValue(Border.BackgroundProperty, Gradient());
+            grid.AppendChild(bg);
+            var hi = new FrameworkElementFactory(typeof(Border), "hi");   // 明るくする白の膜
+            hi.SetValue(Border.CornerRadiusProperty, radius);
+            hi.SetValue(Border.BackgroundProperty, Brushes.White);
+            hi.SetValue(UIElement.OpacityProperty, 0.0);
+            grid.AppendChild(hi);
+            var lo = new FrameworkElementFactory(typeof(Border), "lo");   // 押したときの暗い膜
+            lo.SetValue(Border.CornerRadiusProperty, radius);
+            lo.SetValue(Border.BackgroundProperty, Hex("#0B3B34"));
+            lo.SetValue(UIElement.OpacityProperty, 0.0);
+            grid.AppendChild(lo);
             var cp = new FrameworkElementFactory(typeof(ContentPresenter));
             cp.SetValue(ContentPresenter.HorizontalAlignmentProperty, HorizontalAlignment.Center);
             cp.SetValue(ContentPresenter.VerticalAlignmentProperty, VerticalAlignment.Center);
-            border.AppendChild(cp);
+            grid.AppendChild(cp);
+
+            var template = new ControlTemplate(typeof(Button)) { VisualTree = grid };
+            var over = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+            over.Setters.Add(new Setter(UIElement.OpacityProperty, 0.14, "hi"));
+            template.Triggers.Add(over);
+            var pressed = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
+            pressed.Setters.Add(new Setter(UIElement.OpacityProperty, 0.0, "hi"));
+            pressed.Setters.Add(new Setter(UIElement.OpacityProperty, 0.16, "lo"));
+            template.Triggers.Add(pressed);
+
+            var shadow = new DropShadowEffect { Color = C("#1E7864"), BlurRadius = 16, ShadowDepth = 5, Direction = 270, Opacity = 0.28 };
+            var scale = new ScaleTransform(1, 1);
             var b = new Button
             {
-                Template = new ControlTemplate(typeof(Button)) { VisualTree = border },
-                Content = new TextBlock { Text = text, FontSize = 14, FontWeight = FontWeights.Bold, Foreground = Brushes.White, FontFamily = Font },
-                Width = 200, Height = 40, Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Center,
-                Effect = new DropShadowEffect { Color = C("#1E7864"), BlurRadius = 16, ShadowDepth = 5, Direction = 270, Opacity = 0.28 }
+                Template = template,
+                Content = new TextBlock { Text = text, FontSize = fontSize, FontWeight = FontWeights.Bold, Foreground = Brushes.White, FontFamily = Font },
+                Width = width, Height = height, Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Center,
+                Effect = shadow, RenderTransform = scale, RenderTransformOrigin = new Point(0.5, 0.5)
             };
-            b.MouseEnter += delegate { b.Opacity = 0.92; };
-            b.MouseLeave += delegate { b.Opacity = 1; };
+            Action<double, double, double, double> to = delegate(double s, double blur, double depth, double op)
+            {
+                var d = new Duration(TimeSpan.FromMilliseconds(110));
+                scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(s, d));
+                scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(s, d));
+                shadow.BeginAnimation(DropShadowEffect.BlurRadiusProperty, new DoubleAnimation(blur, d));
+                shadow.BeginAnimation(DropShadowEffect.ShadowDepthProperty, new DoubleAnimation(depth, d));
+                shadow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(op, d));
+            };
+            b.MouseEnter += delegate { to(1.0, 22, 7, 0.40); };
+            b.MouseLeave += delegate { to(1.0, 16, 5, 0.28); };
+            b.PreviewMouseLeftButtonDown += delegate { to(0.97, 8, 2, 0.24); };
+            b.PreviewMouseLeftButtonUp += delegate { to(1.0, b.IsMouseOver ? 22 : 16, b.IsMouseOver ? 7 : 5, b.IsMouseOver ? 0.40 : 0.28); };
             return b;
         }
 
@@ -122,22 +182,33 @@ namespace ExnerSetup
         const double W = 240, H = 200, T = 84;           // 板の一辺
         const double K = T / 200.0;                       // ロゴの作図（板 200）からの縮尺
         const double R = 88 * K, D = 150 * K, Spread = 0.13, Size = 0.3, Step = 1.8;
-        readonly Ellipse[] sharp = new Ellipse[3], blur = new Ellipse[3];
+        // 円は大きさを固定して作り、毎こまの移動と拡大は RenderTransform で行う。
+        // （以前は毎こま Width・Height・Canvas.Left/Top を書き換えていて、窓の UseLayoutRounding で
+        //   位置と大きさがそれぞれ 1px 単位に丸められ、円が小刻みに震えて見えた）
+        const double Base = 100;
+        readonly ScaleTransform[] scales = new ScaleTransform[3];
+        readonly TranslateTransform[] moves = new TranslateTransform[3];
         readonly Stopwatch clock = new Stopwatch();
         bool running;
 
         public Loader()
         {
             Width = W; Height = H; ClipToBounds = false;
+            UseLayoutRounding = false;   // 子にも引き継がれる
             string[] cols = { Theme.Stops[0], Theme.Stops[8], Theme.Stops[4] };
             var blurLayer = new Canvas { Width = W, Height = H, Effect = new BlurEffect { Radius = 12 } };
             blurLayer.Clip = new RectangleGeometry(new Rect(W / 2 - T / 2, H / 2 - T / 2, T, T), T * 0.23, T * 0.23);
             for (int i = 0; i < 3; i++)
             {
-                sharp[i] = new Ellipse { Fill = Theme.Hex(cols[i]) };
-                blur[i] = new Ellipse { Fill = Theme.Hex(cols[i]) };
-                Children.Add(sharp[i]);
-                blurLayer.Children.Add(blur[i]);
+                scales[i] = new ScaleTransform(1, 1);
+                moves[i] = new TranslateTransform();
+                var tg = new TransformGroup();
+                tg.Children.Add(scales[i]);
+                tg.Children.Add(moves[i]);
+                var sharp = new Ellipse { Fill = Theme.Hex(cols[i]), Width = Base, Height = Base, RenderTransform = tg };
+                var blur = new Ellipse { Fill = Theme.Hex(cols[i]), Width = Base, Height = Base, RenderTransform = tg };
+                Children.Add(sharp);
+                blurLayer.Children.Add(blur);
             }
             Children.Add(blurLayer);
             // ガラスの板（色 2 のグラデ 72%・縁の光・輪）。png は周りに 40px の余白つき、3 倍の解像度
@@ -180,11 +251,8 @@ namespace ExnerSetup
                 double r = R * (1 + Spread * Math.Sin(Rad(2 * t + i * 77)));
                 double d = D * (1 + Size * Math.Cos(ang + Rad(105)));
                 double x = W / 2 + Math.Cos(ang) * r - d / 2, y = H / 2 + Math.Sin(ang) * r - d / 2;
-                foreach (var el in new[] { sharp[i], blur[i] })
-                {
-                    el.Width = d; el.Height = d;
-                    SetLeft(el, x); SetTop(el, y);
-                }
+                scales[i].ScaleX = scales[i].ScaleY = d / Base;
+                moves[i].X = x; moves[i].Y = y;
             }
         }
 
@@ -215,10 +283,12 @@ namespace ExnerSetup
         readonly Grid license = new Grid();
         readonly Loader loader = new Loader(), restLoader = new Loader();
         readonly Border bar = new Border();
-        readonly TextBlock runNote, startNote, doneNote;
+        readonly TextBlock runNote, startNote, doneTitle, doneNote;
+        Button doneBtn, laterBtn;
+        bool restartMode;
         readonly Button close;
         double barTarget, barNow;
-        bool busy;
+        bool busy, upgrade;
         string workDir;
 
         public SetupWindow()
@@ -240,7 +310,7 @@ namespace ExnerSetup
 
             var card = new Border
             {
-                Width = 440, Height = 340, CornerRadius = new CornerRadius(12), Background = Theme.Ground, Margin = new Thickness(24),
+                Width = 440, MinHeight = 340, CornerRadius = new CornerRadius(12), Background = Theme.Ground, Margin = new Thickness(24),
                 BorderBrush = new SolidColorBrush(Color.FromArgb(28, 0, 0, 0)), BorderThickness = new Thickness(1),
                 Effect = new DropShadowEffect { BlurRadius = 30, ShadowDepth = 8, Direction = 270, Opacity = 0.22 }
             };
@@ -250,61 +320,99 @@ namespace ExnerSetup
             card.MouseLeftButtonDown += delegate(object s, MouseButtonEventArgs e) { if (e.ButtonState == MouseButtonState.Pressed) DragMove(); };
 
             root.Children.Add(pages);
-            close = Theme.Link("✕", Theme.Faint);
-            ((TextBlock)close.Content).TextDecorations = null;
-            ((TextBlock)close.Content).FontSize = 13;
+            close = Theme.Link("", Theme.Faint);
+            var cross = new Canvas { Width = 11, Height = 11, Margin = new Thickness(6), Background = Brushes.Transparent };
+            cross.Children.Add(new Line { X1 = 0.5, Y1 = 0.5, X2 = 10.5, Y2 = 10.5, Stroke = Hex("#8A9099"), StrokeThickness = 1.2 });
+            cross.Children.Add(new Line { X1 = 10.5, Y1 = 0.5, X2 = 0.5, Y2 = 10.5, Stroke = Hex("#8A9099"), StrokeThickness = 1.2 });
+            close.Content = cross;
             close.HorizontalAlignment = HorizontalAlignment.Right;
             close.VerticalAlignment = VerticalAlignment.Top;
-            close.Margin = new Thickness(0, 10, 16, 0);
+            close.Margin = new Thickness(0, 18 - 6, 440 - 414 - 11 - 6, 0);
             close.ToolTip = "閉じる";
             close.Click += delegate { Close(); };
             root.Children.Add(close);
 
-            // はじめ: ロゴとボタン 1 つだけ
-            start.VerticalAlignment = VerticalAlignment.Center;
-            start.Children.Add(new Image { Source = Theme.Png("Logo.png"), Width = 260, Height = 49, Stretch = Stretch.Fill, HorizontalAlignment = HorizontalAlignment.Center });
-            var installBtn = Theme.Pill("インストール");
-            installBtn.Margin = new Thickness(0, 40, 0, 0);
+            // はじめ: 輪・「Exner 日本語入力」・ボタン・ライセンスと版。座標は 440×340 の窓の中の位置（組版台の「はじめ」）
+            var face = new Canvas { Width = 440, Height = 340 };
+            var ring = new Ellipse { Width = 124, Height = 124, StrokeThickness = 124 * 21.0 / 123, Stroke = Theme.Gradient() };
+            Canvas.SetLeft(ring, 158); Canvas.SetTop(ring, 44);
+            face.Children.Add(ring);
+            // 文字は Logo.png（3 倍の解像度で Inter 700 と Noto Sans JP 900 を組んだ絵）から切り出す。
+            // 「Exner」の右端と「日本語入力」の左端の隙間 12 の真ん中を窓の中心 x=220 に、下端を 209 にそろえる
+            var logo = Theme.Png("Logo.png");
+            var exner = Crop(logo, 155, 42, 234, 67);        // 下端 109 = 字の並びの線 108 + 1
+            var nihongo = Crop(logo, 406, 40, 362, 73);      // 下端 113 は並びの線 108 より 5 下
+            double exH = 29, exW = exH * 234 / 67;
+            double jaH = 21.8, jaW = jaH * 362 / 73, jaDrop = jaH * 5 / 73;
+            // 「Exner」はロゴのグラデ（135°）で塗る: 切り出した字を型（OpacityMask）にして、墨の箱いっぱいのグラデを抜く
+            var exnerInk = new Rectangle { Width = exW, Height = exH, Fill = Theme.Gradient(), OpacityMask = new ImageBrush(exner) { Stretch = Stretch.Fill } };
+            RenderOptions.SetBitmapScalingMode(exnerInk, BitmapScalingMode.HighQuality);
+            Canvas.SetLeft(exnerInk, 220 - 6 - exW); Canvas.SetTop(exnerInk, 209 - exH + exH / 67);
+            face.Children.Add(exnerInk);
+            AddImage(face, nihongo, 220 + 6, 209 - jaH + jaDrop, jaW, jaH);
+            var installBtn = Theme.Pill("インストール", 222, 42, 14.5);
             installBtn.Click += delegate { Install(); };
-            start.Children.Add(installBtn);
-            var licBtn = Theme.Link("ライセンス", Theme.Faint);
-            licBtn.Margin = new Thickness(0, 16, 0, 0);
+            Canvas.SetLeft(installBtn, 109); Canvas.SetTop(installBtn, 231);
+            face.Children.Add(installBtn);
+            var footInner = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+            var licBtn = Theme.Link("ライセンス", Theme.Ink);
+            ((TextBlock)licBtn.Content).FontSize = 11;
             licBtn.Click += delegate { license.Visibility = Visibility.Visible; };
-            start.Children.Add(licBtn);
+            footInner.Children.Add(licBtn);
+            var ver = new TextBlock { Text = "v" + version, FontSize = 11, Foreground = Theme.Ink, FontFamily = new FontFamily("Segoe UI, Yu Gothic UI"), Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            footInner.Children.Add(ver);
+            var footBox = new Grid { Width = 440 };
+            footBox.Children.Add(footInner);
+            Canvas.SetLeft(footBox, 0); Canvas.SetTop(footBox, 282);
+            face.Children.Add(footBox);
+            start.Children.Add(face);
             startNote = Theme.Label("", 11.5, Hex("#B3261E"), FontWeights.Normal);
-            startNote.Margin = new Thickness(24, 14, 24, 0);
+            startNote.Margin = new Thickness(24, -18, 24, 16);
             startNote.TextWrapping = TextWrapping.Wrap;
+            startNote.Visibility = Visibility.Collapsed;
             start.Children.Add(startNote);
-            start.Children.Add(Theme.Label(version, 10.5, Theme.Faint, FontWeights.Normal));
-            ((TextBlock)start.Children[start.Children.Count - 1]).Margin = new Thickness(0, 6, 0, 0);
 
             // インストール中: ロード画面の動き
             run.VerticalAlignment = VerticalAlignment.Center;
             loader.HorizontalAlignment = HorizontalAlignment.Center;
             run.Children.Add(loader);
-            run.Children.Add(Theme.Label("インストールしています", 15, Theme.Ink, FontWeights.Bold));
+            run.Children.Add(Theme.Label("インストール中", 15, Theme.Ink, FontWeights.Bold));
             var track = new Border { Width = 220, Height = 4, CornerRadius = new CornerRadius(2), Background = Hex("#E1E4E8"), Margin = new Thickness(0, 14, 0, 0), HorizontalAlignment = HorizontalAlignment.Center };
             bar.Width = 0; bar.Height = 4; bar.CornerRadius = new CornerRadius(2); bar.Background = Theme.Gradient(); bar.HorizontalAlignment = HorizontalAlignment.Left;
             track.Child = bar;
             run.Children.Add(track);
-            runNote = Theme.Label("準備しています", 11, Theme.Faint, FontWeights.Normal);
+            runNote = Theme.Label("準備しています…", 11, Theme.Ink, FontWeights.Normal);
             runNote.Margin = new Thickness(0, 9, 0, 0);
             run.Children.Add(runNote);
 
             // 準備ができました
             done.VerticalAlignment = VerticalAlignment.Center;
+            done.Margin = new Thickness(0, 0, 0, 12);   // 絵の上の空きの分、上下の余白がつり合うよう少し上げる
             restLoader.HorizontalAlignment = HorizontalAlignment.Center;
-            restLoader.Margin = new Thickness(0, -10, 0, -14);
+            restLoader.LayoutTransform = new ScaleTransform(0.8, 0.8);
+            restLoader.Margin = new Thickness(0, -14, 0, -16);
             done.Children.Add(restLoader);
-            done.Children.Add(Theme.Label("準備ができました", 18, Theme.Ink, FontWeights.Bold));
-            doneNote = Theme.Label("Win ＋ Space で入力方法を切り替えて、\n" + AppName + " を選んでください。", 11.5, Theme.Sub, FontWeights.Normal);
-            doneNote.Margin = new Thickness(0, 10, 0, 0);
-            doneNote.LineHeight = 19;
+            doneTitle = Theme.Label("準備ができました", 18, Theme.Ink, FontWeights.Bold);
+            done.Children.Add(doneTitle);
+            doneNote = Theme.Label("Win ＋ Space で入力方法を切り替えて、\n" + AppName + " を選んでください。", 11.5, Theme.Ink, FontWeights.Normal);
+            doneNote.Margin = new Thickness(0, 8, 0, 0);
+            doneNote.LineHeight = 18;
             done.Children.Add(doneNote);
-            var startBtn = Theme.Pill("はじめる");
-            startBtn.Margin = new Thickness(0, 20, 0, 0);
-            startBtn.Click += delegate { LaunchApp(); Close(); };
-            done.Children.Add(startBtn);
+            doneBtn = Theme.Pill("はじめる");
+            doneBtn.Margin = new Thickness(0, 16, 0, 0);
+            doneBtn.Click += delegate
+            {
+                if (restartMode) RestartNow();
+                else { LaunchApp(); Close(); }
+            };
+            done.Children.Add(doneBtn);
+            // 再起動が要るときだけ出す
+            laterBtn = Theme.Link("あとで", Theme.Ink);
+            ((TextBlock)laterBtn.Content).FontSize = 11;
+            laterBtn.Margin = new Thickness(0, 12, 0, 0);
+            laterBtn.Visibility = Visibility.Collapsed;
+            laterBtn.Click += delegate { Close(); };
+            done.Children.Add(laterBtn);
 
             // ライセンスの全文（はじめの画面の上に重ねる）
             license.Background = Theme.Ground;
@@ -320,7 +428,7 @@ namespace ExnerSetup
             lic.Children.Add(new ScrollViewer
             {
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                Content = new TextBlock { Text = Theme.Text("License.txt"), FontSize = 11, Foreground = Theme.Sub, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Yu Gothic UI") }
+                Content = new TextBlock { Text = Theme.Text("License.txt"), FontSize = 11, Foreground = Theme.Ink, TextWrapping = TextWrapping.Wrap, FontFamily = new FontFamily("Consolas, Yu Gothic UI") }
             });
             license.Children.Add(lic);
 
@@ -340,6 +448,28 @@ namespace ExnerSetup
 
         static SolidColorBrush Hex(string s) { return Theme.Hex(s); }
 
+        void SetNote(string text)
+        {
+            startNote.Text = text;
+            startNote.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+            if (!string.IsNullOrEmpty(text) && !busy) Show(start);   // 自動更新で UAC を断ったときなども、はじめの画面に戻す
+        }
+
+        static CroppedBitmap Crop(BitmapSource src, int x, int y, int w, int h)
+        {
+            var c = new CroppedBitmap(src, new Int32Rect(x, y, w, h));
+            c.Freeze();
+            return c;
+        }
+
+        static void AddImage(Canvas canvas, ImageSource src, double x, double y, double w, double h)
+        {
+            var img = new Image { Source = src, Width = w, Height = h, Stretch = Stretch.Fill, SnapsToDevicePixels = false };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            Canvas.SetLeft(img, x); Canvas.SetTop(img, y);
+            canvas.Children.Add(img);
+        }
+
         void Show(UIElement page)
         {
             foreach (UIElement p in new UIElement[] { start, run, done }) p.Visibility = p == page ? Visibility.Visible : Visibility.Collapsed;
@@ -352,9 +482,18 @@ namespace ExnerSetup
             Cleanup(false);
         }
 
+        public void StartOnLoad()
+        {
+            Show(run);
+            ContentRendered += delegate { Install(); };
+        }
+
         void Install()
         {
-            startNote.Text = "";
+            SetNote("");
+            // 前の版の入力方式が入っていたら上書き。各アプリに読み込まれた古い DLL は再起動まで入れ替わらず、
+            // 入力方式の一覧のアイコンなども再起動（サインインし直し）で切り替わるので、上書きでは必ず再起動を勧める
+            upgrade = WasInstalled();
             string core, log;
             try
             {
@@ -367,7 +506,7 @@ namespace ExnerSetup
             }
             catch (Exception ex)
             {
-                startNote.Text = "インストーラーを一時フォルダーに展開できませんでした: " + ex.Message;
+                SetNote("インストーラーを一時フォルダーに展開できませんでした: " + ex.Message);
                 return;
             }
 
@@ -382,9 +521,9 @@ namespace ExnerSetup
             }
             catch (Win32Exception ex)
             {
-                startNote.Text = ex.NativeErrorCode == 1223
+                SetNote(ex.NativeErrorCode == 1223
                     ? "インストールには管理者の許可が必要です。もう一度「インストール」を押してください。"
-                    : "インストーラーを起動できませんでした: " + ex.Message;
+                    : "インストーラーを起動できませんでした: " + ex.Message);
                 Cleanup(false);
                 return;
             }
@@ -417,7 +556,7 @@ namespace ExnerSetup
                 Dispatcher.Invoke(new Action(delegate
                 {
                     barTarget = Math.Min(0.95, Math.Max(0.03, (double)f / Math.Max(1, fileCount) * 0.9 + (reg ? 0.05 : 0)));
-                    runNote.Text = reg ? "入力方式を登録しています" : f > 0 ? "ファイルを置いています" : "準備しています";
+                    runNote.Text = reg ? "設定を構成しています…" : f > 0 ? "ファイルをコピーしています…" : "準備しています…";
                 }));
                 if (exited) break;
             }
@@ -433,16 +572,65 @@ namespace ExnerSetup
             if (code == 0)
             {
                 barTarget = 1;
-                if (needRestart) doneNote.Text += "\n一部はパソコンを再起動したあとに切り替わります。";
+                // インストールの初めに ExnerIME.exe を止めているので、すぐ起動し直す(再起動を待たずに日本語入力が使える)
+                LaunchApp();
+                if (needRestart || upgrade) ShowRestart();
                 Show(done);
                 Cleanup(false);
             }
             else
             {
                 Show(start);
-                startNote.Text = "インストールできませんでした（コード " + code + "）。記録: " + log;
+                SetNote("インストールできませんでした（コード " + code + "）。記録: " + log);
                 Cleanup(true);
             }
+        }
+
+        // 上書きのときと、Inno が再起動が要ると判断したとき(日本語入力は再起動しなくても使える)
+        void ShowRestart()
+        {
+            restartMode = true;
+            doneTitle.Text = "インストールが完了しました";
+            doneNote.Text = "タスクバーや入力方式の一覧の表示は、パソコンの再起動後に新しくなります。";
+            ((TextBlock)doneBtn.Content).Text = "今すぐ再起動";
+            laterBtn.Visibility = Visibility.Visible;
+        }
+
+        void RestartNow()
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo("shutdown.exe", "/r /t 0") { UseShellExecute = false, CreateNoWindow = true });
+                Close();
+            }
+            catch (Exception ex)
+            {
+                doneNote.Text = "再起動できませんでした: " + ex.Message;
+            }
+        }
+
+        // 画面の確認用: ExnerSetup.exe /preview:done または /preview:restart で、インストールせずにその画面を出す
+        public void Preview(string page)
+        {
+            if (page == "restart") ShowRestart();
+            if (page == "done" || page == "restart") { barTarget = 1; Show(done); }
+            else if (page == "run") Show(run);
+        }
+
+        static bool WasInstalled()
+        {
+            try
+            {
+                using (var hk = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                {
+                    using (var k = hk.OpenSubKey(@"Software\ExnerIME"))
+                        if (k != null && k.GetValue("InstallDir") != null) return true;
+                    using (var k = hk.OpenSubKey(@"SOFTWARE\Microsoft\CTF\TIP\{E65CA52F-D7D2-40B8-ABA6-A7FE331EF14B}"))
+                        if (k != null) return true;
+                }
+            }
+            catch (Exception) { }
+            return false;
         }
 
         void LaunchApp()

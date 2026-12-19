@@ -40,7 +40,8 @@ ROMAJI = {
     # z と組み合わせる記号(Google 日本語入力と同じ)
     "zh": "←", "zj": "↓", "zk": "↑", "zl": "→", "z-": "〜", "z.": "…", "z,": "‥", "z/": "・", "z[": "『", "z]": "』",
 }
-# 日本語入力中に打った英字は全角で入れる(変換すると半角も選べる)。数字は半角のまま(表記の方針)
+# 日本語入力中に打った小文字の英字(かなにならないもの)は全角で入れる(変換すると半角も選べる)。
+# 大文字は英語の語なので半角のまま。数字も半角のまま(表記の方針)
 FULL_LETTERS = str.maketrans({chr(c): chr(c + 0xFEE0) for c in [*range(0x41, 0x5B), *range(0x61, 0x7B)]})
 
 
@@ -103,12 +104,13 @@ class Romaji:
             self.kana = self.kana[:-1]
 
     def add_letter(self, ch):
-        """大文字など、ローマ字にしない英字を足す(全角で)。"""
+        """大文字を足す。英語の語(IME など)なので半角のまま(変換すると全角も選べる)。"""
         self.flush()
-        self.kana += full_letters(ch)
+        self.kana += ch
 
     def text(self):
-        return self.kana + self.pending
+        """入力中の表示。打ちかけのローマ字も、確定したときと同じ全角で見せる。"""
+        return self.kana + full_letters(self.pending)
 
     def empty(self):
         return not self.kana and not self.pending
