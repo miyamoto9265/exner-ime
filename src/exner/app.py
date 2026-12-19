@@ -226,6 +226,7 @@ def main():
         return
     if "--unsetup" in args:  # アンインストール時(本人として)
         win32.install_layout(remove=True)
+        win32.forget_tip_user_settings()
         win32.set_autostart(APP_NAME, False)
         return
     if not win32.single_instance(MUTEX_NAME):

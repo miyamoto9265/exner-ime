@@ -86,6 +86,7 @@ namespace ExnerSetup
             }
             string self = Process.GetCurrentProcess().MainModule.FileName;
             string selfDir = System.IO.Path.GetDirectoryName(self);
+            if (!preview) TempFiles.SweepOld(self);
             // インストール先から起動されたら、一時フォルダーに写して起動し直す（自分のいるフォルダーを消せるように）
             if (!fromTemp && !preview && File.Exists(System.IO.Path.Combine(selfDir, "unins000.exe")))
             {
@@ -353,6 +354,9 @@ namespace ExnerSetup
             foreach (var p in Process.GetProcessesByName("ExnerIME"))
                 try { p.Kill(); p.WaitForExit(3000); } catch (Exception) { }
             int failed = Uninstall.DeleteUserData(localDir, roamingDir, keep);
+            // キーボード一覧から外したときに残る本人の TIP のキー（Enable=0）。ExnerIME.exe --unsetup でも消すが、念のため
+            try { Registry.CurrentUser.DeleteSubKeyTree(@"Software\Microsoft\CTF\TIP\{E65CA52F-D7D2-40B8-ABA6-A7FE331EF14B}", false); }
+            catch (Exception) { }
             Dispatcher.Invoke(new Action(delegate
             {
                 busy = false;
@@ -367,13 +371,8 @@ namespace ExnerSetup
         // 一時フォルダーに写した自分を、終わったあとに消す
         void DeleteSelfLater()
         {
-            if (!fromTemp) return;
-            try
-            {
-                Process.Start(new ProcessStartInfo("cmd.exe", "/C ping 127.0.0.1 -n 3 >nul & del /F /Q \"" + self + "\"")
-                { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden });
-            }
-            catch (Exception) { }
+            // 以前は 2 秒待って 1 回だけ消していて、まだ終わりきっていないと残った。消えるまで消し直す
+            if (fromTemp) TempFiles.DeleteLater(self, false);
         }
     }
 }

@@ -39,6 +39,7 @@ namespace ExnerSetup
                 if (a.StartsWith("/preview:", StringComparison.OrdinalIgnoreCase)) uwin.Preview(a.Substring(9).ToLowerInvariant());
             return uapp.Run(uwin);
 #else
+            TempFiles.SweepOld(null);
             var app = new Application();
             app.ShutdownMode = ShutdownMode.OnMainWindowClose;
             var win = new SetupWindow();
@@ -172,6 +173,42 @@ namespace ExnerSetup
                 Cursor = Cursors.Hand, HorizontalAlignment = HorizontalAlignment.Center, Background = Brushes.Transparent
             };
             return b;
+        }
+    }
+
+    // 一時フォルダーに置いたもの（展開したインストーラー・アンインストールの画面の写し）の片付け
+    static class TempFiles
+    {
+        // すぐ消せなければ（終わった直後でまだ開かれている・使用中）、裏の cmd で 1 分ほど消し直す。
+        // 再起動時の削除の予約は管理者でないとできないので使わない
+        public static void DeleteLater(string path, bool isDir)
+        {
+            if (string.IsNullOrEmpty(path) || path.IndexOf('"') >= 0) return;
+            string del = isDir ? "rd /S /Q \"" + path + "\"" : "del /F /Q \"" + path + "\"";
+            string cmd = "/S /C \"for /L %i in (1,1,60) do @if exist \"" + path + "\" (" + del + " >nul 2>&1 & ping -n 2 127.0.0.1 >nul)\"";
+            try
+            {
+                Process.Start(new ProcessStartInfo("cmd.exe", cmd)
+                { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden, WorkingDirectory = System.IO.Path.GetTempPath() });
+            }
+            catch (Exception) { }
+        }
+
+        // 前の回に残ったもの（10 分より古い ExnerSetup-* と ExnerUninstall-*.exe）を消す。使用中なら残す
+        public static void SweepOld(string except)
+        {
+            try
+            {
+                string tmp = System.IO.Path.GetTempPath();
+                DateTime old = DateTime.Now.AddMinutes(-10);
+                foreach (var d in Directory.GetDirectories(tmp, "ExnerSetup-*"))
+                    if (Directory.GetLastWriteTime(d) < old)
+                        try { Directory.Delete(d, true); } catch (Exception) { }
+                foreach (var f in Directory.GetFiles(tmp, "ExnerUninstall-*.exe"))
+                    if (!string.Equals(f, except, StringComparison.OrdinalIgnoreCase) && File.GetLastWriteTime(f) < old)
+                        try { File.Delete(f); } catch (Exception) { }
+            }
+            catch (Exception) { }
         }
     }
 
@@ -650,13 +687,25 @@ namespace ExnerSetup
         void Cleanup(bool keepLog)
         {
             if (workDir == null) return;
+            // Inno が終わった直後は core.exe がまだ開かれていて消せないことがある（以前はそのまま 167MB が残っていた）
+            bool left = false;
             try
             {
                 foreach (var f in Directory.GetFiles(workDir))
-                    if (!(keepLog && f.EndsWith(".log"))) File.Delete(f);
+                    if (!(keepLog && f.EndsWith(".log")))
+                        try { File.Delete(f); } catch (Exception) { left = true; }
                 if (!keepLog) Directory.Delete(workDir, true);
             }
-            catch (Exception) { }
+            catch (Exception) { left = true; }
+            if (left)
+            {
+                if (keepLog)
+                {
+                    foreach (var f in Directory.GetFiles(workDir))
+                        if (!f.EndsWith(".log")) TempFiles.DeleteLater(f, false);
+                }
+                else TempFiles.DeleteLater(workDir, true);
+            }
             if (!keepLog) workDir = null;
         }
 
