@@ -472,17 +472,17 @@ class SettingsWindow:
 
     def draw_nav(self):
         c = self.c
-        # ロゴ: 円 B と Exner(丸は大文字の高さの 1.88 倍、間は 0.225 文字)
-        size, cap = 17, 17 * 0.72
-        d = cap * 1.88
-        x, y = 18, 20
-        def ring(W, H):
-            R, r = W / 2, W / 2 * 20 / 30
-            return _shape(W, H, [(lambda a, b: r <= ((a - R) ** 2 + (b - R) ** 2) ** 0.5 <= R,
-                                  lambda a, b: _brand_at((a + b) / (2 * W)))], self.NAV_BG, n=5)
-        c.create_image(self.P(x), self.P(y), anchor="nw", image=self.image("ring", self.P(d), self.P(d), ring))
-        self.text(x + d + size * 0.225, y + d / 2, "Exner", size, INK, True, anchor="w")
-        y = 20 + d + 16
+        # ロゴ: 「○ Exner 日本語入力」の確定版の 1 行組み(tools/make_lockup.py で拡大率ごとに作った画像)
+        pct = min((100, 125, 150, 175, 200, 250, 300), key=lambda p: abs(p - self.s * 100))
+        try:
+            img = self.images.get("lockup") or tk.PhotoImage(file=resource_path("assets", "lockup", f"lockup_{pct}.png"))
+            self.images["lockup"] = img
+            c.create_image(self.P(14), self.P(22), anchor="nw", image=img)
+            d = img.height() / self.s
+        except tk.TclError:
+            d = 20
+            self.text(18, 22, "Exner", 17, INK, True)
+        y = 22 + d + 18
         for key, name in self.PAGES:
             tag = "nav_" + key
             if key == self.page:
@@ -525,7 +525,7 @@ class SettingsWindow:
         def model(cx, cy, cw):
             self.text(cx, cy, "モデル", 11, self.SUB)
             return self.bottom(self.text(cx + cw, cy, engine_status().replace("モデル: ", ""), 11, INK, anchor="ne"))
-        y = self.card(x, y, w, [self.srow("AI で変換する", "文脈から同じ読みの言葉を選び分けます（このPCの中で動作）。",
+        y = self.card(x, y, w, [self.srow("AI で変換する", "文脈から同じ読みの言葉を選び分けます。",
                                           st["ai_enabled"], flip("ai_enabled")), model])
         y = self.label(x, y + 14, "学習")
 
