@@ -48,7 +48,7 @@ enum Theme {
 }
 
 /// 左上を原点にした座標で部品を置く (Windows 版の Canvas と同じ数字を使うため)
-final class FlippedView: NSView {
+class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
