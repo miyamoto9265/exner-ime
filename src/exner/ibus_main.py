@@ -291,7 +291,7 @@ class ExnerIBusEngine(IBus.Engine):
         )
         self.prop_live = IBus.Property.new(
             "exner.live", IBus.PropType.TOGGLE,
-            IBus.Text.new_from_string("ライブ変換（試作）"), None,
+            IBus.Text.new_from_string("ライブ変換"), None,
             IBus.Text.new_from_string("入力と同時に自動変換するモード"),
             True, True,
             IBus.PropState.CHECKED if info.get("live_conversion") else IBus.PropState.UNCHECKED, None,

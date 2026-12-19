@@ -403,28 +403,21 @@ final class ExnerInputController: IMKInputController {
     // メニューバーの入力メニュー項目(モデル確認・AI 切り替え・ライブ変換切り替え・設定フォルダー)
     override func menu() -> NSMenu! {
         let m = NSMenu(title: "Exner IME")
-        var modelName = "未接続"
         var aiOn = true
         var liveOn = false
         if let raw = EngineSocket.shared.request(clientID: clientID, line: "INFO"),
            let data = raw.data(using: .utf8),
            let info = try? JSONDecoder().decode(InfoPayload.self, from: data) {
-            modelName = info.model
             aiOn = info.ai_enabled
             liveOn = info.live_conversion
         }
-
-        let modelItem = NSMenuItem(title: "モデル: \(modelName)", action: nil, keyEquivalent: "")
-        modelItem.isEnabled = false
-        m.addItem(modelItem)
-        m.addItem(.separator())
 
         let aiItem = NSMenuItem(title: "AI 変換 (F9)", action: #selector(toggleAI(_:)), keyEquivalent: "")
         aiItem.target = self
         aiItem.state = aiOn ? .on : .off
         m.addItem(aiItem)
 
-        let liveItem = NSMenuItem(title: "ライブ変換（試作）", action: #selector(toggleLive(_:)), keyEquivalent: "")
+        let liveItem = NSMenuItem(title: "ライブ変換", action: #selector(toggleLive(_:)), keyEquivalent: "")
         liveItem.target = self
         liveItem.state = liveOn ? .on : .off
         m.addItem(liveItem)
