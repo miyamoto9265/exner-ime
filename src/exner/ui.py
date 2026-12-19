@@ -8,6 +8,7 @@ from .config import resource_path
 from .history import HISTORY_DIR
 
 FONT = "Yu Gothic UI"
+EMOJI_FONT = "Segoe UI Emoji"  # Yu Gothic UI には絵文字が無く、□ になる(tkinter は白黒で描く)
 INK, SUBTLE, LINE, ACCENT, SELECT_BG = "#1f1f1f", "#8a8a8a", "#d4d4d4", "#2f6fdd", "#e6eefc"
 
 
@@ -85,7 +86,8 @@ class CandidateWindow:
                     note.pack_forget()
                 bar.config(bg=ACCENT if selected else bg)
                 num.config(text=str(n), fg=ACCENT if selected else SUBTLE)
-                text.config(text=cand)
+                emoji = desc == "絵文字" or any(ord(c) >= 0x1F000 for c in cand)
+                text.config(text=cand, font=(EMOJI_FONT if emoji else FONT, 12))
                 if ai_pick:
                     mark.pack(side="left", padx=(0, 10))
                 else:
