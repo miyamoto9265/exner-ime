@@ -1,4 +1,4 @@
-# MCK-Bench 400（公開前の下書き）
+# MCK-Bench 400
 
 MCK-Bench（Multi-domain Contextual Kana Conversion）は、かな入力の変換（漢字・カタカナ・かな書き）が文脈を汲めるかを測る日本語 IME のベンチマークです。この版は 400 大問・931 文です。
 
