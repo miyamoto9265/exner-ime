@@ -174,10 +174,12 @@ struct AnyDecodable: Decodable {
 private final class CandidateRowView: NSView {
     private let selected: Bool
     private let aiPick: Bool
+    private let candLabel: NSTextField
 
     init(num: Int, cand: String, selected: Bool, aiPick: Bool, desc: String) {
         self.selected = selected
         self.aiPick = aiPick
+        candLabel = NSTextField(labelWithString: cand)
         super.init(frame: .zero)
         wantsLayer = true
 
@@ -186,15 +188,23 @@ private final class CandidateRowView: NSView {
         numLabel.textColor = NSColor(calibratedRed: 0.54, green: 0.56, blue: 0.60, alpha: 1.0) // #8a9099
         numLabel.alignment = .right
 
-        let candLabel = NSTextField(labelWithString: cand)
+        candLabel.alignment = .left
+        candLabel.lineBreakMode = .byClipping
         candLabel.font = NSFont.systemFont(ofSize: 13.5, weight: selected ? .medium : .regular)
         candLabel.textColor = NSColor(calibratedRed: 0.086, green: 0.094, blue: 0.114, alpha: 1.0) // #16181d
 
         let row = NSStackView(views: [numLabel, candLabel])
         row.orientation = .horizontal
         row.alignment = .centerY
+        // 番号は左端の 14pt の列に右寄せ、候補はその右から左寄せ(Windows 版と同じ並び)。
+        // 既定の gravityAreas だと行ごとに長さで位置がずれて、番号と候補が右や真ん中に寄る
+        row.distribution = .fill
         row.spacing = 6
-        row.edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: aiPick ? 16 : 10)
+        numLabel.setContentHuggingPriority(.required, for: .horizontal)
+        numLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        candLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        candLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        row.edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: 16)
         row.translatesAutoresizingMaskIntoConstraints = false
 
         NSLayoutConstraint.activate([
@@ -205,6 +215,7 @@ private final class CandidateRowView: NSView {
             let descLabel = NSTextField(labelWithString: desc)
             descLabel.font = NSFont.systemFont(ofSize: 11)
             descLabel.textColor = NSColor(calibratedRed: 0.54, green: 0.56, blue: 0.60, alpha: 1.0)
+            descLabel.setContentHuggingPriority(.required, for: .horizontal)
             row.addArrangedSubview(descLabel)
         }
 
@@ -235,9 +246,10 @@ private final class CandidateRowView: NSView {
             bar.fill()
         }
         if aiPick {
-            // Exner LM が先頭に引き上げた候補を示す緑の小点(直径 4.5)
+            // Exner LM が先頭に引き上げた候補を示す緑の小点(直径 4.5)。Windows 版と同じく候補の文字のすぐ後ろ
             let d: CGFloat = 4.5
-            let dotRect = NSRect(x: bounds.maxX - d - 6, y: (bounds.height - d) / 2.0, width: d, height: d)
+            let textW = candLabel.attributedStringValue.size().width
+            let dotRect = NSRect(x: candLabel.frame.minX + textW + 4, y: (bounds.height - d) / 2.0, width: d, height: d)
             let dot = NSBezierPath(ovalIn: dotRect)
             NSColor(calibratedRed: 0.243, green: 0.706, blue: 0.557, alpha: 1.0).setFill()
             dot.fill()
