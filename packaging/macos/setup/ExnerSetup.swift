@@ -469,9 +469,10 @@ final class SetupController: NSObject, NSWindowDelegate {
     func install() {
         guard !busy else { return }
         guard let pkg = pkgURL else { setNote("インストーラーの中身 (.pkg) が見つかりません。"); return }
-        busy = true
+        busy = true   // 2 回目の押下は上の guard で止まる (管理者の確認は 1 回だけ出る)
         setNote("")
-        show(run)
+        runNote.stringValue = "準備しています…"   // やり直したときに前の文が残らないように
+        show(run)     // 押したらすぐ回る輪の画面にして、動いていることが分かるようにする
         setBar(0.02)
         logPath = NSTemporaryDirectory() + "exner-install-\(UUID().uuidString).log"
         FileManager.default.createFile(atPath: logPath, contents: nil)
