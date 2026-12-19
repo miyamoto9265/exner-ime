@@ -321,8 +321,7 @@ class Engine:
         ch = self.char_of(vk, mods, explicit_ch)
         if ch is not None:
             if ch.isupper():
-                self.romaji.flush()
-                self.romaji.kana += ch
+                self.romaji.add_letter(ch)
             else:
                 self.romaji.feed(ch)
             self.schedule_prefetch()
@@ -380,7 +379,7 @@ class Engine:
             if ch is not None:
                 self.commit()  # 変換中に次の文字を打ったら確定して続ける
                 if ch.isupper():
-                    self.romaji.kana = ch
+                    self.romaji.add_letter(ch)
                 else:
                     self.romaji.feed(ch)
                 self.schedule_prefetch()

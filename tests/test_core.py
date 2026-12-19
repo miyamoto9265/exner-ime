@@ -34,7 +34,7 @@ class RomajiTest(unittest.TestCase):
                           ("nyuugaku", "にゅうがく"), ("kanzi", "かんじ"), ("tesutochuu", "てすとちゅう"),
                           ("kyouha,iitenki.", "きょうは、いいてんき。"), ("n", "ん"), ("who", "うぉ"),
                           ("wo", "を"), ("whisuki-", "うぃすきー"), ("kwa", "くぁ"), ("wan", "わん"),
-                          ("10~20", "10～20"), ("a:b;", "あ：ｂ；".replace("ｂ", "b")), ("(kakko)", "（かっこ）"),
+                          ("10~20", "10～20"), ("a:b;", "あ：ｂ；"), ("pdf", "ｐｄｆ"), ("(kakko)", "（かっこ）"),
                           ("1.5", "1.5"), ("1,000", "1,000"), ("090-1234", "090-1234"), ("10:30", "10:30"),
                           ("12/4", "12/4"), ("a.", "あ。"), ("zhzjzkzl", "←↓↑→"), ("z.", "…")]:
             self.assertEqual(kana(src), want, src)
@@ -255,8 +255,22 @@ class EngineTest(unittest.TestCase):
 
     def test_ctrl_and_capitals_pass_through(self):
         self.assertFalse(self.app.key(ord("C"), engine_mod.CTRL))
-        self.assertFalse(self.app.key(ord("A"), engine_mod.SHIFT))  # 大文字はそのまま
+        self.assertFalse(self.app.key(ord("A"), engine_mod.SHIFT))  # 大文字はそのまま(半角)
         self.assertFalse(self.app.key(0x61))  # テンキーの 1 もそのまま
+
+    def test_capital_inside_kana_stays_half_width(self):
+        self.app.type("tesuto")
+        self.app.key(ord("A"), engine_mod.SHIFT)
+        self.assertEqual(self.app.comp, "てすとA")
+
+    def test_typed_romaji_is_shown_full_width(self):
+        # 打ちかけのローマ字は、確定したときと同じ全角で見せる(にゅうりょくちゅうのy → ｙ)
+        self.app.type("nyuuryokuy")
+        self.assertEqual(self.app.comp, "にゅうりょくｙ")
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "にゅうりょくｙ")
+        self.app.type("pdf")
+        self.assertEqual(self.app.comp, "ｐｄｆ")
 
     def test_digits_and_symbols_are_composed(self):
         self.app.type("10~20")
@@ -472,7 +486,13 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(seg.note("胎脂"), "自動登録")
         self.app.key(0x28)  # 2 番目を選んで確定: 次からは先頭
         self.app.key(0x0D)
-        self.e.pool.submit(lambda: None).result()
+        # 使った回数は別のスレッド(4 本ある)で足すので、足し終わるまで待つ。空の仕事を 1 つ待つだけでは
+        # ほかのスレッドがまだ足していないことがあった
+        for _ in range(200):
+            if self.e.user_words.lookup("たいし") == [("胎脂", 2)]:
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 2)])
         self.app.type("taisi")
         self.app.key(0x20)
         self.app.wait()
