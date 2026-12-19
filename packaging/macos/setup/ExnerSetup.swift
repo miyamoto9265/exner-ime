@@ -281,6 +281,7 @@ final class SetupController: NSObject, NSWindowDelegate {
     var progressTimer: Timer?
     var logPath = ""
     var needsAddInSettings = false
+    var wasInstalled = false   // 入れ直し (更新) かどうか。入れ直しでは再起動するまで入力メニューの一覧に戻らないことがある
     lazy var tileImage: NSImage? = NSImage(contentsOf: res.appendingPathComponent("tile.png"))
     lazy var loader = LoaderView(tile: tileImage)
     lazy var restLoader = LoaderView(tile: tileImage)
@@ -469,6 +470,7 @@ final class SetupController: NSObject, NSWindowDelegate {
     func install() {
         guard !busy else { return }
         guard let pkg = pkgURL else { setNote("インストーラーの中身 (.pkg) が見つかりません。"); return }
+        wasInstalled = FileManager.default.fileExists(atPath: "/Library/Input Methods/ExnerIME.app")
         busy = true   // 2 回目の押下は上の guard で止まる (管理者の確認は 1 回だけ出る)
         setNote("")
         runNote.stringValue = "準備しています…"   // やり直したときに前の文が残らないように
@@ -546,6 +548,9 @@ final class SetupController: NSObject, NSWindowDelegate {
         if needsAddInSettings {
             setDoneNote("最後に、キーボードの設定の「入力ソース」→「編集…」→「＋」→「日本語」から Exner IME を追加してください。")
             doneButton.title = "設定を開く"
+        } else if wasInstalled {
+            setDoneNote("Mac を再起動すると、新しい版に切り替わります。\nそのあと、メニューバー右上の入力メニューから Exner IME を選んでください。")
+            doneButton.title = "閉じる"
         } else {
             setDoneNote("メニューバー右上の入力メニューから Exner IME を選んでください。\n一覧に出ないときは、Mac を再起動してください。")
             doneButton.title = "はじめる"
