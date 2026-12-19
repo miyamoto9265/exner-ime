@@ -337,10 +337,15 @@ private:
 
 // ------------------------------------------------------------------ 言語バーの「入力モード」の項目
 // Windows 8 以降のタスクバーの入力インジケーターと入力方式の一覧(Win+Space)は、この項目のアイコンを使う。
-// 無いと言語の略号(「日本」)が出る。アイコンは tip.rc の 1 番(ロゴのアプリ形)。
+// 無いと言語の略号(「日本」)が出る。アイコンは tip.rc の 2 番(あ、日本語)と 3 番(A、英字)。押すと切り替わる。
 
 // {2C77A81E-41CC-4178-A3A7-5F8A987568E6}
 const GUID GUID_LBI_INPUTMODE_ = {0x2c77a81e, 0x41cc, 0x4178, {0xa3, 0xa7, 0x5f, 0x8a, 0x98, 0x75, 0x68, 0xe6}};
+
+#ifndef TF_LBI_ICON
+#define TF_LBI_ICON 0x00000001
+#define TF_LBI_TOOLTIP 0x00000004
+#endif
 
 // llvm-mingw の ctfutb.h には言語バーのボタンの宣言が無いので、Windows SDK と同じ並びで書く
 #ifndef TF_LBI_STYLE_BTN_BUTTON
@@ -365,7 +370,13 @@ struct ITfLangBarItemButton : public ITfLangBarItem {
 
 class InputModeItem : public ITfLangBarItemButton, public ITfSource {
 public:
-    InputModeItem() { InterlockedIncrement(&g_refs); }
+    explicit InputModeItem(class TextService *ts) : ts_(ts) { InterlockedIncrement(&g_refs); }
+    // 日本語入力のオン/オフが変わった: 表示を あ/A に描き直してもらう
+    void SetOn(bool on) {
+        if (on == on_) return;
+        on_ = on;
+        if (sink_) sink_->OnUpdate(TF_LBI_ICON | TF_LBI_TOOLTIP);
+    }
     virtual ~InputModeItem() {
         if (sink_) sink_->Release();
         InterlockedDecrement(&g_refs);
@@ -406,17 +417,17 @@ public:
     STDMETHODIMP Show(BOOL) override { return S_OK; }
     STDMETHODIMP GetTooltipString(BSTR *tip) override {
         if (!tip) return E_INVALIDARG;
-        *tip = SysAllocString(L"Exner IME");
+        *tip = SysAllocString(on_ ? L"Exner IME — 日本語" : L"Exner IME — 英字");
         return *tip ? S_OK : E_OUTOFMEMORY;
     }
     // ITfLangBarItemButton
-    STDMETHODIMP OnClick(TfLBIClick, POINT, const RECT *) override { return S_OK; }
+    STDMETHODIMP OnClick(TfLBIClick click, POINT, const RECT *) override;
     STDMETHODIMP InitMenu(ITfMenu *) override { return E_NOTIMPL; }
     STDMETHODIMP OnMenuSelect(UINT) override { return E_NOTIMPL; }
     STDMETHODIMP GetIcon(HICON *icon) override {
         if (!icon) return E_INVALIDARG;
         int cx = GetSystemMetrics(SM_CXSMICON), cy = GetSystemMetrics(SM_CYSMICON);
-        *icon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(1), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
+        *icon = (HICON)LoadImageW(g_hInst, MAKEINTRESOURCEW(on_ ? 2 : 3), IMAGE_ICON, cx, cy, LR_DEFAULTCOLOR);
         return *icon ? S_OK : E_FAIL;
     }
     STDMETHODIMP GetText(BSTR *text) override {
@@ -444,6 +455,8 @@ private:
     static const DWORD kCookie = 0x45786e72;
     LONG refs_ = 1;
     ITfLangBarItemSink *sink_ = nullptr;
+    class TextService *ts_;
+    bool on_ = false;
 };
 
 class TextService;
@@ -543,7 +556,7 @@ public:
         }
         ITfLangBarItemMgr *lbm = nullptr;
         if (SUCCEEDED(tm_->QueryInterface(IID_ITfLangBarItemMgr, (void **)&lbm))) {
-            modeItem_ = new InputModeItem();
+            modeItem_ = new InputModeItem(this);
             if (FAILED(lbm->AddItem(modeItem_))) {
                 modeItem_->Release();
                 modeItem_ = nullptr;
@@ -675,6 +688,7 @@ public:
             pipe_.Call(std::wstring(L"SETMODE\t") + (open ? L"1" : L"0"), resp);
         }
         SetConversion(open);
+        if (modeItem_) modeItem_->SetOn(open);
         return S_OK;
     }
 
@@ -697,6 +711,7 @@ public:
     std::wstring ReadContext(TfEditCookie ec, ITfContext *ctx);
     void Refresh();
     void SyncMode();
+    void ToggleMode();
 
 private:
     ITfCompartment *Compartment(REFGUID guid) {
@@ -994,6 +1009,20 @@ void TextService::SyncMode() {
     SetCompartment(GUID_COMPARTMENT_KEYBOARD_OPENCLOSE_, modeOn_ ? 1 : 0);
     SetConversion(modeOn_);
     syncing_ = false;
+    if (modeItem_) modeItem_->SetOn(modeOn_);
+}
+
+// タスクバーの あ/A を左クリック: 日本語入力のオン/オフを切り替える
+void TextService::ToggleMode() {
+    std::wstring resp;
+    if (disabled_ || !EnsureConnected()) return;
+    pipe_.Call(std::wstring(L"SETMODE\t") + (modeOn_ ? L"0" : L"1"), resp);
+    SyncMode();
+}
+
+STDMETHODIMP InputModeItem::OnClick(TfLBIClick click, POINT, const RECT *) {
+    if (click == TF_LBI_CLK_LEFT && ts_) ts_->ToggleMode();
+    return S_OK;
 }
 
 LRESULT CALLBACK TextService::MsgWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {

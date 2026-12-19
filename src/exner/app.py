@@ -34,7 +34,7 @@ class App:
         self.candidates = CandidateWindow(self.root, on_settings=self.open_settings)
         self.flash = ModeFlash(self.root)
         self.tray = win32.TrayIcon(
-            {"on": resource_path("assets", "tray_on.ico"), "off": resource_path("assets", "tray_off.ico")},
+            {"on": resource_path("assets", "app.ico"), "off": resource_path("assets", "app.ico")},  # 日本語/英字は入力の表示(あ/A)が出す
             self.tray_menu, lambda cid: self.queue.put(("cmd", cid)), lambda: self.queue.put(("cmd", CMD_SETTINGS)))
 
     def handle(self, client, line):
