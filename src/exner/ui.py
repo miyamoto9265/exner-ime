@@ -525,7 +525,7 @@ class SettingsWindow:
         def model(cx, cy, cw):
             self.text(cx, cy, "モデル", 11, self.SUB)
             return self.bottom(self.text(cx + cw, cy, engine_status().replace("モデル: ", ""), 11, INK, anchor="ne"))
-        y = self.card(x, y, w, [self.srow("AI で変換する", "前後の文脈から、同じ読みの言葉を選び分けます。このPCの中で動きます。",
+        y = self.card(x, y, w, [self.srow("AI で変換する", "文脈から同じ読みの言葉を選び分けます（このPCの中で動作）。",
                                           st["ai_enabled"], flip("ai_enabled")), model])
         y = self.label(x, y + 14, "学習")
 
