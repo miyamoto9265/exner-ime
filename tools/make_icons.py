@@ -2,7 +2,7 @@
 
 ロゴの確定版(アプリ形 A)に合わせる。
   app.ico・app.png  ロゴのグラデーションの角丸(角は一辺の 23%)に白い輪(64 格子で外の半径 21・内 14)
-  tray_on.ico       同じ角丸に白い「あ」(日本語入力のとき。入力方式の一覧のアイコンにも使う)
+  tray_on.ico       灰色の角丸に白い「あ」(日本語入力のとき。タスクバーの入力の表示)
   tray_off.ico      灰色の角丸に白い「A」(英字のとき)
 文字の書体は既定で Yu Gothic Bold(Windows)。別の書体は --font で渡す(1.0.0 の同梱物は Noto Sans JP Black で作った)。
 """
@@ -81,6 +81,6 @@ if __name__ == "__main__":
     args = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
     save("app.ico", "brand", ring).save(os.path.join(OUT, "app.png"))
-    save("tray_on.ico", "brand", glyph("あ", args.font))
+    save("tray_on.ico", GREY, glyph("あ", args.font))  # 2026-12-20 ユーザー: 「あ」も緑はやりすぎ、A と同じ灰色に
     save("tray_off.ico", GREY, glyph("A", args.font))
     print("icons written to", OUT)

@@ -39,6 +39,9 @@ DEFAULTS = {
     "live_conversion": False,
     # ライブ変換で、最後のキーからこれだけ待って変換する(ミリ秒)。遅い PC で打鍵中の変換を減らすなら大きく
     "live_delay_ms": 30,
+    # 1 日 1 回、GitHub に新しい版があるかを聞く(updater.py。送るものはそこに書いてある)
+    "update_check": True,
+    "update_checked_at": 0,
 }
 
 

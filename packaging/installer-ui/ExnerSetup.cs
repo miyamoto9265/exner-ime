@@ -357,12 +357,12 @@ namespace ExnerSetup
             run.VerticalAlignment = VerticalAlignment.Center;
             loader.HorizontalAlignment = HorizontalAlignment.Center;
             run.Children.Add(loader);
-            run.Children.Add(Theme.Label("インストールしています", 15, Theme.Ink, FontWeights.Bold));
+            run.Children.Add(Theme.Label("インストール中", 15, Theme.Ink, FontWeights.Bold));
             var track = new Border { Width = 220, Height = 4, CornerRadius = new CornerRadius(2), Background = Hex("#E1E4E8"), Margin = new Thickness(0, 14, 0, 0), HorizontalAlignment = HorizontalAlignment.Center };
             bar.Width = 0; bar.Height = 4; bar.CornerRadius = new CornerRadius(2); bar.Background = Theme.Gradient(); bar.HorizontalAlignment = HorizontalAlignment.Left;
             track.Child = bar;
             run.Children.Add(track);
-            runNote = Theme.Label("準備しています", 11, Theme.Faint, FontWeights.Normal);
+            runNote = Theme.Label("準備しています…", 11, Theme.Faint, FontWeights.Normal);
             runNote.Margin = new Thickness(0, 9, 0, 0);
             run.Children.Add(runNote);
 
@@ -530,7 +530,7 @@ namespace ExnerSetup
                 Dispatcher.Invoke(new Action(delegate
                 {
                     barTarget = Math.Min(0.95, Math.Max(0.03, (double)f / Math.Max(1, fileCount) * 0.9 + (reg ? 0.05 : 0)));
-                    runNote.Text = reg ? "入力方式を登録しています" : f > 0 ? "ファイルを置いています" : "準備しています";
+                    runNote.Text = reg ? "設定を構成しています…" : f > 0 ? "ファイルをコピーしています…" : "準備しています…";
                 }));
                 if (exited) break;
             }

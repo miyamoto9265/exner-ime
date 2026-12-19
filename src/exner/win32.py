@@ -408,7 +408,8 @@ class WNDCLASSW(ctypes.Structure):
 shell32.Shell_NotifyIconW.argtypes = [wintypes.DWORD, ctypes.POINTER(NOTIFYICONDATAW)]
 user32.RegisterClassW.argtypes = [ctypes.POINTER(WNDCLASSW)]
 NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
-NIF_MESSAGE, NIF_ICON, NIF_TIP = 1, 2, 4
+NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 1, 2, 4, 0x10
+NIN_BALLOONUSERCLICK = 0x405
 WM_TRAY = WM_APP + 10
 WM_LBUTTONUP, WM_RBUTTONUP = 0x0202, 0x0205
 MF_STRING, MF_SEPARATOR, MF_CHECKED = 0x0, 0x800, 0x8
@@ -423,6 +424,7 @@ class TrayIcon(threading.Thread):
         super().__init__(daemon=True, name="tray")
         self.icons = {k: user32.LoadImageW(None, p, 1, 0, 0, 0x10 | 0x40) for k, p in icon_paths.items()}
         self.menu, self.on_command, self.on_click = menu, on_command, on_click
+        self.on_balloon = lambda: None
         self.proc = WNDPROC(self.wndproc)
         self.state, self.tip = "off", ""
         self.ready = threading.Event()
@@ -451,6 +453,15 @@ class TrayIcon(threading.Thread):
         if self.ready.is_set():
             self._notify(NIM_MODIFY)
 
+    def balloon(self, title, text, on_click=lambda: None):
+        """Windows の通知を出す。押されたら on_click。"""
+        self.on_balloon = on_click
+        if not self.ready.is_set():
+            return
+        nid = NOTIFYICONDATAW(cbSize=ctypes.sizeof(NOTIFYICONDATAW), hWnd=self.hwnd, uID=1, uFlags=NIF_INFO,
+                              szInfo=text[:255], szInfoTitle=title[:63], dwInfoFlags=0x4)  # NIIF_USER: 自分のアイコン
+        shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
+
     def remove(self):
         if self.ready.is_set():
             self._notify(NIM_DELETE)
@@ -461,6 +472,8 @@ class TrayIcon(threading.Thread):
                 self.on_click()
             elif lparam == WM_RBUTTONUP:
                 self._show_menu()
+            elif lparam == NIN_BALLOONUSERCLICK:
+                self.on_balloon()
             return 0
         if msg == self.taskbar_created:  # エクスプローラーが再起動したら付け直す
             self._notify(NIM_ADD)
