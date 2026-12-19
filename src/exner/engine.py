@@ -322,7 +322,7 @@ class Engine:
         if vk == VK_F9:
             return True
         ch = self.char_of(vk, mods, explicit_ch)
-        return ch is not None and not ch.isupper()  # 大文字はそのまま英数で
+        return ch is not None  # 大文字も入力に入れる(全角。変換で半角も選べる)
 
     def on_key(self, vk, mods, explicit_ch=None):
         if not self.wants(vk, mods, explicit_ch):
@@ -348,8 +348,7 @@ class Engine:
         ch = self.char_of(vk, mods, explicit_ch)
         if ch is not None:
             if ch.isupper():
-                self.romaji.flush()
-                self.romaji.kana += ch
+                self.romaji.add_letter(ch)
             else:
                 self.romaji.feed(ch)
             self.schedule_prefetch()
@@ -410,7 +409,7 @@ class Engine:
             if ch is not None:
                 self.commit()  # 変換中に次の文字を打ったら確定して続ける
                 if ch.isupper():
-                    self.romaji.kana = ch
+                    self.romaji.add_letter(ch)
                 else:
                     self.romaji.feed(ch)
                 self.schedule_prefetch()
