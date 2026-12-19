@@ -47,6 +47,8 @@ python score.py items.jsonl predictions.jsonl [--json out.json]
 | Exner LM 1.0（配布形 int8、CPU） | 文脈なし | 31.8% | 63.3% |
 | Exner LM 1.0（配布形 int8、CPU） | 文脈あり | 76.2% [71.6, 80.1] | 88.8% |
 
+[ ] の中は 95% 信頼区間です（400 大問を選び直すことを 1,000 回くり返したときに、値の 95% が入る範囲）。
+
 Exner LM は Exner IME 1.0 に入っている変換モデルで、アプリと同じ onnxruntime の経路で測った値です。
 
 Mozc は mozc_emacs_helper に読みを打ち、スペースで変換した 1 位（pred_mozc.jsonl）。読みに英字が入る 3 文は打ち方が決まらないため変換できず、不正解に数えています。
