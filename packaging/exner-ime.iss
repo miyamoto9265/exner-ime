@@ -48,6 +48,8 @@ Source: "..\build\pyinstaller\dist\{#ExeName}\*"; DestDir: "{app}\{#DllDir}"; Fl
 Source: "..\build\tip\ExnerTIP64.dll"; DestDir: "{app}\{#DllDir}"; Flags: ignoreversion regserver 64bit uninsrestartdelete
 Source: "..\build\tip\ExnerTIP32.dll"; DestDir: "{app}\{#DllDir}"; Flags: ignoreversion regserver 32bit uninsrestartdelete
 Source: "..\build\tip\tipctl.exe"; DestDir: "{app}"; Flags: ignoreversion
+; アンインストールの画面。「設定 → アプリ」からはこれが開き、裏で unins000.exe を無音で動かす(UninstallString を書き換える)
+Source: "..\build\installer-ui\ExnerUninstall.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
@@ -138,8 +140,21 @@ begin
   end;
 end;
 
+// 「設定 → アプリ」のアンインストールで、インストーラーと同じ見た目の画面を開く
+procedure PointUninstallToUi();
+var
+  Key: String;
+begin
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#emit SetupSetting("AppId")}_is1';
+  StringChangeEx(Key, '{{', '{', True);
+  if RegValueExists(HKLM64, Key, 'UninstallString') then
+    RegWriteStringValue(HKLM64, Key, 'UninstallString', '"' + ExpandConstant('{app}') + '\ExnerUninstall.exe"');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
+  if CurStep = ssDone then
+    PointUninstallToUi();
   if CurStep = ssPostInstall then
   begin
     RemoveOldRootApp();
@@ -148,8 +163,28 @@ begin
 end;
 
 // アンインストールで、使用中で残った DLL のフォルダーを次のログオンで消す
+function FromUi(): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 1 to ParamCount do
+    if CompareText(ParamStr(I), '/EXNERUI') = 0 then
+      Result := True;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
-  if (CurUninstallStep = usPostUninstall) and DirExists(ExpandConstant('{app}')) then
-    DeleteOnLogon(ExpandConstant('{app}'));
+  if CurUninstallStep = usPostUninstall then
+  begin
+    if DirExists(ExpandConstant('{app}')) then
+      DeleteOnLogon(ExpandConstant('{app}'));
+    // unins000.exe を直に動かしたときも、本人のデータ(モデル・設定・覚えた変換・記録)を残さない。
+    // 画面から動かしたとき(/EXNERUI)は、画面が本人として消す(ユーザー辞書を残すかを選べる)
+    if not FromUi() then
+    begin
+      DelTree(ExpandConstant('{localappdata}\{#AppName}'), True, True, True);
+      DelTree(ExpandConstant('{userappdata}\{#AppName}'), True, True, True);
+    end;
+  end;
 end;
