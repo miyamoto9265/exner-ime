@@ -116,4 +116,5 @@ def segment_record(seg):
         "touched": seg.touched,             # 候補を選び直した
         "picks": seg.picks,                 # 候補を動かした回数(Space・矢印・数字など)
         "probs": probs,
+        "user_word": bool(seg.user and seg.text == seg.user[0]),  # 登録した語(userwords.py)を確定した
     }
