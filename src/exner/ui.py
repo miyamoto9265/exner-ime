@@ -2,9 +2,9 @@
 import re
 import tkinter as tk
 from tkinter import font as tkfont
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
-from . import APP_NAME, __version__, exner_lm, win32
+from . import APP_NAME, __version__, dictio, exner_lm, win32
 from .config import resource_path
 
 FONT = "Yu Gothic UI"
@@ -690,7 +690,42 @@ class SettingsWindow:
         y += list_h + 12
         n = len(self.selected)
         self.text(x + 2, y + 15, f"{len(rows)} 語" + (f"（{n} 語を選択中）" if n else ""), 12, self.SUB, anchor="w")
-        self.pill(x + w, y, "選んだ語を消す", self.remove_words, bg=self.BG)
+        dw = self.pill(x + w, y, "選んだ語を消す", self.remove_words, bg=self.BG)
+        self.pill(x + w - dw - 8, y, "読み込み・書き出し", self.dict_menu, bg=self.BG)
+
+    def dict_menu(self):
+        """ほかの IME の辞書の読み込みと、書き出しを選ぶ小さなメニュー(処理は dictio.py)。"""
+        m = tk.Menu(self.win, tearoff=0, font=self.font(12.5))
+        m.add_command(label="ほかの IME の辞書を読み込む…", command=self.import_words)
+        m.add_command(label="テキストファイルに書き出す…", command=self.export_words)
+        m.tk_popup(self.win.winfo_pointerx(), self.win.winfo_pointery())
+
+    def import_words(self):
+        path = filedialog.askopenfilename(parent=self.win, title="ユーザー辞書を読み込む",
+                                          filetypes=[("テキストファイル", "*.txt"), ("すべてのファイル", "*.*")])
+        if not path:
+            return
+        try:
+            res = dictio.import_file(path, self.app.engine.user_words)
+        except (OSError, dictio.DictFormatError) as e:
+            msg = str(e) if isinstance(e, dictio.DictFormatError) else "ファイルを開けませんでした。"
+            messagebox.showwarning(APP_NAME, msg, parent=self.win)
+            return
+        self.draw()
+        messagebox.showinfo(APP_NAME, res.message(), parent=self.win)
+
+    def export_words(self):
+        path = filedialog.asksaveasfilename(parent=self.win, title="ユーザー辞書を書き出す", defaultextension=".txt",
+                                            initialfile="Exner ユーザー辞書.txt",
+                                            filetypes=[("テキストファイル", "*.txt")])
+        if not path:
+            return
+        try:
+            n = dictio.export_file(path, self.app.engine.user_words)
+        except OSError:
+            messagebox.showwarning(APP_NAME, "書き出せませんでした。", parent=self.win)
+            return
+        messagebox.showinfo(APP_NAME, f"{n} 語を書き出しました。", parent=self.win)
 
     def placeholder(self, e, hint):
         def show(_=None):
