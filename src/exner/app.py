@@ -19,12 +19,26 @@ log = logging.getLogger(__name__)
 MUTEX_NAME = "ExnerIMESingleInstance"
 CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_UPDATE, CMD_LIVE, CMD_QUIT = 1, 2, 3, 4, 5, 9
 UPDATE_EVERY = 20 * 3600  # 新しい版を確かめる間隔(秒)。起動のたびではなく 1 日 1 回くらい
+POLL_MS = 1000  # 念のための見回りの間隔。ふだんは WakeQueue が知らせた時だけ動く
+
+
+class WakeQueue(queue.Queue):
+    """入れたら wake を立てる Queue。UI スレッドを 10ms ごとに起こして見に行く代わりに、
+    入ったときだけ起こす(何も打っていないときの CPU を減らすため)。"""
+
+    def __init__(self):
+        super().__init__()
+        self.wake = threading.Event()
+
+    def put(self, item, block=True, timeout=None):
+        super().put(item, block, timeout)
+        self.wake.set()
 
 
 class App:
     def __init__(self):
         self.settings = Settings()
-        self.queue = queue.Queue()
+        self.queue = WakeQueue()
         self.server = win32.PipeServer(self.handle)
         self.engine = Engine(Converter(), self.settings, lambda what: self.queue.put((what,)), self.server.push)
         self.root = tk.Tk()
@@ -54,6 +68,8 @@ class App:
             except OSError:
                 log.exception("could not add keyboard layout")
             self.root.after(300, self.open_settings, True)
+        self.root.bind("<<ExnerWake>>", lambda e: self.drain())
+        threading.Thread(target=self.waker, daemon=True, name="ui-waker").start()
         self.root.after(10, self.poll)
         self.root.after(60_000, self.maybe_check_update)
         self.root.mainloop()
@@ -64,7 +80,26 @@ class App:
             local_lm.load()
 
     # ---- UI スレッド
+    def waker(self):
+        """キューに入ったら UI スレッドに <<ExnerWake>> を送る。tkinter はほかのスレッドからの呼び出しを
+        UI スレッドに渡して終わるまで待つので、ロックを持たないこの専用のスレッドから呼ぶ(engine のロックを
+        持ったまま呼ぶと、UI スレッドがそのロックを待っていたときに止まる)。"""
+        while True:
+            self.queue.wake.wait()
+            self.queue.wake.clear()
+            try:
+                self.root.event_generate("<<ExnerWake>>", when="tail")
+            except RuntimeError:  # mainloop がまだ始まっていない
+                self.queue.wake.set()
+                time.sleep(0.02)
+            except tk.TclError:  # 終了した
+                return
+
     def poll(self):
+        self.drain()
+        self.root.after(POLL_MS, self.poll)
+
+    def drain(self):
         dirty = False
         try:
             while True:
@@ -85,7 +120,6 @@ class App:
             pass
         if dirty:
             self.candidates.render(self.engine.view())
-        self.root.after(10, self.poll)
 
     def command(self, cid):
         if cid == CMD_TOGGLE:
