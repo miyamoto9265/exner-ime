@@ -435,13 +435,18 @@ class SettingsWindow:
         if area is None or scale is None:
             return
         s = self.fit(scale, area)
-        if abs(s - self.s) < 0.01:
-            return
-        top = self.body.yview()[0]
-        self.s = s
-        self.size_canvases()
-        self.draw()
-        self.body.yview_moveto(top)
+        if abs(s - self.s) >= 0.01:
+            top = self.body.yview()[0]
+            self.s = s
+            self.size_canvases()
+            self.draw()
+            self.body.yview_moveto(top)
+            self.win.update_idletasks()
+        # 拡大率の違うモニターに移ると、Windows が枠の分も含めて窓の大きさを変えてくる(1080p で中身が 8px 広かった)。
+        # 中身の大きさに戻す
+        w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
+        if (self.win.winfo_width(), self.win.winfo_height()) != (w, h):
+            self.win.geometry(f"{w}x{h}")
 
     # ---- 描く道具
     def P(self, v):
