@@ -39,7 +39,7 @@ rm -rf "$WORK"
 mkdir -p "$APP/Contents/MacOS" "$RES/app" "$REPO_ROOT/dist"
 
 echo "==> 1. 入力方式 (Swift)"
-sed -e "s|<string>1.0.0</string>|<string>$VERSION</string>|g" "$REPO_ROOT/packaging/macos/Info.plist" > "$APP/Contents/Info.plist"
+sed -e "s|__VERSION__|$VERSION|g" "$REPO_ROOT/packaging/macos/Info.plist" > "$APP/Contents/Info.plist"
 cp "$REPO_ROOT/assets/app.png" "$RES/app.png"
 # 入力メニュー(テンプレートの輪)と設定の一覧のアイコン。1x と 2x を 1 つの .tiff に
 tiffutil -cathidpicheck "$REPO_ROOT/assets/macos/menu.png" "$REPO_ROOT/assets/macos/menu@2x.png" -out "$RES/menu.tiff" >/dev/null
