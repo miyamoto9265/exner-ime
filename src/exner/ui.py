@@ -404,7 +404,6 @@ class SettingsWindow:
         w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
         self.win.geometry(f"+{L + max(0, (R - L - w) // 2)}+{T + max(0, (B - T - h) // 3)}")
         self.win.deiconify()
-        self.win.after(100, self.check_monitor)
         self.win.lift()
         self.win.focus_force()
 
@@ -443,12 +442,11 @@ class SettingsWindow:
             self.draw()
             self.body.yview_moveto(top)
             self.win.update_idletasks()
-        # Tk は外枠をメインのモニターの拡大率で計算するので、拡大率の違うモニターでは中身が枠の差だけずれる
-        # (175% の 4K がメインのとき、100% の 1080p で 768×540 になっていた)。Windows で測って合わせ直す
+        # 拡大率の違うモニターに移ると、Windows が枠の分も含めて窓の大きさを変えてくる(1080p で中身が 8px 広かった)。
+        # 中身の大きさに戻す
         w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        frame = int(self.win.wm_frame(), 16)
-        if win32.client_size(frame) not in (None, (w, h)):
-            win32.fit_client(frame, w, h)
+        if (self.win.winfo_width(), self.win.winfo_height()) != (w, h):
+            self.win.geometry(f"{w}x{h}")
 
     # ---- 描く道具
     def P(self, v):

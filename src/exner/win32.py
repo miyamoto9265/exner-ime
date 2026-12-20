@@ -380,33 +380,6 @@ def cursor_monitor():
     return monitor_at(pt.x, pt.y)
 
 
-def client_size(hwnd):
-    """窓の中身の大きさ(物理ピクセル)。"""
-    r = wintypes.RECT()
-    if not user32.GetClientRect(hwnd, ctypes.byref(r)):
-        return None
-    return r.right - r.left, r.bottom - r.top
-
-
-def fit_client(hwnd, w, h):
-    """窓の中身が w×h になるよう、外枠を窓のあるモニターの拡大率で計算して大きさを変える(位置はそのまま)。
-
-    Tk は外枠をプロセスの拡大率(AdjustWindowRectEx)で計算するので、Per-Monitor v2 で拡大率の違うモニターに
-    出すと枠の分だけずれる(175% の 4K がメインのとき、100% の 1080p で中身が 768×540 になっていた)。"""
-    try:
-        dpi = user32.GetDpiForWindow(hwnd)
-        r = wintypes.RECT(0, 0, w, h)
-        style = user32.GetWindowLongPtrW(hwnd, -16)  # GWL_STYLE
-        ex = user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
-        if not dpi or not user32.AdjustWindowRectExForDpi(ctypes.byref(r), wintypes.DWORD(style & 0xFFFFFFFF),
-                                                          False, wintypes.DWORD(ex & 0xFFFFFFFF), dpi):
-            return False
-    except (AttributeError, OSError):
-        return False
-    return bool(user32.SetWindowPos(hwnd, None, 0, 0, r.right - r.left, r.bottom - r.top,
-                                    0x0002 | 0x0004 | SWP_NOACTIVATE))  # SWP_NOMOVE | SWP_NOZORDER
-
-
 def place(hwnd, x, y, w, h):
     user32.SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)
 
