@@ -608,6 +608,60 @@ class EngineTest(unittest.TestCase):
             engine_mod.Engine.apply_ai(seg, {kana: 0.98, kanji: 0.02})
             self.assertEqual(seg.cands[0], kanji)
 
+    def test_repeated_override_of_held_back_kanji_unlocks_and_kana_accept_cools_down(self):
+        self.e.settings["ai_enabled"] = True
+
+        def make(reading, cands, probs):
+            return self.e.make_segments({"cands": [(reading, cands)], "ai": [probs], "engine": "exner-lm"})[0]
+
+        # 1) たまに実質名詞の「物」を直すが、普段は 1 位の「もの」をそのまま確定する人: 減衰して暴発しない
+        self.e.learned = {"もの": {"物": 2}}
+        seg = make("もの", ["もの", "物"], {"もの": 0.95, "物": 0.05})
+        self.assertEqual(seg.cands[:2], ["もの", "物"])
+        seg.idx, seg.touched = 1, True
+        self.e.segments, self.e.focus = [seg], 0
+        self.e.commit()  # 1 回押し切る → force=1
+        self.assertEqual(self.e.forced.get("もの"), {"物": 1})
+        seg = make("もの", ["もの", "物"], {"もの": 0.95, "物": 0.05})
+        self.assertEqual(seg.cands[:2], ["もの", "物"])
+        self.e.segments, self.e.focus = [seg], 0
+        self.e.commit()  # 1 位の「もの」を無修正で確定 → force が 0 に冷える
+        self.assertNotIn("もの", self.e.forced)
+
+        # 2) かな文脈でも「為」を好んで毎回選び直す人: 2 回押し切ったところで 1 位に解禁され、保存・再読込しても維持
+        self.e.learned = {"ため": {"為": 2}}
+        for expected_first in ("ため", "ため"):
+            seg = make("ため", ["ため", "為"], {"ため": 0.999, "為": 0.001})
+            self.assertEqual(seg.cands[0], expected_first)
+            seg.idx, seg.touched = 1, True
+            self.e.segments, self.e.focus = [seg], 0
+            self.e.commit()
+        seg = make("ため", ["ため", "為"], {"ため": 0.999, "為": 0.001})
+        self.assertEqual(seg.cands[:2], ["為", "ため"])
+        self.e.save_learned()
+        reloaded = engine_mod.Engine(self.converter, self.e.settings, lambda what: None)
+        self.assertEqual(reloaded.learned, {"ため": {"為": 4}})
+        rseg = reloaded.make_segments({"cands": [("ため", ["ため", "為"])], "ai": [{"ため": 0.999, "為": 0.001}], "engine": "exner-lm"})[0]
+        self.assertEqual(rseg.cands[:2], ["為", "ため"])
+
+        # 3) 組み立て部品の取り消し(forget_pieces)と、かなの再選択による即解除
+        seg = make("こと", ["こと", "事"], {"こと": 0.95, "事": 0.05})
+        self.e.learned["こと"] = {"事": 2}
+        seg = make("こと", ["こと", "事"], {"こと": 0.95, "事": 0.05})
+        seg.idx, seg.touched = 1, True
+        self.e.segments, self.e.focus = [seg], 0
+        self.e.commit()
+        undo = self.e.commit_info[None]["learned"] if None in self.e.commit_info else [("こと", {"事": 2}, None)]
+        self.e.forget_pieces(undo)
+        self.assertNotIn("こと", self.e.forced)
+
+        seg = make("ため", ["ため", "為"], {"ため": 0.999, "為": 0.001})
+        seg.idx, seg.touched = 1, True  # 2 位の「ため」を選び直す
+        self.e.segments, self.e.focus = [seg], 0
+        self.e.commit()
+        self.assertNotIn("ため", self.e.forced)
+        self.assertEqual(make("ため", ["ため", "為"], {"ため": 0.999, "為": 0.001}).cands[0], "ため")
+
     def test_volitional_glues_in_converter_segment(self):
         # かなの意志形(しよ+う)は前の語にくっつけて「確認しよう」にし、漢字の「使用」はくっつけない
         self.assertEqual(self.converter.segment("かくにんしよう"), ["かくにんしよう"])
