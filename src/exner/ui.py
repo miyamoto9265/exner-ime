@@ -442,11 +442,9 @@ class SettingsWindow:
             self.draw()
             self.body.yview_moveto(top)
             self.win.update_idletasks()
-        # 拡大率の違うモニターに移ると、Windows が枠の分も含めて窓の大きさを変えてくる(1080p で中身が 8px 広かった)。
-        # 中身の大きさに戻す
-        w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        if (self.win.winfo_width(), self.win.winfo_height()) != (w, h):
-            self.win.geometry(f"{w}x{h}")
+        # 注: Tk は外枠をメインのモニターの拡大率で計算するので、拡大率の違うモニターでは窓の右に数 px の余白が出る
+        # (175% の 4K がメインのとき 100% の 1080p で中身 760 に対し窓 768)。外から大きさを直すと Tk と取り合って
+        # 窓が広がり続けたので、直さない(余白は背景と同じ色)
 
     # ---- 描く道具
     def P(self, v):
