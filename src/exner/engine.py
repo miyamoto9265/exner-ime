@@ -549,7 +549,7 @@ class Engine:
                 while len(self.cache) > 300:
                     self.cache.popitem(last=False)
                 self.pool.submit(self.fetch_job, key, entry, readings, context, auto)
-            elif self.ai_enabled and entry["cands"] and entry.get("engine") != "exner-lm" and exner_lm.get() \
+            elif self.ai_enabled and entry["cands"] and entry.get("engine") != "exner-lm" and exner_lm.ready() \
                     and entry.get("error") != "exner-lm":
                 # AI を切っている間や Exner LM の読み込み中に作った結果: Exner LM で変換し直す
                 entry = {"cands": None, "ai": None, "ai_on": True, "t0": time.monotonic()}
@@ -561,7 +561,7 @@ class Engine:
         return key, entry
 
     def fetch_job(self, key, entry, readings, context, auto):
-        model = exner_lm.get() if entry["ai_on"] else None
+        model = exner_lm.ready() if entry["ai_on"] else None  # 読み直している間は Mozc で返す
         if model:  # Exner LM: 区切りと候補の順をまとめて決める(並べ替えを後から足さない)
             try:
                 # 登録した語も網に足して、文脈で採点させる(自動ユーザー辞書登録)
