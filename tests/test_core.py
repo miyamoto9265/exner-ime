@@ -589,6 +589,86 @@ class EngineTest(unittest.TestCase):
         engine_mod.Engine.apply_ai(seg, {"右": 1.0})
         self.assertEqual(seg.text, "→")
 
+    def test_learned_homophone_yields_to_confident_kana_but_variant_stays(self):
+        # 別品詞の同音漢字(どう→同、しよう→使用)を覚えていても、AI が確信を持ってかなを 1 位にする文脈では 2 番手に控える
+        self.e.learned = {"どう": {"同": 2}, "しよう": {"使用": 2}, "おいしい": {"美味しい": 2}, "きれい": {"綺麗": 2}, "わりと": {"割りと": 2}}
+        seg = engine_mod.Segment("どう", ["どう", "同", "道"])
+        self.e.apply_learning(seg)
+        engine_mod.Engine.apply_ai(seg, {"どう": 0.999, "同": 0.001})
+        self.assertEqual(seg.cands[:2], ["どう", "同"])
+        # 漢字が合う文脈(AI がかなに確信を持っていない)では覚えた漢字が先頭のまま
+        seg = engine_mod.Segment("どう", ["道", "同", "どう"])
+        self.e.apply_learning(seg)
+        engine_mod.Engine.apply_ai(seg, {"道": 0.55, "同": 0.25, "どう": 0.20})
+        self.assertEqual(seg.cands[0], "同")
+        # 同じ語の表記違い(おいしい→美味しい、きれい→綺麗、わりと→割りと)は AI がかな推しでも覚えた漢字を先頭に残す
+        for r, kana, kanji in (("おいしい", "おいしい", "美味しい"), ("きれい", "きれい", "綺麗"), ("わりと", "わりと", "割りと")):
+            seg = engine_mod.Segment(r, [kana, kanji])
+            self.e.apply_learning(seg)
+            engine_mod.Engine.apply_ai(seg, {kana: 0.98, kanji: 0.02})
+            self.assertEqual(seg.cands[0], kanji)
+
+    def test_repeated_override_of_held_back_kanji_unlocks_and_kana_accept_cools_down(self):
+        self.e.settings["ai_enabled"] = True
+
+        def make(reading, cands, probs):
+            return self.e.make_segments({"cands": [(reading, cands)], "ai": [probs], "engine": "exner-lm"})[0]
+
+        # 1) たまに実質名詞の「物」を直すが、普段は 1 位の「もの」をそのまま確定する人: 減衰して暴発しない
+        self.e.learned = {"もの": {"物": 2}}
+        seg = make("もの", ["もの", "物"], {"もの": 0.95, "物": 0.05})
+        self.assertEqual(seg.cands[:2], ["もの", "物"])
+        seg.idx, seg.touched = 1, True
+        self.e.segments, self.e.focus = [seg], 0
+        self.e.commit()  # 1 回押し切る → force=1
+        self.assertEqual(self.e.forced.get("もの"), {"物": 1})
+        seg = make("もの", ["もの", "物"], {"もの": 0.95, "物": 0.05})
+        self.assertEqual(seg.cands[:2], ["もの", "物"])
+        self.e.segments, self.e.focus = [seg], 0
+        self.e.commit()  # 1 位の「もの」を無修正で確定 → force が 0 に冷える
+        self.assertNotIn("もの", self.e.forced)
+
+        # 2) かな文脈でも「為」を好んで毎回選び直す人: 2 回押し切ったところで 1 位に解禁され、保存・再読込しても維持
+        self.e.learned = {"ため": {"為": 2}}
+        for expected_first in ("ため", "ため"):
+            seg = make("ため", ["ため", "為"], {"ため": 0.999, "為": 0.001})
+            self.assertEqual(seg.cands[0], expected_first)
+            seg.idx, seg.touched = 1, True
+            self.e.segments, self.e.focus = [seg], 0
+            self.e.commit()
+        seg = make("ため", ["ため", "為"], {"ため": 0.999, "為": 0.001})
+        self.assertEqual(seg.cands[:2], ["為", "ため"])
+        self.e.save_learned()
+        reloaded = engine_mod.Engine(self.converter, self.e.settings, lambda what: None)
+        self.assertEqual(reloaded.learned, {"ため": {"為": 4}})
+        rseg = reloaded.make_segments({"cands": [("ため", ["ため", "為"])], "ai": [{"ため": 0.999, "為": 0.001}], "engine": "exner-lm"})[0]
+        self.assertEqual(rseg.cands[:2], ["為", "ため"])
+
+        # 3) 組み立て部品の取り消し(forget_pieces)と、かなの再選択による即解除
+        seg = make("こと", ["こと", "事"], {"こと": 0.95, "事": 0.05})
+        self.e.learned["こと"] = {"事": 2}
+        seg = make("こと", ["こと", "事"], {"こと": 0.95, "事": 0.05})
+        seg.idx, seg.touched = 1, True
+        self.e.segments, self.e.focus = [seg], 0
+        self.e.commit()
+        undo = self.e.commit_info[None]["learned"] if None in self.e.commit_info else [("こと", {"事": 2}, None)]
+        self.e.forget_pieces(undo)
+        self.assertNotIn("こと", self.e.forced)
+
+        seg = make("ため", ["ため", "為"], {"ため": 0.999, "為": 0.001})
+        seg.idx, seg.touched = 1, True  # 2 位の「ため」を選び直す
+        self.e.segments, self.e.focus = [seg], 0
+        self.e.commit()
+        self.assertNotIn("ため", self.e.forced)
+        self.assertEqual(make("ため", ["ため", "為"], {"ため": 0.999, "為": 0.001}).cands[0], "ため")
+
+    def test_volitional_glues_in_converter_segment(self):
+        # かなの意志形(しよ+う)は前の語にくっつけて「確認しよう」にし、漢字の「使用」はくっつけない
+        self.assertEqual(self.converter.segment("かくにんしよう"), ["かくにんしよう"])
+        self.assertEqual(self.converter.convert(["かくにんしよう"])[0][1][0], "確認しよう")
+        self.assertEqual(self.converter.segment("きほんしよう"), ["きほん", "しよう"])
+        self.assertEqual(self.converter.segment("かれはこうえんでて"), ["かれは", "こうえん", "でて"])
+
     def test_last_choice_comes_first(self):
         self.e.learned = {"あう": {"会う": 5, "遭う": 2}}
         seg = engine_mod.Segment("あう", ["合う", "会う", "遭う"])
@@ -789,6 +869,16 @@ class ExnerLMTest(unittest.TestCase):
     def test_digits_stay_together(self):
         an = exner_lm.Analysis("2024ねん", [(i, i + 1, c, 0) for i, c in enumerate("2024")] + [(4, 6, "年", 0)], [1] * 5)
         self.assertEqual(an.bunsetsu(), [(0, 4), (4, 6)])
+
+    def test_volitional_glues_to_verb_but_kanji_noun_splits(self):
+        an1 = exner_lm.Analysis("かくにんしよう", [(0, 4, "確認", 0), (4, 7, "しよう", 0), (4, 7, "仕様", 0)], [2, 3, 1])
+        self.assertEqual(an1.bunsetsu(), [(0, 7)])
+        an2 = exner_lm.Analysis("かくにんしよう", [(0, 4, "確認", 0), (4, 6, "しよ", 0), (6, 7, "う", 0)], [2, 2, 1])
+        self.assertEqual(an2.bunsetsu(), [(0, 7)])
+        an3 = exner_lm.Analysis("かくにんしよう", [(0, 4, "確認", 0), (4, 7, "しよう", 0), (4, 7, "仕様", 0)], [2, 1, 3])
+        self.assertEqual(an3.bunsetsu(), [(0, 4), (4, 7)])
+        an4 = exner_lm.Analysis("にしよう", [(0, 1, "に", 0), (1, 3, "しよ", 0), (3, 4, "う", 0)], [1, 2, 1])
+        self.assertEqual(an4.bunsetsu(), [(0, 4)])
 
     def test_unseen_reading_follows_the_draft(self):
         # 「にほん→日本」は学習に無い読みなので、モデルはかなのままを高く付ける。下書きの語なら、かなと同じ点数まで引き上げる

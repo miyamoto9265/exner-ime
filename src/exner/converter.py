@@ -18,13 +18,89 @@ from .symbols import is_extra  # noqa: F401  (exner_lm・local_lm が使う)
 # 前の文節にくっつく語(助詞・助動詞・活用語尾など)。文節の区切りを決めるのに使う
 FUNCTION_WORDS = {
     "が", "を", "に", "へ", "と", "で", "や", "の", "は", "も", "から", "まで", "より", "ね", "よ", "か", "な",
-    "ぞ", "さ", "わ", "て", "た", "だ", "ない", "ます", "です", "まし", "でし", "ませ", "ん", "う", "よう",
+    "ぞ", "さ", "わ", "て", "た", "だ", "だっ", "ない", "ます", "です", "まし", "でし", "ませ", "ん", "う", "よう",
+    "しよ", "しよう", "しましょ", "しましょう", "ましょ", "ましょう", "ちゃっ", "じゃっ",
     "れる", "られる", "せる", "させる", "たい", "ば", "ながら", "けど", "けれど", "し", "ので", "のに", "って",
     "ちゃう", "じゃ", "かな", "かも", "でしょ", "でしょう", "だろ", "だろう", "ら", "り", "る", "れ", "ろ",
     "ず", "ぬ", "なかっ", "なく", "なけれ", "たら", "たり", "てる", "ている", "とか", "など", "なら",
     "ほど", "くらい", "ぐらい", "だけ", "しか", "こそ", "でも", "では", "には", "とは", "へは",
     "、", "。", "！", "？", "ー", "っ", "い", "く", "け", "さん", "ちゃん", "くん", "さま", "たち",
 }
+_PUNCT = "、。！？ー・「」（）"
+_SAME_WORD_CACHE = {}
+
+
+def is_kana(s):
+    return bool(s) and all("ぁ" <= c <= "ゖ" or c in _PUNCT for c in s)
+
+
+def _has_kanji(s):
+    return any("\u4e00" <= c <= "\u9fff" or "\u3400" <= c <= "\u4dbf" or c == "々" for c in s)
+
+
+def same_word(reading, a, b, slack=3500):
+    """読み reading に対する 2 つの候補 a, b が同じ品詞構成の表記違い(おいしい/美味しい、きれい/綺麗、わりと/割りと 等)か。
+    別品詞の同音語(どう/同、しよう/使用・仕様、こと/事 等)なら False。"""
+    key = (reading, a, b)
+    cached = _SAME_WORD_CACHE.get(key)
+    if cached is not None:
+        return cached
+    if len(_SAME_WORD_CACHE) > 4096:
+        _SAME_WORD_CACHE.clear()
+    t = tagger()
+    lat = MeCab.Lattice()
+    lat.set_sentence(reading)
+    lat.set_request_type(MeCab.MECAB_ALL_MORPHS)
+    t.parse(lat)
+    b2c, nb = {}, 0
+    for i, ch in enumerate(reading):
+        b2c[nb] = i
+        nb += len(ch.encode("utf-8"))
+    b2c[nb] = len(reading)
+    by_s = {}
+    for pos in range(nb):
+        s = b2c.get(pos)
+        if s is None:
+            continue
+        n = lat.begin_nodes(pos)
+        while n:
+            e = b2c.get(pos + n.length)
+            w = n.feature if n.stat == MeCab.MECAB_NOR_NODE else n.surface
+            if e is not None and e > s and w:
+                attr = (n.lcAttr, n.rcAttr)
+                if w in a or w in b:
+                    by_s.setdefault(s, []).append((e, w, attr, n.wcost))
+                # 送りがな付きの漢字語(割り・可愛い 等)は、対応するひらがな表記も同じ品詞の語として扱う
+                if _has_kanji(w) and any("ぁ" <= c <= "ゖ" for c in w):
+                    kana_span = reading[s:e]
+                    if kana_span in a or kana_span in b:
+                        by_s.setdefault(s, []).append((e, kana_span, attr, n.wcost))
+            n = n.bnext
+
+    def sigs(target):
+        dp = {(0, 0): [(0, 0, ())]}
+        for i in range(len(reading)):
+            for (ci, cj), states in list(dp.items()):
+                if ci != i:
+                    continue
+                states.sort(key=lambda x: (x[0], x[1]))
+                h0, c0, _ = states[0]
+                kept = [st for st in states if st[0] == h0 and st[1] <= c0 + slack][:8]
+                for e, w, attr, wc in by_s.get(i, ()):
+                    if target.startswith(w, cj):
+                        nxt = dp.setdefault((e, cj + len(w)), [])
+                        for h, c, sg in kept:
+                            nxt.append((h + 1, c + wc, sg + (attr,)))
+        finals = dp.get((len(reading), len(target)), [])
+        if not finals:
+            return set()
+        finals.sort(key=lambda x: (x[0], x[1]))
+        h0, c0, _ = finals[0]
+        return {sg for h, c, sg in finals if h == h0 and c <= c0 + slack}
+
+    res = bool(sigs(a) & sigs(b))
+    _SAME_WORD_CACHE[key] = res
+    return res
 
 
 def _dict_dir():
@@ -92,19 +168,20 @@ class Converter:
         return dictfix.fix_candidates(reading, seen)
 
     def segment(self, kana):
-        """読みを文節に分ける。内容語の後ろに続く助詞などは前の文節にくっつける。"""
+        """読みを文節に分ける。内容語の後ろに続くかな書きの助詞・語尾などは前の文節にくっつける。"""
         with self.lock:
             words, node = [], self.surface.parseToNode(kana)
             while node:
                 if node.surface:
-                    words.append(node.surface)
+                    feat = node.feature if node.stat == MeCab.MECAB_NOR_NODE else node.surface
+                    words.append((node.surface, feat))
                 node = node.next
         segments = []
-        for w in words:
+        for w, feat in words:
             # 2024 や ABC のような英数字の並びは 1 つに
             if segments and is_alnum_run(w) and is_alnum_run(segments[-1]):
                 segments[-1] += w
-            elif segments and w in FUNCTION_WORDS:
+            elif segments and w in FUNCTION_WORDS and is_kana(feat):
                 segments[-1] += w
             else:
                 segments.append(w)

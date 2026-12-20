@@ -21,7 +21,7 @@ if sys.platform == "win32":
 else:
     win32 = None
 from .config import DICT_PATH, USER_WORDS_PATH
-from .converter import FUNCTION_WORDS
+from .converter import FUNCTION_WORDS, is_kana, same_word
 from .romaji import Romaji, to_katakana
 from .userwords import TOP_AT, Assembler, UserWords, is_kanji
 
@@ -74,6 +74,9 @@ def unescape(s):
 
 LEARN_MIN_READING = 2  # これより短い読みは覚えない
 LEARN_MIN_PICKS = 2    # 同じ候補をこの回数選んだら、次から先頭に出す(1 回だけの選び直しでは動かさない)
+PINNED_KANA_PROB = 0.8   # AI がかなをこの確率以上で 1 位にしたとき、別品詞の覚えた漢字では先頭を上書きしない
+PINNED_KANA_RATIO = 4.0  # かつ覚えた漢字の確率のこの倍率以上のときだけ抑える
+PINNED_FORCE_PICKS = 2   # 2 位に控えた漢字をあえて選び直した純増回数がここに達したら、本人の表記方針として先頭を解禁する
 
 BS_PAUSE = 0.4  # 確定のあとの BackSpace の間がこれ以上あいたら、そこで手を止めたとみなす(秒)
 
@@ -95,11 +98,13 @@ class Segment:
     def __init__(self, reading, cands, now=None):
         self.reading, self.main, self.idx = reading, list(cands), 0
         self.extras = symbols.extras(reading, now)
-        self.pinned = None  # 覚えた変換(いつも先頭)
+        self.pinned = None  # 覚えた変換(原則として先頭。別品詞のかなに AI が確信を持つ文脈では 2 番目)
         self.user = None    # 登録した語 (候補, 回数, 登録の読み, 登録の語, 説明)。回数が TOP_AT 未満なら 2 番目、以上なら先頭
         self.cands = self.extras.arrange(self.main)
         self.probs, self.touched, self.base_top, self.ai_moved = None, False, self.cands[0], False
         self.learned = False  # 選び直して覚えた変換がある
+        self.forced = False   # AI のかな確信文脈でも繰り返し選び直されたので先頭に出す
+        self.held_back = False  # AI のかな確信により、覚えた漢字をこの変換で 2 番目に控えた
         self.ai_saw_user = False  # AI が登録した語も網に入れて採点したか(Exner LM のとき。GPT-2 の並べ替えは見ていない)
 
     @property
@@ -115,6 +120,21 @@ class Segment:
             note = self.user[4]  # 自動登録・手動登録
         return note
 
+    def pinned_fits(self):
+        """覚えた変換をここで先頭に出してよいか。AI が文脈から高い確信でひらがな(副詞・助動詞・形式名詞など)を
+        1 位にしたときは、別品詞の漢字(どう→同、しよう→使用・仕様、こと→事 など)で先頭を上書きせず 2 番目に置く。
+        ただし同じ語の表記違い(おいしい→美味しい、きれい→綺麗 など)や、2 番目に控えた状態からさらに繰り返し
+        選び直された漢字(為・等 などの本人の表記方針)は先頭に出す。"""
+        if self.pinned is None or self.forced or self.probs is None or not self.main:
+            return True
+        top = self.main[0]
+        if top == self.pinned or not is_kana(top) or not any(is_kanji(ch) for ch in self.pinned):
+            return True
+        p_top = self.probs.get(top, 0.0)
+        if p_top < PINNED_KANA_PROB or p_top < PINNED_KANA_RATIO * self.probs.get(self.pinned, 0.0):
+            return True
+        return same_word(self.reading, top, self.pinned)
+
     def user_fits(self):
         """登録した語をここで前に出してよいか。変換の 1 位(AI があれば AI の 1 位、無ければ辞書の 1 位)が、
         この区間に漢字を当てているときだけ前に出す。1 位がかなのまま(「しようか」を動詞の「しよう+か」と
@@ -126,7 +146,12 @@ class Segment:
         return any(is_kanji(ch) for ch in core)
 
     def layout(self):
-        out = self.extras.arrange(self.main, self.pinned)
+        fit = self.pinned_fits()
+        out = self.extras.arrange(self.main, self.pinned if fit else None)
+        self.held_back = not fit and self.pinned in out
+        if self.held_back:
+            out.remove(self.pinned)
+            out.insert(1 if len(out) > 1 else 0, self.pinned)
         if self.user and self.user[0] in out:
             cand, n = self.user[:2]
             if self.probs is not None and self.ai_saw_user:
@@ -162,9 +187,12 @@ class Engine:
         self.rect = None  # 入力中の文字の画面上の位置 (左, 上, 右, 下)
         try:
             with open(DICT_PATH, encoding="utf-8") as f:
-                self.learned = json.load(f)
+                raw = json.load(f)
         except (OSError, ValueError):
-            self.learned = {}
+            raw = {}
+        force = raw.pop("_force", {}) if isinstance(raw, dict) else {}
+        self.learned = raw if isinstance(raw, dict) else {}
+        self.forced = {r: dict(cs) for r, cs in force.items() if isinstance(cs, dict)} if isinstance(force, dict) else {}
         self.user_words = UserWords(USER_WORDS_PATH)
         self.assembler = Assembler(self.on_assembled, on_pieces=self.forget_pieces)
         self.commit_info = {}  # client → 最後の確定 {"text", "kind", "segs", "t"}(組み立ての検出用)
@@ -677,6 +705,7 @@ class Engine:
             if best in seg.cands and counts[best] >= LEARN_MIN_PICKS:
                 seg.learned = True
                 seg.pinned = best
+                seg.forced = self.forced.get(seg.reading, {}).get(best, 0) >= PINNED_FORCE_PICKS
                 seg.layout()
         self.apply_user_word(seg)
         seg.base_top = seg.cands[0]
@@ -746,10 +775,30 @@ class Engine:
                 continue  # 「に」→「ニ」のような 1 文字の読みは覚えない(助詞まで変わってしまう)
             if s.touched and (s.idx != 0 or s.reading in self.learned):
                 old = self.learned.get(s.reading)
-                undo.append((s.reading, dict(old) if old is not None else None))
+                old_f = self.forced.get(s.reading)
+                undo.append((s.reading, dict(old) if old is not None else None,
+                             dict(old_f) if old_f is not None else None))
                 counts = self.learned.setdefault(s.reading, {})
                 counts[s.text] = counts.pop(s.text, 0) + 1
+                if s.held_back and s.text == s.pinned:
+                    fc = self.forced.setdefault(s.reading, {})
+                    fc[s.text] = fc.get(s.text, 0) + 1
+                elif is_kana(s.text) and s.reading in self.forced:
+                    self.forced.pop(s.reading, None)
                 learned = True
+            elif s.held_back and not s.touched and s.pinned:
+                # 1 位のかなをそのまま確定した: たまの実質名詞修正が蓄積して解禁されないよう 1 減らす
+                fc = self.forced.get(s.reading)
+                if fc and fc.get(s.pinned, 0) > 0:
+                    old = self.learned.get(s.reading)
+                    undo.append((s.reading, dict(old) if old is not None else None, dict(fc)))
+                    if fc[s.pinned] <= 1:
+                        fc.pop(s.pinned, None)
+                        if not fc:
+                            self.forced.pop(s.reading, None)
+                    else:
+                        fc[s.pinned] -= 1
+                    learned = True
             if s.user and s.text == s.user[0] and (s.touched or s.idx == 0):
                 self.pool.submit(self.user_words.bump, s.user[2], s.user[3])  # 登録した語を使った
         if learned:
@@ -775,7 +824,10 @@ class Engine:
 
     def save_learned(self):
         with self.lock:
-            data = json.dumps(self.learned, ensure_ascii=False, indent=1)
+            payload = dict(self.learned)
+            if self.forced:
+                payload["_force"] = {r: dict(cs) for r, cs in self.forced.items()}
+            data = json.dumps(payload, ensure_ascii=False, indent=1)
         try:
             os.makedirs(os.path.dirname(DICT_PATH), exist_ok=True)
             with open(DICT_PATH, "w", encoding="utf-8") as f:
@@ -786,17 +838,24 @@ class Engine:
     def clear_learned(self):
         with self.lock:
             self.learned = {}
+            self.forced = {}
         self.save_learned()
 
     def forget_pieces(self, undo):
         """組み立ての部品として選んだ変換(第一稿 を作るために こう→稿 を選んだ など)は、ふだんの変換として
         覚えない: 覚える前の形に戻す。新しいものから順に戻す。"""
         with self.lock:
-            for reading, old in reversed(undo):
+            for item in reversed(undo):
+                reading, old = item[0], item[1]
                 if old is None:
                     self.learned.pop(reading, None)
                 else:
                     self.learned[reading] = old
+                if len(item) > 2:
+                    if item[2] is None:
+                        self.forced.pop(reading, None)
+                    else:
+                        self.forced[reading] = item[2]
         self.pool.submit(self.save_learned)
 
     def on_assembled(self, reading, word):
