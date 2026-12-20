@@ -274,22 +274,30 @@ class ModeFlash:
 
     def __init__(self, root):
         self.root = root
-        s = root.winfo_fpixels("1i") / 96
-        self.size = max(16, int(round(24 * s)))
         self.win = tk.Toplevel(root, bg=self.KEY)
         self.hwnd = win32.make_floating(self.win)
         try:
             self.win.attributes("-transparentcolor", self.KEY)
         except tk.TclError:
             pass
-        self.canvas = tk.Canvas(self.win, width=self.size, height=self.size, bg=self.KEY, highlightthickness=0, bd=0)
+        self.canvas = tk.Canvas(self.win, bg=self.KEY, highlightthickness=0, bd=0)
         self.canvas.pack()
-        n, r = self.size, self.size * 0.23
-        on = self.tile(n, r, s, lambda x, y: _brand_at((x + y) / (2 * n)))
-        off = self.tile(n, r, s, lambda x, y: _rgb(self.OFF_LINE))
-        self.tiles = {True: tk.PhotoImage(data=on), False: tk.PhotoImage(data=off)}
-        self.font = (FONT, -int(round(15 * s)), "bold")
+        self.s, self.cache = None, {}
+        self.set_scale(root.winfo_fpixels("1i") / 96)
         self.timer = None
+
+    def set_scale(self, s):
+        """出すモニターの拡大率に合わせて板を作る(拡大率ごとに一度だけ)。"""
+        self.s = s
+        if s not in self.cache:
+            n = max(16, int(round(24 * s)))
+            r = n * 0.23
+            on = self.tile(n, r, s, lambda x, y: _brand_at((x + y) / (2 * n)))
+            off = self.tile(n, r, s, lambda x, y: _rgb(self.OFF_LINE))
+            self.cache[s] = (n, {True: tk.PhotoImage(data=on), False: tk.PhotoImage(data=off)},
+                             (FONT, -int(round(15 * s)), "bold"))
+        self.size, self.tiles, self.font = self.cache[s]
+        self.canvas.config(width=self.size, height=self.size)
 
     def tile(self, n, r, s, line):
         """白い角丸に太さ 1.5 (100% のとき) の縁。"""
@@ -311,18 +319,20 @@ class ModeFlash:
         return _png(n, n, pixel)
 
     def show(self, enabled, rect=None):
+        if rect:
+            x, top, h = rect[0], rect[1], rect[3] - rect[1]
+        else:
+            x, top, h = win32.caret_rect()
+        area, scale = win32.monitor_at(x, top + h)
+        if scale and abs(scale - self.s) > 1e-3:
+            self.set_scale(scale)
         c, n = self.canvas, self.size
         c.delete("all")
         c.create_image(0, 0, anchor="nw", image=self.tiles[bool(enabled)])
         c.create_text(n / 2, n / 2, text="あ" if enabled else "A", font=self.font,
                       fill=self.ON_TEXT if enabled else self.OFF)
         self.win.update_idletasks()
-        if rect:
-            x, top, h = rect[0], rect[1], rect[3] - rect[1]
-        else:
-            x, top, h = win32.caret_rect()
         w, wh = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        area, _ = win32.monitor_at(x, top + h)
         y = top + h + 6
         if area:  # 入力中の文字があるモニターの中に収める
             x = min(max(area[0], x), area[2] - w)
@@ -351,6 +361,11 @@ class SettingsWindow:
 
     左の一覧と右の中身を 2 枚の Canvas に描く(角丸・スイッチ・ボタンは画像)。入力欄と辞書の一覧だけ部品を埋め込む。
     大きさは 760×540(100% のとき)の横長で固定し、中身が入りきらないときは右側だけスクロールする(mac の設定のように)。
+
+    拡大率は開くモニター(マウスのあるモニター)の今の値を Windows に聞く。Tk の winfo_fpixels("1i") は
+    サインインしたときのメインのモニターの値のままで、4K(200%)から 1080p(100%)に替えたあとや
+    拡大率の違うモニターでは 2 倍の大きさで出ていた(2026-12-21 ユーザー「1080p だとビビるくらい大きい」)。
+    別のモニターへ動かしたら、そのモニターの拡大率で描き直す。
     """
 
     W, H, NAV_W = 760, 540, 190
@@ -368,24 +383,68 @@ class SettingsWindow:
             self.win.iconbitmap(resource_path("assets", "app.ico"))
         except tk.TclError:
             pass
-        self.s = root.winfo_fpixels("1i") / 96
-        self.nav = tk.Canvas(self.win, width=self.P(self.NAV_W), height=self.P(self.H), bg=self.NAV_BG,
-                             highlightthickness=0, bd=0)
-        self.body = tk.Canvas(self.win, width=self.P(self.W - self.NAV_W), height=self.P(self.H), bg=self.BG,
-                              highlightthickness=0, bd=0, yscrollincrement=self.P(24))
+        self.root = root
+        area, scale = win32.cursor_monitor()
+        if area is None:
+            area = (0, 0, root.winfo_screenwidth(), root.winfo_screenheight())
+        self.s = self.fit(scale, area)
+        self.nav = tk.Canvas(self.win, bg=self.NAV_BG, highlightthickness=0, bd=0)
+        self.body = tk.Canvas(self.win, bg=self.BG, highlightthickness=0, bd=0)
+        self.size_canvases()
         self.nav.pack(side="left", fill="y")
         self.body.pack(side="left", fill="both", expand=True)
         self.c = self.body
         self.win.bind("<MouseWheel>", self.wheel)
+        self.win.bind("<Configure>", self.moved)
         self.images, self.widgets, self.selected = {}, [], set()
+        self.rescale_job = None
         self.draw()
         self.win.update_idletasks()
-        sw, sh = self.win.winfo_screenwidth(), self.win.winfo_screenheight()
+        L, T, R, B = area
         w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
-        self.win.geometry(f"+{(sw - w) // 2}+{max(0, (sh - h) // 3)}")
+        self.win.geometry(f"+{L + max(0, (R - L - w) // 2)}+{T + max(0, (B - T - h) // 3)}")
         self.win.deiconify()
         self.win.lift()
         self.win.focus_force()
+
+    # ---- 拡大率
+    def fit(self, scale, area):
+        """モニターの拡大率。わからなければ Tk の値。窓がモニターの作業領域に入りきらないときは縮める。"""
+        s = scale or self.root.winfo_fpixels("1i") / 96
+        L, T, R, B = area
+        return max(0.5, min(s, (R - L) * 0.95 / self.W, (B - T) * 0.9 / self.H))
+
+    def size_canvases(self):
+        self.nav.config(width=self.P(self.NAV_W), height=self.P(self.H))
+        self.body.config(width=self.P(self.W - self.NAV_W), height=self.P(self.H), yscrollincrement=self.P(24))
+
+    def moved(self, e):
+        """窓を動かしたら(拡大率の違うモニターへ移ったかを)少し待ってから確かめる。"""
+        if e.widget is self.win:
+            if self.rescale_job:
+                self.win.after_cancel(self.rescale_job)
+            self.rescale_job = self.win.after(200, self.check_monitor)
+
+    def check_monitor(self):
+        self.rescale_job = None
+        if not self.win.winfo_exists():
+            return
+        x = self.win.winfo_rootx() + self.win.winfo_width() // 2
+        y = self.win.winfo_rooty() + self.win.winfo_height() // 2
+        area, scale = win32.monitor_at(x, y)
+        if area is None or scale is None:
+            return
+        s = self.fit(scale, area)
+        if abs(s - self.s) >= 0.01:
+            top = self.body.yview()[0]
+            self.s = s
+            self.size_canvases()
+            self.draw()
+            self.body.yview_moveto(top)
+            self.win.update_idletasks()
+        # 注: Tk は外枠をメインのモニターの拡大率で計算するので、拡大率の違うモニターでは窓の右に数 px の余白が出る
+        # (175% の 4K がメインのとき 100% の 1080p で中身 760 に対し窓 768)。外から大きさを直すと Tk と取り合って
+        # 窓が広がり続けたので、直さない(余白は背景と同じ色)
 
     # ---- 描く道具
     def P(self, v):
@@ -543,8 +602,9 @@ class SettingsWindow:
         # ロゴ: 「○ Exner 日本語入力」の確定版の 1 行組み(tools/make_lockup.py で拡大率ごとに作った画像)
         pct = min((100, 125, 150, 175, 200, 250, 300), key=lambda p: abs(p - self.s * 100))
         try:
-            img = self.images.get("lockup") or tk.PhotoImage(file=resource_path("assets", "lockup", f"lockup_{pct}.png"))
-            self.images["lockup"] = img
+            img = self.images.get(("lockup", pct)) or tk.PhotoImage(
+                file=resource_path("assets", "lockup", f"lockup_{pct}.png"))
+            self.images[("lockup", pct)] = img
             c.create_image(self.P(20), self.P(26), anchor="nw", image=img)
             d = img.height() / self.s
         except tk.TclError:

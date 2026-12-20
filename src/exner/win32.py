@@ -14,10 +14,16 @@ advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 oleacc = ctypes.WinDLL("oleacc")
 
+# モニターごとの拡大率に対応する。v2 (Windows 10 1703 以降) でないと、タイトルバーなど Windows が描く枠が
+# メインのモニターの拡大率のままになる(175% の 4K から 100% の 1080p へ出すと枠だけ大きい)。古い Windows は v1。
 try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    if not user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        raise OSError
 except Exception:
-    pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        pass
 
 ULONG_PTR = ctypes.c_size_t
 LRESULT = ctypes.c_ssize_t
@@ -364,6 +370,14 @@ def monitor_at(x, y):
     except (AttributeError, OSError):
         pass
     return (r.left, r.top, r.right, r.bottom), scale
+
+
+def cursor_monitor():
+    """マウスのあるモニターの作業領域と拡大率(monitor_at と同じ形)。タスクバーのアイコンから開く窓に使う。"""
+    pt = wintypes.POINT()
+    if not user32.GetCursorPos(ctypes.byref(pt)):
+        return None, None
+    return monitor_at(pt.x, pt.y)
 
 
 def place(hwnd, x, y, w, h):
