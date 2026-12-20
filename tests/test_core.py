@@ -1032,7 +1032,9 @@ class PrivacyTest(unittest.TestCase):
         finally:
             builtins.open = saved[4]
             local_lm.rerank, local_lm.loading, engine_mod.DICT_PATH, engine_mod.USER_WORDS_PATH = saved[:4]
-        allowed = {os.path.join(d, "user_dict.json"), os.path.join(d, "user_words.json")}
+        # user_dict.json.tmp は user_dict.json を置き換える前の書きかけ(中身は同じ)。終わったあとには残らない。
+        allowed = {os.path.join(d, "user_dict.json"), os.path.join(d, "user_dict.json.tmp"),
+                   os.path.join(d, "user_words.json")}
         self.assertTrue(set(written) <= allowed, written)
         self.assertEqual(set(os.listdir(d)) - {"user_dict.json", "user_words.json"}, set())
 

@@ -180,6 +180,9 @@ class Engine:
         self.after = {}  # client → 確定のあとに押した BackSpace・Delete・Ctrl+Z の数(組み立ての判定用)
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(4, thread_name_prefix="exner")
+        # 学習の保存は 4 本のワーカーで並ぶので、写しを取るところから書き終えるまでを 1 本ずつにする。
+        # (古い写しが新しい写しの後に書かれて、選んだ回数が 1 つ戻ることがあった)
+        self.save_lock = threading.Lock()
         self.enabled = bool(settings["start_on"])  # 日本語入力か英字か
         self.context, self.client = "", None
         self.cache = OrderedDict()  # (読みのタプル, 文脈, 自動で区切るか) → 変換と AI の結果
@@ -823,17 +826,29 @@ class Engine:
             self.context = (self.context + text)[-CONTEXT_CHARS:]
 
     def save_learned(self):
-        with self.lock:
-            payload = dict(self.learned)
-            if self.forced:
-                payload["_force"] = {r: dict(cs) for r, cs in self.forced.items()}
-            data = json.dumps(payload, ensure_ascii=False, indent=1)
-        try:
-            os.makedirs(os.path.dirname(DICT_PATH), exist_ok=True)
-            with open(DICT_PATH, "w", encoding="utf-8") as f:
-                f.write(data)
-        except OSError:
-            log.exception("could not save learned words")
+        with self.save_lock:
+            with self.lock:
+                payload = dict(self.learned)
+                if self.forced:
+                    payload["_force"] = {r: dict(cs) for r, cs in self.forced.items()}
+                data = json.dumps(payload, ensure_ascii=False, indent=1)
+            # 書いている途中のファイルを読まれないよう、横に書いてから置き換える
+            # (途中で読むと空に見えて、学習が無いものとして起動してしまう)。
+            tmp = DICT_PATH + ".tmp"
+            try:
+                os.makedirs(os.path.dirname(DICT_PATH), exist_ok=True)
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(data)
+                for attempt in range(5):
+                    try:
+                        os.replace(tmp, DICT_PATH)
+                        break
+                    except PermissionError:  # Windows: ほかが読んでいる間は置き換えられない
+                        if attempt == 4:
+                            raise
+                        time.sleep(0.05)
+            except OSError:
+                log.exception("could not save learned words")
 
     def clear_learned(self):
         with self.lock:
