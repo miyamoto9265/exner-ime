@@ -170,7 +170,7 @@ class IBusDaemonFrontendTest(unittest.TestCase):
             eng.do_property_activate("exner.feedback", IBus.PropState.UNCHECKED)
         args = popen.call_args[0][0]
         self.assertEqual(args[0], "xdg-open")
-        self.assertEqual(args[1], "https://exner.jp/feedback?v=1.0.0&os=linux")
+        self.assertEqual(args[1], f"https://exner.jp/feedback?v={self.im.__version__}&os=linux")
 
     def test_update_menu_talks_to_daemon(self):
         calls = []
