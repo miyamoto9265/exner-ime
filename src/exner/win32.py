@@ -366,6 +366,14 @@ def monitor_at(x, y):
     return (r.left, r.top, r.right, r.bottom), scale
 
 
+def cursor_monitor():
+    """マウスのあるモニターの作業領域と拡大率(monitor_at と同じ形)。タスクバーのアイコンから開く窓に使う。"""
+    pt = wintypes.POINT()
+    if not user32.GetCursorPos(ctypes.byref(pt)):
+        return None, None
+    return monitor_at(pt.x, pt.y)
+
+
 def place(hwnd, x, y, w, h):
     user32.SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW)
 
