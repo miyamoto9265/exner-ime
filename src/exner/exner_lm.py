@@ -9,7 +9,6 @@ GPU があれば DirectML、無ければ CPU で動かす。文節の候補は�
   model.int8.onnx(CPU 用。無ければ model.onnx)、GPU なら model.fp16.onnx か model.onnx、tokenizer.json、exner-lm.json、blind.json
 モデルはインストーラーに同梱する(models\\exner-lm、CPU 用の int8 だけ)。%LOCALAPPDATA% に置いたものは差し替え用として優先する。
 """
-import gc
 import json
 import logging
 import math
@@ -21,6 +20,7 @@ from collections import OrderedDict
 import MeCab
 
 from . import converter as converter_mod
+from . import lm_worker
 from .config import LOCAL, resource_path
 from .romaji import is_alnum_run
 from .lattice import FALLBACK_COST, LatticeBuilder, add_number_edges
@@ -120,7 +120,6 @@ class Analysis:
 class ExnerLM:
     def __init__(self, directory, device="auto"):
         import numpy as np
-        import onnxruntime as ort
         from tokenizers import Tokenizer
         self.np = np
         with open(os.path.join(directory, "exner-lm.json"), encoding="utf-8") as f:
@@ -144,82 +143,53 @@ class ExnerLM:
         self.tagger = converter_mod.tagger()
         self.lock = threading.Lock()   # MeCab と ONNX の実行を 1 本ずつにする
         self.cache = OrderedDict()     # (文脈, 読み) → Analysis
-        ort.disable_telemetry_events() if hasattr(ort, "disable_telemetry_events") else None
-        self.ort, self.directory, self.device = ort, directory, device
-        self.session, self.provider = self.open(ort, directory, device)
+        # ONNX の実行は子プロセスで(lm_worker.py)。self.session に自分で作ったセッションを入れればそれを使う(測定用)
+        self.session = None
+        self.worker = lm_worker.Worker(directory, device)
+        self.worker.start()
+        if not self.worker.wait():
+            self.worker.stop()
+            raise RuntimeError("Exner LM のモデルを読み込めませんでした")
         self.last_used = time.monotonic()
-        self.reloading = False
         t = time.monotonic()
         self.analyze("", "きょうはいいてんきです")  # 最初の 1 回は遅いので、読み込みのうちに済ませる
         self.warmup_ms = round((time.monotonic() - t) * 1000)
 
-    @staticmethod
-    def open(ort, directory, device):
-        """(セッション, 使っている実行先の名前)。device: auto(GPU があれば GPU)・gpu・cpu。"""
-        full, half = os.path.join(directory, "model.onnx"), os.path.join(directory, "model.fp16.onnx")
-        small = os.path.join(directory, "model.int8.onnx")  # CPU 用。float32 より約 2.4 倍速く、点数は変わらなかった
-        available = ort.get_available_providers()
-        tries = []
-        if device != "cpu":
-            for p in ("DmlExecutionProvider", "CUDAExecutionProvider"):
-                if p in available:
-                    tries.append((p, half if os.path.exists(half) else full))
-        tries.append(("CPUExecutionProvider", next((p for p in (small, full, half) if os.path.exists(p)), full)))
-        for provider, path in tries:
-            opts = ort.SessionOptions()
-            if provider == "DmlExecutionProvider":  # DirectML の決まり
-                opts.enable_mem_pattern = False
-                opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-            if provider == "CPUExecutionProvider":
-                opts.intra_op_num_threads = min(8, max(1, (os.cpu_count() or 2) // 2))
-                # アリーナ(使い終えた作業用メモリを返さずにため込む仕組み)を使わない。常駐のプライベートメモリが
-                # 約 900MB → 約 430MB。短い読みの中央値は 16.5 → 17.7ms、1 位の結果は同じ(2026-12-20 PC、262 入力)
-                opts.enable_cpu_mem_arena = False
-            try:
-                s = ort.InferenceSession(path, opts, providers=[provider] if provider == "CPUExecutionProvider"
-                                         else [provider, "CPUExecutionProvider"])
-                if s.get_providers()[0] == provider:
-                    return s, provider
-            except Exception:
-                log.exception("could not start Exner LM on %s", provider)
-        raise RuntimeError("Exner LM のモデルを読み込めませんでした")
+    # 研究用リポジトリの道具が使う(セッションを自分で作って self.session に入れて測る)
+    open = staticmethod(lm_worker.open_session)
 
-    # ---- しばらく使わないときに手放す(メモリを返す)
+    @property
+    def provider(self):
+        return self.worker.provider
+
+    # ---- しばらく使わないときに手放す(子プロセスを終わらせてメモリを返す)
+    def ready(self):
+        """すぐに変換できる(子プロセスが読み込みを終えている)。"""
+        return self.session is not None or self.worker.state == "ready"
+
     def ensure(self):
-        """セッションが無ければ読み直す。self.lock を持って呼ぶ。"""
+        """子プロセスが止まっていれば起こす(run が読み込みを待つ)。self.lock を持って呼ぶ。"""
         self.last_used = time.monotonic()
         if self.session is None:
-            t = time.monotonic()
-            self.session, self.provider = self.open(self.ort, self.directory, self.device)
-            log.info("Exner LM reloaded (%d ms)", (time.monotonic() - t) * 1000)
+            self.worker.start()
 
     def release_if_idle(self, idle_seconds):
-        """idle_seconds の間使っていなければセッションを手放す。手放したら True。"""
-        if self.session is None or time.monotonic() - self.last_used < idle_seconds:
+        """idle_seconds の間使っていなければ子プロセスを終わらせる。終わらせたら True。"""
+        if self.worker.state != "ready" or time.monotonic() - self.last_used < idle_seconds:
             return False
         with self.lock:
-            if self.session is None or time.monotonic() - self.last_used < idle_seconds:
+            if self.worker.state != "ready" or time.monotonic() - self.last_used < idle_seconds:
                 return False
-            self.session = None
-        gc.collect()
+            self.worker.stop()
         log.info("Exner LM released after %d s idle", idle_seconds)
         return True
 
     def touch(self):
-        """キーが来た: 手放していれば裏で読み直し始める(変換キーを押すまでに読み終わるように)。"""
+        """キーが来た: 止めていれば子プロセスを起こし始める(待たない。読み込みは別のプロセスなので本体は止まらない)。
+        起こしている間の変換は Mozc の結果で返す(engine が ready() を見る)。"""
         self.last_used = time.monotonic()
-        if self.session is None and not self.reloading:
-            self.reloading = True
-            threading.Thread(target=self.preload, daemon=True, name="exner-lm-reload").start()
-
-    def preload(self):
-        try:
-            with self.lock:
-                self.ensure()
-        except Exception:
-            log.exception("could not reload Exner LM")
-        finally:
-            self.reloading = False
+        if self.worker.state == "stopped":
+            self.worker.start()
 
     # ---- 入力の組み立て(学習と同じ並べ方)
     def ids(self, s):
@@ -308,9 +278,9 @@ class ExnerLM:
         for i, t in enumerate(wt):
             word_ids[i, :len(t)] = t
             word_mask[i, :len(t)] = 1
-        raw = self.session.run(["score"], {
-            "input_ids": np.array([seq], np.int64), "align": np.array([align], np.int64),
-            "edge_s": es, "edge_e": ee, "word_ids": word_ids, "word_mask": word_mask, "edge_w": ew})[0]
+        feeds = {"input_ids": np.array([seq], np.int64), "align": np.array([align], np.int64),
+                 "edge_s": es, "edge_e": ee, "word_ids": word_ids, "word_mask": word_mask, "edge_w": ew}
+        raw = self.session.run(["score"], feeds)[0] if self.session is not None else self.worker.run(feeds)
         nocost = raw.astype(np.float32) * free + self.fallback_bias * fb + self.draft_bias * dr
         if user and bonus:
             nocost = nocost + np.array([bonus if (s, e, w) in user else 0.0 for s, e, w, _ in edges], np.float32)
@@ -461,6 +431,11 @@ def touch():
 def get():
     """読み込み済みのモデル。無い・読み込み中なら None。"""
     return _model or None
+
+
+def ready():
+    """すぐに変換できるモデル。しばらく使わずに手放していて読み直している途中なら None(その間は Mozc で返す)。"""
+    return _model if _model and _model.ready() else None
 
 
 def loading():

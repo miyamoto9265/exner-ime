@@ -807,6 +807,9 @@ class ExnerLMTest(unittest.TestCase):
             def touch(self):
                 pass
 
+            def ready(self):
+                return True
+
             def convert(self, mozc, context, readings, auto=True, extra=(), bonus=0.0):
                 self.context = context
                 return [("あう", ["合う", "会う", "遭う"])], [{"会う": 0.9, "合う": 0.1}]
@@ -831,12 +834,52 @@ class ExnerLMTest(unittest.TestCase):
         finally:
             exner_lm._model = saved
 
+    def test_engine_uses_mozc_while_exner_lm_restarts(self):
+        """しばらく使わずに手放した Exner LM を読み直している間は Mozc で返し、読み終えたら Exner LM で変換し直す。"""
+        class Waking:
+            name, provider = "waking", "CPUExecutionProvider"
+            up, touched = False, 0
+
+            def touch(self):
+                self.touched += 1
+
+            def ready(self):
+                return self.up
+
+            def convert(self, mozc, context, readings, auto=True, extra=(), bonus=0.0):
+                return [("あう", ["会う", "合う"])], [{"会う": 0.9, "合う": 0.1}]
+
+        model, saved = Waking(), exner_lm._model
+        exner_lm._model = model
+        try:
+            engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
+            settings = FakeSettings()
+            settings["ai_enabled"] = True
+            e = engine_mod.Engine(Converter(), settings, lambda what: None)
+            app = FakeApp(e)
+            app.type("au ")
+            app.wait()
+            self.assertGreater(model.touched, 0)
+            self.assertNotEqual(e.cache[e.key].get("engine"), "exner-lm")  # 読み直している間は Mozc
+            model.up = True
+            key, entry = e.ensure(["あう"], e.context)
+            for _ in range(200):
+                if entry.get("engine") == "exner-lm":
+                    break
+                time.sleep(0.01)
+            self.assertEqual(entry.get("engine"), "exner-lm")
+        finally:
+            exner_lm._model = saved
+
     def test_engine_falls_back_when_exner_lm_fails(self):
         class Broken:
             name, provider = "broken", "CPUExecutionProvider"
 
             def touch(self):
                 pass
+
+            def ready(self):
+                return True
 
             def convert(self, *a, **k):
                 raise RuntimeError("boom")
