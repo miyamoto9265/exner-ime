@@ -14,10 +14,16 @@ advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
 shell32 = ctypes.WinDLL("shell32", use_last_error=True)
 oleacc = ctypes.WinDLL("oleacc")
 
+# モニターごとの拡大率に対応する。v2 (Windows 10 1703 以降) でないと、タイトルバーなど Windows が描く枠が
+# メインのモニターの拡大率のままになる(175% の 4K から 100% の 1080p へ出すと枠だけ大きい)。古い Windows は v1。
 try:
-    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    if not user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)):  # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+        raise OSError
 except Exception:
-    pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        pass
 
 ULONG_PTR = ctypes.c_size_t
 LRESULT = ctypes.c_ssize_t
