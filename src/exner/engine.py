@@ -21,7 +21,7 @@ if sys.platform == "win32":
 else:
     win32 = None
 from .config import DICT_PATH, USER_WORDS_PATH
-from .converter import FUNCTION_WORDS
+from .converter import FUNCTION_WORDS, is_kana, same_word
 from .romaji import Romaji, to_katakana
 from .userwords import TOP_AT, Assembler, UserWords, is_kanji
 
@@ -74,6 +74,8 @@ def unescape(s):
 
 LEARN_MIN_READING = 2  # これより短い読みは覚えない
 LEARN_MIN_PICKS = 2    # 同じ候補をこの回数選んだら、次から先頭に出す(1 回だけの選び直しでは動かさない)
+PINNED_KANA_PROB = 0.8   # AI がかなをこの確率以上で 1 位にしたとき、別品詞の覚えた漢字では先頭を上書きしない
+PINNED_KANA_RATIO = 4.0  # かつ覚えた漢字の確率のこの倍率以上のときだけ抑える
 
 BS_PAUSE = 0.4  # 確定のあとの BackSpace の間がこれ以上あいたら、そこで手を止めたとみなす(秒)
 
@@ -95,7 +97,7 @@ class Segment:
     def __init__(self, reading, cands, now=None):
         self.reading, self.main, self.idx = reading, list(cands), 0
         self.extras = symbols.extras(reading, now)
-        self.pinned = None  # 覚えた変換(いつも先頭)
+        self.pinned = None  # 覚えた変換(原則として先頭。別品詞のかなに AI が確信を持つ文脈では 2 番目)
         self.user = None    # 登録した語 (候補, 回数, 登録の読み, 登録の語, 説明)。回数が TOP_AT 未満なら 2 番目、以上なら先頭
         self.cands = self.extras.arrange(self.main)
         self.probs, self.touched, self.base_top, self.ai_moved = None, False, self.cands[0], False
@@ -115,6 +117,20 @@ class Segment:
             note = self.user[4]  # 自動登録・手動登録
         return note
 
+    def pinned_fits(self):
+        """覚えた変換をここで先頭に出してよいか。AI が文脈から高い確信でひらがな(副詞・助動詞・形式名詞など)を
+        1 位にしたときは、別品詞の漢字(どう→同、しよう→使用・仕様、こと→事 など)で先頭を上書きせず 2 番目に置く。
+        同じ語の表記違い(おいしい→美味しい、きれい→綺麗、わりと→割りと など)は覚えた漢字を先頭に残す。"""
+        if self.pinned is None or self.probs is None or not self.main:
+            return True
+        top = self.main[0]
+        if top == self.pinned or not is_kana(top) or not any(is_kanji(ch) for ch in self.pinned):
+            return True
+        p_top = self.probs.get(top, 0.0)
+        if p_top < PINNED_KANA_PROB or p_top < PINNED_KANA_RATIO * self.probs.get(self.pinned, 0.0):
+            return True
+        return same_word(self.reading, top, self.pinned)
+
     def user_fits(self):
         """登録した語をここで前に出してよいか。変換の 1 位(AI があれば AI の 1 位、無ければ辞書の 1 位)が、
         この区間に漢字を当てているときだけ前に出す。1 位がかなのまま(「しようか」を動詞の「しよう+か」と
@@ -126,7 +142,11 @@ class Segment:
         return any(is_kanji(ch) for ch in core)
 
     def layout(self):
-        out = self.extras.arrange(self.main, self.pinned)
+        fit = self.pinned_fits()
+        out = self.extras.arrange(self.main, self.pinned if fit else None)
+        if not fit and self.pinned in out:
+            out.remove(self.pinned)
+            out.insert(1 if len(out) > 1 else 0, self.pinned)
         if self.user and self.user[0] in out:
             cand, n = self.user[:2]
             if self.probs is not None and self.ai_saw_user:

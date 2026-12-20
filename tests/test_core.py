@@ -589,6 +589,32 @@ class EngineTest(unittest.TestCase):
         engine_mod.Engine.apply_ai(seg, {"右": 1.0})
         self.assertEqual(seg.text, "→")
 
+    def test_learned_homophone_yields_to_confident_kana_but_variant_stays(self):
+        # 別品詞の同音漢字(どう→同、しよう→使用)を覚えていても、AI が確信を持ってかなを 1 位にする文脈では 2 番手に控える
+        self.e.learned = {"どう": {"同": 2}, "しよう": {"使用": 2}, "おいしい": {"美味しい": 2}, "きれい": {"綺麗": 2}, "わりと": {"割りと": 2}}
+        seg = engine_mod.Segment("どう", ["どう", "同", "道"])
+        self.e.apply_learning(seg)
+        engine_mod.Engine.apply_ai(seg, {"どう": 0.999, "同": 0.001})
+        self.assertEqual(seg.cands[:2], ["どう", "同"])
+        # 漢字が合う文脈(AI がかなに確信を持っていない)では覚えた漢字が先頭のまま
+        seg = engine_mod.Segment("どう", ["道", "同", "どう"])
+        self.e.apply_learning(seg)
+        engine_mod.Engine.apply_ai(seg, {"道": 0.55, "同": 0.25, "どう": 0.20})
+        self.assertEqual(seg.cands[0], "同")
+        # 同じ語の表記違い(おいしい→美味しい、きれい→綺麗、わりと→割りと)は AI がかな推しでも覚えた漢字を先頭に残す
+        for r, kana, kanji in (("おいしい", "おいしい", "美味しい"), ("きれい", "きれい", "綺麗"), ("わりと", "わりと", "割りと")):
+            seg = engine_mod.Segment(r, [kana, kanji])
+            self.e.apply_learning(seg)
+            engine_mod.Engine.apply_ai(seg, {kana: 0.98, kanji: 0.02})
+            self.assertEqual(seg.cands[0], kanji)
+
+    def test_volitional_glues_in_converter_segment(self):
+        # かなの意志形(しよ+う)は前の語にくっつけて「確認しよう」にし、漢字の「使用」はくっつけない
+        self.assertEqual(self.converter.segment("かくにんしよう"), ["かくにんしよう"])
+        self.assertEqual(self.converter.convert(["かくにんしよう"])[0][1][0], "確認しよう")
+        self.assertEqual(self.converter.segment("きほんしよう"), ["きほん", "しよう"])
+        self.assertEqual(self.converter.segment("かれはこうえんでて"), ["かれは", "こうえん", "でて"])
+
     def test_last_choice_comes_first(self):
         self.e.learned = {"あう": {"会う": 5, "遭う": 2}}
         seg = engine_mod.Segment("あう", ["合う", "会う", "遭う"])
@@ -789,6 +815,16 @@ class ExnerLMTest(unittest.TestCase):
     def test_digits_stay_together(self):
         an = exner_lm.Analysis("2024ねん", [(i, i + 1, c, 0) for i, c in enumerate("2024")] + [(4, 6, "年", 0)], [1] * 5)
         self.assertEqual(an.bunsetsu(), [(0, 4), (4, 6)])
+
+    def test_volitional_glues_to_verb_but_kanji_noun_splits(self):
+        an1 = exner_lm.Analysis("かくにんしよう", [(0, 4, "確認", 0), (4, 7, "しよう", 0), (4, 7, "仕様", 0)], [2, 3, 1])
+        self.assertEqual(an1.bunsetsu(), [(0, 7)])
+        an2 = exner_lm.Analysis("かくにんしよう", [(0, 4, "確認", 0), (4, 6, "しよ", 0), (6, 7, "う", 0)], [2, 2, 1])
+        self.assertEqual(an2.bunsetsu(), [(0, 7)])
+        an3 = exner_lm.Analysis("かくにんしよう", [(0, 4, "確認", 0), (4, 7, "しよう", 0), (4, 7, "仕様", 0)], [2, 1, 3])
+        self.assertEqual(an3.bunsetsu(), [(0, 4), (4, 7)])
+        an4 = exner_lm.Analysis("にしよう", [(0, 1, "に", 0), (1, 3, "しよ", 0), (3, 4, "う", 0)], [1, 2, 1])
+        self.assertEqual(an4.bunsetsu(), [(0, 4)])
 
     def test_unseen_reading_follows_the_draft(self):
         # 「にほん→日本」は学習に無い読みなので、モデルはかなのままを高く付ける。下書きの語なら、かなと同じ点数まで引き上げる
