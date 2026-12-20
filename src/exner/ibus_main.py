@@ -530,7 +530,7 @@ class IMApp:
             comp = IBus.Component.new(
                 "jp.exner.IBus.ExnerIME",
                 f"{APP_NAME} Input Method",
-                "1.0.0",
+                __version__,
                 "MIT",
                 "xoughn",
                 "https://exner.jp",

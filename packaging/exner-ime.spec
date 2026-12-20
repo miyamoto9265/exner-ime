@@ -43,6 +43,18 @@ a = Analysis(
     hiddenimports=["MeCab"],
     excludes=["mozcpy", "medie", "unittest", "pydoc", "xmlrpc", "lib2to3", "distutils", "setuptools"],
 )
+# exe の版の表記は src/exner/__init__.py の版から作る(版の番号はそこ 1 か所で決める)
+sys.path.insert(0, os.path.join(ROOT, "src"))
+from exner import __version__  # noqa: E402
+_parts = [int(x) for x in __version__.split("+")[0].split(".")][:4]
+_parts += [0] * (4 - len(_parts))
+with open(os.path.join(ROOT, "packaging", "version_info.txt"), encoding="utf-8") as _f:
+    _info = _f.read().replace("__VERSION__", __version__).replace("__VERTUPLE__", ", ".join(map(str, _parts)))
+version_file = os.path.join(workpath, "version_info.txt")
+os.makedirs(workpath, exist_ok=True)
+with open(version_file, "w", encoding="utf-8") as _f:
+    _f.write(_info)
+
 pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, [],
@@ -50,6 +62,6 @@ exe = EXE(
     name="ExnerIME",
     console=False,
     icon=os.path.join(ROOT, "assets", "app.ico"),
-    version=os.path.join(ROOT, "packaging", "version_info.txt"),
+    version=version_file,
 )
 coll = COLLECT(exe, a.binaries, a.datas, name="ExnerIME")

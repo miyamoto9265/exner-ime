@@ -6,7 +6,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-VERSION="$(python3 -c "import sys; sys.path.insert(0, '$REPO_ROOT/src'); import exner; print(exner.__version__)" 2>/dev/null || echo "${EXNER_VERSION:-1.0.0}")"
+VERSION="$(python3 -c "import sys; sys.path.insert(0, '$REPO_ROOT/src'); import exner; print(exner.__version__)" 2>/dev/null || echo "${EXNER_VERSION:?src/exner の版を読めませんでした}")"
 BUILD_DIR="$REPO_ROOT/build/macos"
 APP_BUNDLE="$BUILD_DIR/ExnerIME.app"
 PREBUILT_BUNDLE="$REPO_ROOT/ExnerIME.app"
@@ -24,7 +24,7 @@ else
   fi
   rm -rf "$APP_BUNDLE"
   mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
-  cp "$REPO_ROOT/packaging/macos/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
+  sed -e "s|__VERSION__|$VERSION|g" "$REPO_ROOT/packaging/macos/Info.plist" > "$APP_BUNDLE/Contents/Info.plist"
   cp "$REPO_ROOT/assets/app.png" "$APP_BUNDLE/Contents/Resources/app.png"
 
   swiftc -O -target arm64-apple-macos13.0 \
