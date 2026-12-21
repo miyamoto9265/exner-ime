@@ -46,7 +46,7 @@ class App:
         self.settings_window = None
         self.update_info, self.update_state = None, ""  # 新しい版、更新の進み具合(設定の画面に出す)
         ctypes.windll.ole32.CoInitialize(None)  # MSAA でキャレット位置を聞くため
-        self.candidates = CandidateWindow(self.root, on_settings=self.open_settings, on_split=self.engine.click_split)
+        self.candidates = CandidateWindow(self.root, on_settings=self.open_settings)
         self.flash = ModeFlash(self.root)
         self.tray = win32.TrayIcon(
             {"on": resource_path("assets", "app.ico"), "off": resource_path("assets", "app.ico")},  # 日本語/英字は入力の表示(あ/A)が出す

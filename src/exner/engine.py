@@ -217,7 +217,7 @@ class Engine:
         self.live, self.live_key = None, None
         self.live_settled = None  # 手が止まったときの読み: この読みの変換は最後の文節まで見せる
         self.live_heads = []       # 届いた結果ごとの先頭の文節 (読み, 表記)。先頭を自動で確定するかを見る
-        # 区切り替え(Shift+Space・候補ウィンドウの「区切り」): 元の区切りと案の並び、いま出している案の番号
+        # 区切り替え(Shift+Space): 元の区切りと案の並び、いま出している案の番号
         self.split_cycle = None
         self.split_want = None  # 区切り替えの案で選ぶ表記(変換が届いたら、その候補を選ぶ)
 
@@ -822,15 +822,6 @@ class Engine:
             except Exception:
                 log.exception("Exner LM failed (split)")
         return splits.alternatives(reading, bounds, shown, lambda a, b: self.converter.best(reading[a:b]))
-
-    def click_split(self):
-        """候補ウィンドウの「区切り」を押した(UI スレッドから)。"""
-        with self.lock:
-            changed = self.cycle_split()
-            client = self.client
-        self.on_change("view")
-        if changed and client:
-            self.push(client)
 
     # ---- 確定
     def commit(self):

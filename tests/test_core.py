@@ -685,15 +685,6 @@ class EngineTest(unittest.TestCase):
         self.app.key(0x0D)
         self.assertEqual(self.app.doc, orig[1])
 
-    def test_split_button_pushes(self):
-        self.app.type("kyouhaishaniiku ")
-        self.app.wait()
-        self.e.click_split()
-        self.app.wait()
-        self.assertIn("1:1", self.pushed)
-        self.app.apply(self.e.handle("1:1", "STATE"))
-        self.assertNotEqual([s.reading for s in self.e.segments], ["きょうは", "いしゃに", "いく"])
-
     def test_volitional_glues_in_converter_segment(self):
         # かなの意志形(しよ+う)は前の語にくっつけて「確認しよう」にし、漢字の「使用」はくっつけない
         self.assertEqual(self.converter.segment("かくにんしよう"), ["かくにんしよう"])
