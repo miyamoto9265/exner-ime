@@ -108,6 +108,7 @@ class CandidateWindow:
 
     寸法は 100% のときの画素(画面の拡大率を掛ける): 幅 104、行の高さ 22、選んだ行は淡い緑の角丸の地と、
     左にロゴのグラデーションの縦線(太さ 3、行の高さの 80%)。下の帯の左にロゴの輪(押すと設定が開く)、右に頁。
+    「文脈で並べ替えました」は出さない(2026-12-22 ユーザー決定。幅 104 に収まらず輪に重なっていた)。
     """
 
     W, ROW, PAD_TOP, PAD_BOTTOM, MARGIN, INSET, NUM_W, GAP, RIGHT = 104, 22, 4, 5, 2.5, 4, 14, 5, 5
@@ -257,8 +258,7 @@ class CandidateWindow:
                 c.tag_bind(item, "<Button-1>", lambda e: self.on_settings())
                 c.tag_bind(item, "<Enter>", lambda e: c.config(cursor="hand2"))
                 c.tag_bind(item, "<Leave>", lambda e: c.config(cursor=""))
-        info = "  ".join(t for t in (view["note"], view.get("page", "")) if t)
-        c.create_text(w - P(8), y + foot_h / 2, text=info, anchor="e", font=F["small"], fill=SUBTLE)
+        c.create_text(w - P(8), y + foot_h / 2, text=view.get("page", ""), anchor="e", font=F["small"], fill=SUBTLE)
         c.config(width=w, height=y + foot_h + P(self.PAD_BOTTOM))
 
 
