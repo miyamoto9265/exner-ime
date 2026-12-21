@@ -113,9 +113,10 @@ class CandidateWindow:
     W, ROW, PAD_TOP, PAD_BOTTOM, MARGIN, INSET, NUM_W, GAP, RIGHT = 104, 22, 4, 5, 2.5, 4, 14, 5, 5
     ZOOM = 1.15  # 窓全体の大きさ(上の数字は 1 倍のときの px)。1.0 は小さすぎ、1.35 は大きすぎた
 
-    def __init__(self, root, on_settings=None):
+    def __init__(self, root, on_settings=None, on_split=None):
         self.root = root
         self.on_settings = on_settings
+        self.on_split = on_split  # 下の帯の「区切り」を押した(区切り替え。Shift+Space と同じ)
         self.base = root.winfo_fpixels("1i") / 96  # メインのモニターの拡大率
         self.s = self.base * self.ZOOM  # 画面の拡大率 × 窓の大きさ。出すモニターに合わせて render で変える
         self.win = tk.Toplevel(root, bg=LINE)
@@ -226,6 +227,10 @@ class CandidateWindow:
         need = max([0] + [measure(cand) + (P(14) if ai else 0) + (small(desc) + P(12) if desc else 0)
                           for _, cand, _, ai, desc in cands])
         w = max(P(self.W), P(x_text) + need + P(self.RIGHT + self.MARGIN))
+        info = "  ".join(t for t in (view["note"], view.get("page", "")) if t)
+        split_label = "⇆ 区切り"
+        if self.on_split:  # 下の帯に輪・「区切り」・頁が並ぶ幅
+            w = max(w, P(8 + 9 + 8) + small(split_label) + P(12) + small(info) + P(8))
         rh, y = P(self.ROW), P(self.PAD_TOP)
         for n, cand, selected, ai_pick, desc in cands:
             mid = y + rh / 2
@@ -257,7 +262,17 @@ class CandidateWindow:
                 c.tag_bind(item, "<Button-1>", lambda e: self.on_settings())
                 c.tag_bind(item, "<Enter>", lambda e: c.config(cursor="hand2"))
                 c.tag_bind(item, "<Leave>", lambda e: c.config(cursor=""))
-        info = "  ".join(t for t in (view["note"], view.get("page", "")) if t)
+        if self.on_split:  # 輪の右に「⇆ 区切り」(押すと区切り替え)
+            x0 = P(8) + d + P(8)
+            label = split_label
+            lw = small(label)
+            box = c.create_rectangle(x0 - P(3), y - P(2), x0 + lw + P(3), y + foot_h + P(2), outline="",
+                                     fill="#ffffff")
+            txt = c.create_text(x0, y + foot_h / 2, text=label, anchor="w", font=F["small"], fill=SUBTLE)
+            for item in (box, txt):
+                c.tag_bind(item, "<Button-1>", lambda e: self.on_split())
+                c.tag_bind(item, "<Enter>", lambda e: (c.config(cursor="hand2"), c.itemconfig(txt, fill=ACCENT)))
+                c.tag_bind(item, "<Leave>", lambda e: (c.config(cursor=""), c.itemconfig(txt, fill=SUBTLE)))
         c.create_text(w - P(8), y + foot_h / 2, text=info, anchor="e", font=F["small"], fill=SUBTLE)
         c.config(width=w, height=y + foot_h + P(self.PAD_BOTTOM))
 

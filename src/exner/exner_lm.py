@@ -102,6 +102,30 @@ class Analysis:
                     break
         return out
 
+    def glue(self, k):
+        """辺 k が前の語にくっつく語(かな書きの助詞・語尾)か。"""
+        s, e, w = self.edges[k][:3]
+        return self.reading[s:e] in converter_mod.FUNCTION_WORDS and is_kana(w)
+
+    def bunsetsu_best(self, a, b):
+        """読みの区間 [a, b) を 1 文節として通る道筋のうち点数の最大のもの (点数, 表記)。無ければ None。
+        1 文節 = 最初の語の後ろに、くっつく語(助詞・語尾)だけが続くもの。「と影」のように 2 文節になる道筋は除く
+        (区切り替えで「と｜かげ」をつないだ案を、文節 1 つの「蜥蜴」「とかげ」として比べるため)。"""
+        best = {}  # 位置 → (点数, 表記)
+        for e in range(a + 1, b + 1):
+            for k in self.by_end[e]:
+                s = self.edges[k][0]
+                if s == a:
+                    prev = (0.0, "")
+                elif s > a and s in best and self.glue(k):
+                    prev = best[s]
+                else:
+                    continue
+                v = (prev[0] + self.scores[k], prev[1] + self.edges[k][2])
+                if e not in best or v[0] > best[e][0]:
+                    best[e] = v
+        return best.get(b)
+
     def bunsetsu(self):
         """1 位の道筋を文節に分けた境界 [(開始, 終了)]。かな書きの助詞・語尾などは前の文節にくっつける。
         表記が漢字のもの(「手」「市」など)は、読みが助詞と同じでも独立した語として扱う。"""
