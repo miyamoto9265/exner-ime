@@ -167,6 +167,18 @@ class Converter:
                 seen.append(c)
         return dictfix.fix_candidates(reading, seen)
 
+    def best(self, reading):
+        """読みを 1 文節として変換した 1 位 (点数, 表記)。点数は Mozc のコストの符号を変えたもの(大きいほど良い)。
+        区切り替え(splits.py)で、区切りの案どうしを比べるのに使う。自動の区切りで 2 文節以上になる読みは None。"""
+        if len(self.segment(reading)) > 1:
+            return None
+        with self.lock:
+            node, cost = self.surface.parseToNode(reading), 0
+            while node:
+                cost = node.cost  # 最後(文末)の値が道筋全体のコスト
+                node = node.next
+        return -float(cost), self.candidates(reading, 1)[0]
+
     def segment(self, kana):
         """読みを文節に分ける。内容語の後ろに続くかな書きの助詞・語尾などは前の文節にくっつける。"""
         with self.lock:
