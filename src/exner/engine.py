@@ -212,7 +212,7 @@ class Engine:
         self.romaji = Romaji()
         self.segments, self.focus, self.key = None, 0, None
         self.waiting, self.commit_when_ready = False, False
-        self.ai_note, self.hold_text, self.pending_commit = "", "", ""
+        self.hold_text, self.pending_commit = "", ""
         # ライブ変換: 打っている読みを自動で変換した結果 (読み, 文節の並び)。live_key は待っている変換
         self.live, self.live_key = None, None
         self.live_settled = None  # 手が止まったときの読み: この読みの変換は最後の文節まで見せる
@@ -327,7 +327,8 @@ class Engine:
             cands = [(i - start + 1, c, i == seg.idx, seg.ai_moved and i == 0, seg.note(c))
                      for i, c in enumerate(seg.cands) if start <= i < start + PAGE_SIZE]
             segs = [(s.text, i == self.focus) for i, s in enumerate(self.segments)] if len(self.segments) > 1 else []
-            return {"segs": segs, "cands": cands, "note": self.ai_note, "rect": self.rect,
+            # note は空のまま残す(macOS の窓口が必ずある項目として読む)
+            return {"segs": segs, "cands": cands, "note": "", "rect": self.rect,
                     "page": f"{seg.idx + 1}/{len(seg.cands)}"}
 
     # ---- オン/オフ
@@ -677,9 +678,7 @@ class Engine:
             for seg in self.segments:
                 self.apply_learning(seg)
         self.waiting = False
-        self.ai_note = ""
-        if self.apply_ai_all(self.segments, entry):
-            self.ai_note = "文脈で並べ替えました"
+        self.apply_ai_all(self.segments, entry)
 
     def apply_ai_all(self, segments, entry):
         """AI の順を文節に反映する。AI が並べ替えた文節があれば True。"""
