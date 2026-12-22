@@ -15,7 +15,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from . import exner_lm, local_lm, symbols
+from . import exner_lm, local_lm, splits, symbols
 if sys.platform == "win32":
     from . import win32
 else:
@@ -180,6 +180,9 @@ class Engine:
         self.after = {}  # client → 確定のあとに押した BackSpace・Delete・Ctrl+Z の数(組み立ての判定用)
         self.lock = threading.RLock()
         self.pool = ThreadPoolExecutor(4, thread_name_prefix="exner")
+        # 学習の保存は 4 本のワーカーで並ぶので、写しを取るところから書き終えるまでを 1 本ずつにする。
+        # (古い写しが新しい写しの後に書かれて、選んだ回数が 1 つ戻ることがあった)
+        self.save_lock = threading.Lock()
         self.enabled = bool(settings["start_on"])  # 日本語入力か英字か
         self.context, self.client = "", None
         self.cache = OrderedDict()  # (読みのタプル, 文脈, 自動で区切るか) → 変換と AI の結果
@@ -217,6 +220,9 @@ class Engine:
         self.live, self.live_key = None, None
         self.live_settled = None  # 手が止まったときの読み: この読みの変換は最後の文節まで見せる
         self.live_heads = []       # 届いた結果ごとの先頭の文節 (読み, 表記)。先頭を自動で確定するかを見る
+        # 区切り替え(Shift+Space): 元の区切りと案の並び、いま出している案の番号
+        self.split_cycle = None
+        self.split_want = None  # 区切り替えの案で選ぶ表記(変換が届いたら、その候補を選ぶ)
 
     def composing(self):
         return self.segments is not None or self.waiting or not self.romaji.empty()
@@ -415,7 +421,9 @@ class Engine:
     def on_key_converting(self, vk, mods, explicit_ch=None):
         segs, seg = self.segments, self.segments[self.focus]
         shift = bool(mods & SHIFT)
-        if vk in (VK_SPACE, VK_DOWN):
+        if vk == VK_SPACE and shift:
+            self.cycle_split()
+        elif vk in (VK_SPACE, VK_DOWN):
             seg.idx, seg.touched = (seg.idx + 1) % len(seg.cands), True
         elif vk == VK_UP:
             seg.idx, seg.touched = (seg.idx - 1) % len(seg.cands), True
@@ -677,6 +685,11 @@ class Engine:
             self.focus = min(self.focus, len(self.segments) - 1)
             for seg in self.segments:
                 self.apply_learning(seg)
+            want, self.split_want = self.split_want, None
+            if want and len(want) == len(self.segments):
+                for seg, w in zip(self.segments, want):
+                    if w in seg.cands and seg.cands.index(w) != seg.idx:
+                        seg.idx, seg.touched = seg.cands.index(w), True
         self.waiting = False
         self.apply_ai_all(self.segments, entry)
 
@@ -761,6 +774,56 @@ class Engine:
         self.focus = f
         self.start_conversion(readings, auto=False)
 
+    def cycle_split(self):
+        """区切り替え: 今の区切りの近くの別の区切りに替える。押すたびに次の案に進み、案が尽きたら元の区切りに戻る。
+        案が無ければ何もせず False。"""
+        if self.segments is None or self.waiting:
+            return False
+        readings = [s.reading for s in self.segments]
+        cyc = self.split_cycle
+        if cyc is None or cyc["at"] != readings:  # 初めて押した・ほかの操作で区切りが変わった: 案を作り直す
+            alts = self.split_alternatives(readings)
+            if not alts:
+                return False
+            cyc = {"orig": (readings, [s.text for s in self.segments]), "alts": alts, "i": -1}
+        cyc["i"] = (cyc["i"] + 1) % (len(cyc["alts"]) + 1)
+        target, want = cyc["alts"][cyc["i"]] if cyc["i"] < len(cyc["alts"]) else cyc["orig"]
+        cyc["at"] = list(target)
+        self.split_cycle = cyc
+        # 注目は、変わった最初の文節に
+        f, pos = 0, 0
+        old = {(sum(map(len, readings[:i])), len(r)) for i, r in enumerate(readings)}
+        for i, r in enumerate(target):
+            if (pos, len(r)) not in old:
+                f = i
+                break
+            pos += len(r)
+        self.hold_text = self.display_text()
+        self.segments = None
+        self.focus = f
+        self.split_want = list(want)
+        self.start_conversion(list(target), auto=False)
+        return True
+
+    def split_alternatives(self, readings):
+        """区切り替えの案 [(文節の読みのリスト, 表記のリスト)]。今の変換が Exner LM なら同じ網の点数で、
+        でなければ Mozc のコストで比べる。"""
+        reading = "".join(readings)
+        bounds, p = [], 0
+        for r in readings:
+            bounds.append((p, p + len(r)))
+            p += len(r)
+        shown = "".join(s.text for s in self.segments)
+        entry = self.cache.get(self.key) if self.key is not None else None
+        model = exner_lm.ready() if entry and entry.get("engine") == "exner-lm" else None
+        if model:
+            try:
+                an = model.analyze(self.context, reading, self.user_words.within(reading))
+                return splits.alternatives(reading, bounds, shown, an.bunsetsu_best)
+            except Exception:
+                log.exception("Exner LM failed (split)")
+        return splits.alternatives(reading, bounds, shown, lambda a, b: self.converter.best(reading[a:b]))
+
     # ---- 確定
     def commit(self):
         if self.segments is None:
@@ -822,17 +885,29 @@ class Engine:
             self.context = (self.context + text)[-CONTEXT_CHARS:]
 
     def save_learned(self):
-        with self.lock:
-            payload = dict(self.learned)
-            if self.forced:
-                payload["_force"] = {r: dict(cs) for r, cs in self.forced.items()}
-            data = json.dumps(payload, ensure_ascii=False, indent=1)
-        try:
-            os.makedirs(os.path.dirname(DICT_PATH), exist_ok=True)
-            with open(DICT_PATH, "w", encoding="utf-8") as f:
-                f.write(data)
-        except OSError:
-            log.exception("could not save learned words")
+        with self.save_lock:
+            with self.lock:
+                payload = dict(self.learned)
+                if self.forced:
+                    payload["_force"] = {r: dict(cs) for r, cs in self.forced.items()}
+                data = json.dumps(payload, ensure_ascii=False, indent=1)
+            # 書いている途中のファイルを読まれないよう、横に書いてから置き換える
+            # (途中で読むと空に見えて、学習が無いものとして起動してしまう)。
+            tmp = DICT_PATH + ".tmp"
+            try:
+                os.makedirs(os.path.dirname(DICT_PATH), exist_ok=True)
+                with open(tmp, "w", encoding="utf-8") as f:
+                    f.write(data)
+                for attempt in range(5):
+                    try:
+                        os.replace(tmp, DICT_PATH)
+                        break
+                    except PermissionError:  # Windows: ほかが読んでいる間は置き換えられない
+                        if attempt == 4:
+                            raise
+                        time.sleep(0.05)
+            except OSError:
+                log.exception("could not save learned words")
 
     def clear_learned(self):
         with self.lock:
