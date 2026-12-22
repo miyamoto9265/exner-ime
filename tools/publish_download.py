@@ -13,6 +13,13 @@
   - --prefix download/test/ で試験用の置き場に上げる(本番の latest.json は変えない)。
   - --dry-run で上げずに案内だけ表示する。
 
+小さい更新(自動更新用、Windows):
+  build.ps1 が作る exner-ime-<版>-update.exe も一緒に渡す。横にある exner-ime-<版>-update.reuse.json の id を
+  "requires" として、案内の files["windows-x64"]["update"] に載せる(形は src/exner/updater.py の冒頭)。
+  - 全部入りと同じ回に渡すのが基本。update だけ渡すときは、同じ版の全部入りが案内に載っていること。
+  - 全部入りだけを上げ直すと、その OS の update は案内から消す(別のビルドの組み合わせを出さないため)。
+  1.1.0 までの Exner は update を読まないので、これまでどおり全部入りを取る。
+
 Cloudflare R2 にも上げる(--r2-bucket exner-download):
   インストーラー本体を R2 にも置く。exner.jp は download/<版>/<ファイル> を https://dl.xoughn.com/<版>/<ファイル> へ
   302 で転送する(CloudFront の viewer-request 関数、exner-ime-internal tools/site/r2_redirect.js)。
@@ -40,14 +47,44 @@ KINDS = [  # (ファイル名, 案内のキー, Content-Type)
     (re.compile(r"^exner-ime-(\d+\.\d+\.\d+)-macos-arm64\.dmg$"), "macos-arm64", "application/x-apple-diskimage"),
     (re.compile(r"^exner-ime_(\d+\.\d+\.\d+)_amd64\.deb$"), "linux-amd64", "application/vnd.debian.binary-package"),
 ]
+UPDATES = [  # 小さい更新(ファイル名, 案内のキー, Content-Type)
+    (re.compile(r"^exner-ime-(\d+\.\d+\.\d+)-update\.exe$"), "windows-x64", "application/vnd.microsoft.portable-executable"),
+]
 
 
 def kind_of(name):
-    for pat, key, ctype in KINDS:
-        m = pat.match(name)
-        if m:
-            return m.group(1), key, ctype
+    """(版, 案内のキー, Content-Type, 小さい更新か)"""
+    for kinds, is_update in ((KINDS, False), (UPDATES, True)):
+        for pat, key, ctype in kinds:
+            m = pat.match(name)
+            if m:
+                return m.group(1), key, ctype, is_update
     raise SystemExit(f"知らない形のファイル名です: {name}")
+
+
+def reuse_id(path):
+    """exner-ime-<版>-update.exe の横の .reuse.json(build.ps1 が置く)から id を読む。"""
+    side = os.path.splitext(path)[0] + ".reuse.json"
+    try:
+        with open(side, encoding="utf-8") as f:
+            ident = json.load(f)["id"]
+    except (OSError, ValueError, KeyError) as e:
+        raise SystemExit(f"{side} を読めません({e})。build.ps1 が update.exe と一緒に作ります")
+    if not re.match(r"^[0-9a-f]{64}$", ident or ""):
+        raise SystemExit(f"{side} の id の形が違います")
+    return ident
+
+
+def merge(old, version, full, updates, date):
+    """前の案内 old に、今回の全部入り full {key: entry} と小さい更新 updates {key: entry} を足した案内を返す。"""
+    files = {k: dict(v) for k, v in (old.get("files") or {}).items()} if old.get("version") == version else {}
+    for k, v in full.items():
+        files[k] = dict(v)  # 全部入りを上げ直したら、前の update は落とす
+    for k, v in updates.items():
+        if k not in files:
+            raise SystemExit(f"{k} の全部入りが案内にありません。update.exe は全部入りと一緒に上げてください")
+        files[k]["update"] = v
+    return {"schema": 1, "version": version, "date": date, "files": dict(sorted(files.items()))}
 
 
 def sha256(path):
@@ -105,13 +142,16 @@ def main():
         raise SystemExit("--r2-bucket は download/ の下の prefix でだけ使えます")
     r2 = r2_env() if a.r2_bucket and not a.dry_run else None
 
-    entries, versions = {}, set()
+    uploads, full, updates, versions = [], {}, {}, set()
     for path in a.files:
         name = os.path.basename(path)
-        version, key, ctype = kind_of(name)
+        version, key, ctype, is_update = kind_of(name)
         versions.add(version)
-        entries[key] = (path, name, ctype, {"url": f"{SITE}{prefix}{version}/{name}", "size": os.path.getsize(path),
-                                            "sha256": sha256(path)})
+        entry = {"url": f"{SITE}{prefix}{version}/{name}", "size": os.path.getsize(path), "sha256": sha256(path)}
+        if is_update:
+            entry["requires"] = reuse_id(path)
+        (updates if is_update else full)[key] = entry
+        uploads.append((path, name, ctype))
     if len(versions) != 1:
         raise SystemExit(f"版がそろっていません: {sorted(versions)}")
     version = versions.pop()
@@ -120,17 +160,14 @@ def main():
     r = aws("s3", "cp", f"s3://{a.bucket}/{prefix}latest.json", "-", capture=True)
     if r.returncode == 0:
         old = json.loads(r.stdout)
-    files = dict(old.get("files") or {}) if old.get("version") == version else {}
-    files.update({k: v[3] for k, v in entries.items()})
-    manifest = {"schema": 1, "version": version,
-                "date": datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date().isoformat(),
-                "files": dict(sorted(files.items()))}
+    manifest = merge(old, version, full, updates,
+                     datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date().isoformat())
     text = json.dumps(manifest, ensure_ascii=False, indent=1) + "\n"
     print(text)
     if a.dry_run:
         return
 
-    for key, (path, name, ctype, _) in entries.items():
+    for path, name, ctype in uploads:
         aws("s3", "cp", path, f"s3://{a.bucket}/{prefix}{version}/{name}", "--content-type", ctype,
             "--cache-control", "public, max-age=31536000, immutable")
         if a.r2_bucket:
