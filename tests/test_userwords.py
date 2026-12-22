@@ -6,7 +6,8 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
-from exner.userwords import Assembler, UserWords, suffix_reading_ok  # noqa: E402
+from exner.converter import FUNCTION_WORDS  # noqa: E402
+from exner.userwords import Assembler, UserWords, assemble_segments, reading_fits, suffix_reading_ok  # noqa: E402
 
 
 def conv(text, *segs, t=0.0):
@@ -185,6 +186,74 @@ class AssemblerTest(unittest.TestCase):
         self.assertTrue(suffix_reading_ok("むらたけん", [("けんきゅうしつ", True)]))
         self.assertFalse(suffix_reading_ok("はつげん", [("き", False)]))
         self.assertFalse(suffix_reading_ok("こう", [("こう", False)]))  # 頭の漢字の読みが残らない
+        self.assertTrue(reading_fits("さいこう", [("さい", False), ("こう", False)]))
+        self.assertTrue(reading_fits("たいし", [("たい", False), ("しぼう", True)]))
+
+    def test_a_split_without_backspace(self):
+        # さいこう→最高 を消す、さい→再(BS なし) + こう→校(BS なし) で 再校
+        self.a.observe("c", conv("最高", ("さいこう", "最高"), t=1), 2, 0, "")
+        self.a.observe("c", conv("再", ("さい", "再"), t=4), 0, 0, "再")
+        self.a.observe("c", conv("校", ("こう", "校"), t=7), 0, 0, "再校")
+        self.assertEqual(self.got, [("さいこう", "再校")])
+
+    def test_a_three_pieces_without_backspace(self):
+        # 3 つに分けて BS なしで確定しても途中で切れずに最後までつなぐ
+        self.a.abandoned("c", "しょうのうかく", "小脳各")
+        self.a.observe("c", conv("小", ("しょう", "小"), t=2), 0, 0, "小")
+        self.a.observe("c", conv("脳", ("のう", "脳"), t=4), 0, 0, "小脳")
+        self.assertEqual(self.got, [])
+        self.a.observe("c", conv("核", ("かく", "核"), t=6), 0, 0, "小脳核")
+        self.assertEqual(self.got, [("しょうのうかく", "小脳核")])
+
+    def test_a_mixed_untouched_and_trimmed(self):
+        # 1 文字目は単漢字でそのまま確定(たい→胎)、2 文字目は熟語の後ろを消す(脂肪→脂)
+        self.a.observe("c", conv("大使", ("たいし", "大使"), t=1), 2, 0, "")
+        self.a.observe("c", conv("胎", ("たい", "胎"), t=3), 0, 0, "胎")
+        self.a.observe("c", conv("脂肪", ("しぼう", "脂肪"), t=6), 1, 0, "胎脂")
+        self.a.finish("c")
+        self.assertEqual(self.got, [("たいし", "胎脂")])
+
+    def test_a_unrelated_untouched_commits_are_ignored(self):
+        # 消したあとで別の文(昨日 + 教育)を普通に打っただけでは登録しない
+        self.a.abandoned("c", "きょうは", "今日は")
+        self.a.observe("c", conv("昨日", ("きのう", "昨日"), t=2), 0, 0, "昨日")
+        self.a.observe("c", conv("教育", ("きょういく", "教育"), t=5), 0, 0, "昨日教育")
+        self.a.finish("c")
+        self.assertEqual(self.got, [])
+
+    def test_a_kun_reading_assembly(self):
+        # 訓読みの語から送り仮名を消して組み立てる(ぜいじゃく → 脆い→脆 + 弱い→弱)
+        self.a.abandoned("c", "ぜいじゃく", "ぜい弱")
+        self.a.observe("c", conv("脆い", ("もろい", "脆い"), t=3), 1, 0, "脆")
+        self.a.observe("c", conv("弱い", ("よわい", "弱い"), t=6), 1, 0, "脆弱")
+        self.a.finish("c")
+        self.assertEqual(self.got, [("ぜいじゃく", "脆弱")])
+
+    def test_c_assemble_segments(self):
+        # 手で区切り直した: さい|こう → 再|校
+        self.assertEqual(
+            assemble_segments([("さい", "再", "歳", True), ("こう", "校", "項", True)], True, FUNCTION_WORDS),
+            [("さいこう", "再校", [0, 1])],
+        )
+        # 分かれた単漢字の文節を選び直した(助詞つきも含む): むらた|けんの → 村田|研の
+        self.assertEqual(
+            assemble_segments([("むらた", "村田", "村田", False), ("けんの", "研の", "健の", True)], False, FUNCTION_WORDS),
+            [("むらたけん", "村田研", [0, 1])],
+        )
+        # 2 字以上の自立語どうしの並び(昨日|東京に)や、選び直していない変換、漢数字だけの並びは登録しない
+        self.assertEqual(
+            assemble_segments([("きのう", "昨日", "機能", True), ("とうきょうに", "東京に", "東京に", False)],
+                              False, FUNCTION_WORDS),
+            [],
+        )
+        self.assertEqual(
+            assemble_segments([("むらた", "村田", "村田", False), ("けん", "健", "健", False)], False, FUNCTION_WORDS),
+            [],
+        )
+        self.assertEqual(
+            assemble_segments([("じゅう", "十", "十", False), ("に", "二", "二", True)], True, FUNCTION_WORDS),
+            [],
+        )
 
 
 class UserWordsTest(unittest.TestCase):

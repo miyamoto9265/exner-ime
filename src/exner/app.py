@@ -115,6 +115,8 @@ class App:
                 elif msg[0] == "update_state":
                     self.update_state = msg[1]
                     self.refresh_settings()
+                elif msg[0] == "dict":
+                    self.refresh_settings()
                 dirty = True
         except queue.Empty:
             pass

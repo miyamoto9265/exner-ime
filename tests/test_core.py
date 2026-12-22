@@ -618,6 +618,96 @@ class EngineTest(unittest.TestCase):
         self.e.on_assembled("てすと", "手素")
         self.assertEqual(self.e.user_words.lookup("てすと"), [])
 
+    def test_assembled_after_partial_kana_rewrite(self):
+        # たいし を変換 → かなに戻して「し」だけ消し、「たい」を残して「たいじ→胎児」にする操作でも「たいし」を覚える
+        self.app.type("taisi")
+        self.app.key(0x20)
+        self.app.wait()
+        self.app.key(0x08)  # 変換をやめてかな「たいし」に戻る
+        self.app.key(0x08)  # 「し」だけ消して「たい」を残す
+        self.app.type("ji")
+        self.app.key(0x20)
+        self.app.wait()
+        while self.e.segments[0].text != "胎児":
+            self.app.key(0x28)
+        self.app.key(0x0D)
+        self.backspace(1, "key")
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        self.app.type("ga")
+        self.app.key(0x0D)
+        self.app.type("a")
+        self.app.key(0x0D)
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
+    def test_assembled_by_untouched_split_commits(self):
+        # たいし→対し を消したあと、たい→胎(BS なし) + しぼう→脂肪→脂 で組み立てる
+        self.convert_pick("taisi", "対し")
+        self.backspace(2, "key")
+        self.convert_pick("tai", "胎")
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        self.app.type("ga")
+        self.app.key(0x0D)
+        self.app.type("a")
+        self.app.key(0x0D)
+        self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
+    def test_assembled_inside_single_conversion_without_polluting_learned(self):
+        # しょうのうかく が 小脳|各 の 2 文節になった状態で 2 文節目を 核 に選び直して確定すると、
+        # 小脳核 を自動登録し、部品の かく→核 はふだんの学習辞書に入れない
+        self.app.type("syounoukaku")
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertEqual([s.text for s in self.e.segments], ["小脳", "各"])
+        self.app.key(0x27)  # 2 文節目へ
+        while self.e.segments[1].text != "核":
+            self.app.key(0x28)
+        self.app.key(0x0D)
+        self.assertEqual(self.e.user_words.lookup("しょうのうかく"), [("小脳核", 1)])
+        self.assertNotIn("かく", self.e.learned)
+
+    def test_assembled_survives_focus_right_after_commit(self):
+        # アプリのサジェスト欄などで確定の直後に FOCUS が届いても、続く BackSpace を数えて登録する
+        self.app.type("syounoukaku")
+        self.app.key(0x20)
+        self.app.wait()
+        self.app.key(0x0D)
+        self.e.handle("1:1", "FOCUS")
+        self.backspace(1, "key")
+        self.convert_pick("kaku", "核")
+        self.app.type("a")
+        self.app.key(0x0D)
+        self.assertEqual(self.e.user_words.lookup("しょうのうかく"), [("小脳核", 1)])
+
+    def test_exner_lm_bunsetsu_merge_and_context_hold(self):
+        # Exner LM の 1 位道筋が 第|一|項 に分かれても、登録語「第一稿」があれば 1 文節にまとめる。
+        # 単語単体では n=2 で先頭に出し、文脈で別候補がはっきり優位なときは AI の 1 位を優先する
+        from exner.exner_lm import Analysis
+        edges = [(0, 2, "第", 0), (2, 4, "一", 3500), (4, 6, "項", 2200), (4, 6, "稿", 5700),
+                 (0, 6, "第一稿", 5000), (6, 7, "を", 1000)]
+        scores = [8.0, 0.0, 6.0, 1.0, 4.0, 2.0]
+        an = Analysis("だいいっこうを", edges, scores)
+        self.assertEqual(an.bunsetsu(), [(0, 2), (2, 4), (4, 7)])
+        self.assertEqual(an.bunsetsu([("だいいっこう", "第一稿")]), [(0, 7)])
+        # 別語の途中(きたいした の たいし)は切らない
+        an2 = Analysis("きたいした", [(0, 3, "期待", 3000), (3, 5, "した", 1000), (1, 4, "胎脂", 1700)], [5.0, 3.0, 1.0])
+        self.assertEqual(an2.bunsetsu([("たいし", "胎脂")]), [(0, 3), (3, 5)])
+
+        seg = engine_mod.Segment("さいこう", ["最高", "再校"])
+        seg.user = ("再校", 2, "さいこう", "再校", "手動登録")
+        seg.ai_saw_user = True
+        seg.has_context = False
+        self.e.apply_ai(seg, {"最高": 0.85, "再校": 0.15})
+        self.assertEqual(seg.cands[0], "再校")  # 単体変換では登録語(n>=2)が先頭
+
+        seg_ctx = engine_mod.Segment("さいこう", ["最高", "再校"])
+        seg_ctx.user = ("再校", 2, "さいこう", "再校", "手動登録")
+        seg_ctx.ai_saw_user = True
+        seg_ctx.has_context = True
+        self.e.apply_ai(seg_ctx, {"最高": 0.85, "再校": 0.15})
+        self.assertEqual(seg_ctx.cands[:2], ["最高", "再校"])  # 別語の強い文脈では AI の 1 位を尊重
+
     def test_single_kana_reading_is_not_learned(self):
         self.e.learned = {"に": {"ニ": 5}}
         seg = engine_mod.Segment("に", ["に", "ニ", "二"])
