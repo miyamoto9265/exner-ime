@@ -1346,7 +1346,9 @@ class PrivacyTest(unittest.TestCase):
         with open(os.path.join(self.ROOT, "src", "exner", "updater.py"), encoding="utf-8") as f:
             text = f.read()
         imports = [line.strip() for line in text.splitlines() if line.startswith(("import ", "from "))]
-        self.assertEqual([i for i in imports if i.startswith("from ")], ["from . import __version__"])
+        # resource_path は同梱ファイル(reuse.json)の展開先パスを返すだけ。ユーザーの設定・辞書・端末情報は読まない
+        self.assertEqual([i for i in imports if i.startswith("from ")],
+                         ["from . import __version__", "from .config import resource_path"])
         for word in ("data=", "method=", "settings", "user_dict", "user_words", "engine", "getnode", "uuid",
                      "platform", "socket", "environ", "getlogin"):
             self.assertNotIn(word, text.split('"""', 2)[2], word)
