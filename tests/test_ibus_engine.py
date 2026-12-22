@@ -47,7 +47,7 @@ class IBusEngineTest(unittest.TestCase):
         from exner import engine
         im = self.im
         for name in ("VK_BACK", "VK_TAB", "VK_RETURN", "VK_ESCAPE", "VK_SPACE", "VK_LEFT", "VK_UP", "VK_RIGHT",
-                     "VK_DOWN", "VK_F6", "VK_F7", "VK_F9", "VK_OEM_3", "SHIFT", "CTRL", "ALT", "WIN", "CAPS",
+                     "VK_DOWN", "VK_F6", "VK_F7", "VK_F8", "VK_F9", "VK_F10", "VK_OEM_3", "SHIFT", "CTRL", "ALT", "WIN", "CAPS",
                      "PAGE_SIZE"):
             self.assertEqual(getattr(im, name), getattr(engine, name), name)
         for s in ("a\tb\\c\nd\re", ""):

@@ -267,6 +267,55 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(self.app.comp, "")
         self.assertTrue(self.app.doc)
 
+    def test_f8_f9_f10_while_typing(self):
+        self.app.type("pushshita")
+        self.assertEqual(self.app.comp, "ぷｓｈした")
+        self.app.key(0x79)  # F10: 打ったキー列のまま半角英字
+        self.assertEqual(self.app.comp, "pushshita")
+        self.app.key(0x79)  # もう一度押すと大文字、さらに先頭だけ大文字、そして元に戻る
+        self.assertEqual(self.app.comp, "PUSHSHITA")
+        self.app.key(0x79)
+        self.assertEqual(self.app.comp, "Pushshita")
+        self.app.key(0x79)
+        self.assertEqual(self.app.comp, "pushshita")
+        self.app.key(0x78)  # F9: 全角英字(入力中は AI の切り替えではない)
+        self.assertEqual(self.app.comp, "ｐｕｓｈｓｈｉｔａ")
+        self.assertTrue(self.e.ai_enabled is False)
+        self.app.key(0x77)  # F8: 半角カタカナ
+        self.assertEqual(self.app.comp, "ﾌﾟshｼﾀ")  # 英字も半角
+        self.app.key(0x79)
+        self.app.key(0x0D)
+        self.assertEqual((self.app.doc, self.app.comp), ("pushshita", ""))
+
+    def test_f10_after_backspace_and_escape(self):
+        self.app.type("shasinn")
+        self.app.key(0x08)  # ん を消す
+        self.app.key(0x79)
+        self.assertEqual(self.app.comp, "shasi")  # 打ったとおり
+        self.app.key(0x1B)
+        self.app.key(0x20)  # 変換して Esc で戻っても、打ったキー列は残る
+        self.app.wait()
+        self.app.key(0x1B)
+        self.app.key(0x79)
+        self.assertEqual(self.app.comp, "shasi")
+
+    def test_f9_toggles_ai_when_not_typing(self):
+        self.app.key(0x78)
+        self.assertTrue(self.e.ai_enabled)
+        self.assertEqual(self.app.doc, "")
+
+    def test_f10_on_segment_while_converting(self):
+        self.app.type("tesuto")
+        self.app.key(0x20)
+        self.app.wait()
+        self.app.key(0x79)
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        self.assertEqual(self.app.comp, "tesuto")
+        self.app.key(0x79)
+        self.assertEqual(self.e.segments[0].text, "TESUTO")
+        self.app.key(0x77)
+        self.assertEqual(self.e.segments[0].text, "ﾃｽﾄ")
+
     def test_escape_clears_composition(self):
         self.app.type("abc")
         self.app.key(0x1B)

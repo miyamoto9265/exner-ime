@@ -1,5 +1,7 @@
 """ローマ字 → ひらがな。"""
 
+import unicodedata
+
 ROMAJI = {
     "a": "あ", "i": "い", "u": "う", "e": "え", "o": "お",
     "ka": "か", "ki": "き", "ku": "く", "ke": "け", "ko": "こ",
@@ -63,50 +65,127 @@ for _c, _row in {"k": "き", "s": "し", "t": "ち", "n": "に", "h": "ひ", "m"
 PREFIXES = {k[:i] for k in ROMAJI for i in range(1, len(k))}
 
 
+# かな → ローマ字(元のキー列が分からないときに F9・F10 で使う)。訓令式より、よく打つ綴りを優先する
+TO_ROMAJI = {}
+for _k, _v in sorted(ROMAJI.items(), key=lambda kv: (len(kv[0]), kv[0])):
+    if _k[0] not in "xlqcw" or _k in ("wa", "wo"):
+        TO_ROMAJI.setdefault(_v, _k)
+for _v, _k in (("し", "shi"), ("ち", "chi"), ("つ", "tsu"), ("ふ", "fu"), ("じ", "ji"), ("ん", "nn"),
+               ("しゃ", "sha"), ("しゅ", "shu"), ("しょ", "sho"), ("ちゃ", "cha"), ("ちゅ", "chu"), ("ちょ", "cho"),
+               ("じゃ", "ja"), ("じゅ", "ju"), ("じょ", "jo"), ("っ", "xtu"), ("ゃ", "xya"), ("ゅ", "xyu"), ("ょ", "xyo"),
+               ("ぁ", "xa"), ("ぃ", "xi"), ("ぅ", "xu"), ("ぇ", "xe"), ("ぉ", "xo"), ("ゎ", "xwa")):
+    TO_ROMAJI[_v] = _k
+
+
+def kana_to_romaji(kana):
+    """かなをローマ字に戻す(半角)。っ は次の子音を重ねる。かなでない文字は半角にして(できれば)そのまま。"""
+    kana = to_hiragana(kana)
+    out, i = [], 0
+    while i < len(kana):
+        two, one = kana[i:i + 2], kana[i]
+        if two in TO_ROMAJI and len(two) == 2:
+            r, i = TO_ROMAJI[two], i + 2
+        elif one == "っ" and i + 1 < len(kana) and (kana_to_romaji(kana[i + 1:i + 3])[:1] or "a") not in "aiueon-":
+            out.append(kana_to_romaji(kana[i + 1:i + 3])[0])
+            i += 1
+            continue
+        else:
+            r = TO_ROMAJI.get(one)
+            if r is None:
+                r = chr(ord(one) - 0xFEE0) if "\uff01" <= one <= "\uff5e" else one
+            i += 1
+        out.append(r)
+    return "".join(out)
+
+
 class Romaji:
+    """打ったローマ字をかなにする。F9・F10(英数に戻す)のために、かなごとに元のキー列も残す。"""
+
     def __init__(self):
-        self.kana, self.pending = "", ""
+        self._kana, self.pending = "", ""
+        self.chunks = []  # [かな, 打ったキー列] の並び。つなげると kana になる(外から kana を書き換えたら捨てる)
+
+    @property
+    def kana(self):
+        return self._kana
+
+    @kana.setter
+    def kana(self, value):
+        if value != self._kana:
+            self._kana, self.chunks = value, []
+
+    def _add(self, kana, raw):
+        if "".join(k for k, _ in self.chunks) != self._kana:
+            self.chunks = [[self._kana, kana_to_romaji(self._kana)]] if self._kana else []
+        self._kana += kana
+        self.chunks.append([kana, raw])
 
     def feed(self, ch):
         if not self.pending and ch in AFTER_DIGIT and self.kana[-1:].isascii() and self.kana[-1:].isdigit():
-            self.kana += ch
+            self._add(ch, ch)
             return
         self.pending += ch
         while self.pending:
             p = self.pending
             if p in ROMAJI and p not in PREFIXES:
-                self.kana += ROMAJI[p]
+                self._add(ROMAJI[p], p)
                 self.pending = ""
             elif p in PREFIXES or p in ROMAJI:  # まだ続きがありうる("n" など)
                 return
             elif len(p) >= 2 and p[0] == p[1] and p[0] not in "aiueon":
-                self.kana += "っ"
+                self._add("っ", p[0])
                 self.pending = p[1:]
             elif p[0] == "n":
-                self.kana += "ん"
+                self._add("ん", "n")
                 self.pending = p[1:]
             elif p[:-1] in ROMAJI:
-                self.kana += ROMAJI[p[:-1]]
+                self._add(ROMAJI[p[:-1]], p[:-1])
                 self.pending = p[-1]
             else:
-                self.kana += full_letters(p[0])
+                self._add(full_letters(p[0]), p[0])
                 self.pending = p[1:]
 
     def flush(self):
-        self.kana += "ん" if self.pending == "n" else full_letters(self.pending)
+        if self.pending:
+            self._add("ん" if self.pending == "n" else full_letters(self.pending), self.pending)
         self.pending = ""
         return self.kana
 
     def backspace(self):
         if self.pending:
             self.pending = self.pending[:-1]
+            return
+        if not self._kana:
+            return
+        if "".join(k for k, _ in self.chunks) == self._kana and self.chunks:
+            k, _ = self.chunks[-1]
+            if len(k) > 1:  # しゃ の ゃ だけ消した: 残りの し は ローマ字に戻して覚え直す
+                self.chunks[-1] = [k[:-1], kana_to_romaji(k[:-1])]
+            else:
+                self.chunks.pop()
+            self._kana = self._kana[:-1]
         else:
-            self.kana = self.kana[:-1]
+            self.kana = self._kana[:-1]
 
     def add_letter(self, ch):
         """大文字を足す。英語の語(IME など)なので半角のまま(変換すると全角も選べる)。"""
         self.flush()
-        self.kana += ch
+        self._add(ch, ch)
+
+    def raw(self, start=0, end=None):
+        """読みの start〜end 文字目を打ったときのキー列(半角)。分からないところはかなから戻す。"""
+        kana = self.kana + full_letters(self.pending)
+        end = len(kana) if end is None else end
+        chunks = self.chunks if "".join(k for k, _ in self.chunks) == self._kana else []
+        out, at = [], 0
+        for k, r in chunks + ([[full_letters(self.pending), self.pending]] if self.pending else []):
+            a, b = max(start, at), min(end, at + len(k))
+            if a < b:
+                out.append(r if (a, b) == (at, at + len(k)) else kana_to_romaji(k[a - at:b - at]))
+            at += len(k)
+        if not chunks and start < len(self._kana):
+            out.insert(0, kana_to_romaji(self._kana[start:min(end, len(self._kana))]))
+        return "".join(out)
 
     def text(self):
         """入力中の表示。打ちかけのローマ字も、確定したときと同じ全角で見せる。"""
@@ -114,6 +193,35 @@ class Romaji:
 
     def empty(self):
         return not self.kana and not self.pending
+
+
+def to_hiragana(s):
+    return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in s)
+
+
+# 全角カタカナ → 半角カタカナ(F8)。濁点・半濁点は 2 文字に分ける。半角にないもの(ヮ・ヵ など)は全角のまま
+HALF_KANA = {}
+for _c in range(0xFF61, 0xFFA0):
+    _full = unicodedata.normalize("NFKC", chr(_c))
+    if len(_full) == 1:
+        HALF_KANA.setdefault(_full, chr(_c))
+HALF_KANA.update({"\u3099": "\uff9e", "\u309a": "\uff9f", "\u309b": "\uff9e", "\u309c": "\uff9f"})
+
+
+def to_half(s):
+    """半角にする(F8・F10): カタカナ・ひらがなは半角カタカナに、全角の英数・記号は半角に。"""
+    out = []
+    for c in unicodedata.normalize("NFD", to_katakana(s)):
+        if "\uff01" <= c <= "\uff5e":
+            out.append(chr(ord(c) - 0xFEE0))
+        else:
+            out.append(HALF_KANA.get(c, c))
+    return unicodedata.normalize("NFC", "".join(out))
+
+
+def to_full(s):
+    """半角の英数・記号を全角にする(F9)。"""
+    return "".join(chr(ord(c) + 0xFEE0) if "!" <= c <= "~" else c for c in s)
 
 
 def to_katakana(s):

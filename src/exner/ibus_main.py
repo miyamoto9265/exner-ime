@@ -26,6 +26,7 @@ from exner.config import LOCAL, setup_logging  # noqa: E402
 # 変換はパッケージに同梱した Python の常駐プロセス(exner.posix_ipc)が受け持つ。
 VK_BACK, VK_TAB, VK_RETURN, VK_ESCAPE, VK_SPACE = 0x08, 0x09, 0x0D, 0x1B, 0x20
 VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_F6, VK_F7, VK_F9 = 0x25, 0x26, 0x27, 0x28, 0x75, 0x76, 0x78
+VK_F8, VK_F10 = 0x77, 0x79
 VK_OEM_3 = 0xC0
 SHIFT, CTRL, ALT, WIN, CAPS = 1, 2, 4, 8, 16
 PAGE_SIZE = 9
@@ -67,7 +68,9 @@ _KEYVAL_TO_VK = {
     IBus.KEY_Down: VK_DOWN,
     IBus.KEY_F6: VK_F6,
     IBus.KEY_F7: VK_F7,
+    IBus.KEY_F8: VK_F8,
     IBus.KEY_F9: VK_F9,
+    IBus.KEY_F10: VK_F10,
     IBus.KEY_Zenkaku_Hankaku: 0xF3,
     IBus.KEY_Henkan_Mode: 0xF3,
     IBus.KEY_Muhenkan: 0xF3,
