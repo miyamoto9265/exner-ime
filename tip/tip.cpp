@@ -1159,8 +1159,19 @@ STDAPI DllRegisterServer() {
     if (SUCCEEDED(CoCreateInstance(CLSID_TF_InputProcessorProfiles, nullptr, CLSCTX_INPROC_SERVER,
                                    IID_ITfInputProcessorProfileMgr, (void **)&mgr))) {
         const wchar_t *desc = L"Exner IME";
+        // 入力方式の一覧(Win+Space)のアイコン。DLL はビルドごとのフォルダーに入り、更新のたびにパスが変わって
+        // 古いフォルダーは消える。Windows は一覧のアイコンのパスを再起動まで覚えていることがあり、DLL を指すと
+        // 更新のあと消えたファイルを読みにいき、アイコンの代わりに言語の略号「日本」が出る。
+        // そこで版によらない {app}\ExnerIME.ico(インストーラーが置く)を指す。無ければ従来どおり DLL の 1 ICON
+        std::wstring icon = path;
+        size_t cut = icon.find_last_of(L'\\');
+        if (cut != std::wstring::npos) cut = icon.find_last_of(L'\\', cut - 1);
+        if (cut != std::wstring::npos) {
+            std::wstring ico = icon.substr(0, cut) + L"\\ExnerIME.ico";
+            if (GetFileAttributesW(ico.c_str()) != INVALID_FILE_ATTRIBUTES) icon = ico;
+        }
         hr = mgr->RegisterProfile(CLSID_Exner, EXNER_LANGID, GUID_ExnerProfile, desc, (ULONG)wcslen(desc),
-                                  path, (ULONG)wcslen(path), 0, nullptr, 0, TRUE, 0);
+                                  icon.c_str(), (ULONG)icon.size(), 0, nullptr, 0, TRUE, 0);
         mgr->Release();
     }
     ITfCategoryMgr *cat = nullptr;
