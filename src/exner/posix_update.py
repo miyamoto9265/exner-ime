@@ -85,7 +85,7 @@ class Updater:
                 if manual:
                     self.state = "確かめられませんでした（インターネットにつながっていないかもしれません）"
             if manual:
-                self._notify("Exner IME", "新しい版を確かめられませんでした（インターネットにつながっていないかもしれません）")
+                self._notify("Exner IME", "新しいバージョンを確かめられませんでした（インターネットにつながっていないかもしれません）")
             return
         with self.lock:
             first = info and (not self.info or self.info["version"] != info["version"])

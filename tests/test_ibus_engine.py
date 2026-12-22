@@ -179,7 +179,7 @@ class IBusDaemonFrontendTest(unittest.TestCase):
         up._notify = lambda *a: None
         eng = self.im.ExnerIBusEngine()
         _capture(eng)
-        self.assertEqual(self.im.update_label({}), "新しい版を確かめる")
+        self.assertEqual(self.im.update_label({}), "新しいバージョンを確かめる")
         self.assertEqual(self.im.update_label({"version": "1.0.1", "state": "x"}), "Exner IME 1.0.1 に更新する…（x）")
         eng.do_property_activate("exner.update_auto", IBus.PropState.UNCHECKED)
         self.assertFalse(self.daemon.settings["update_check"])
