@@ -13,7 +13,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 from exner import engine as engine_mod, exner_lm, local_lm  # noqa: E402
 win32 = __import__("exner.win32", fromlist=["win32"]) if sys.platform == "win32" else None
 from exner.config import Settings  # noqa: E402
-from exner import symbols  # noqa: E402
+from exner import splits, symbols  # noqa: E402
 from exner.converter import Converter, is_extra  # noqa: E402
 from exner.romaji import Romaji, to_katakana  # noqa: E402
 
@@ -662,6 +662,29 @@ class EngineTest(unittest.TestCase):
         self.assertNotIn("ため", self.e.forced)
         self.assertEqual(make("ため", ["ため", "為"], {"ため": 0.999, "為": 0.001}).cands[0], "ため")
 
+    def test_split_switch_cycles_and_returns(self):
+        """Shift+Space で区切り替え: 近くの別の区切りの案を順に出し、案が尽きたら元の区切りに戻る。"""
+        self.app.type("kyouhaishaniiku ")
+        self.app.wait()
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        orig = ([s.reading for s in self.e.segments], self.app.comp)
+        self.assertEqual(orig[0], ["きょうは", "いしゃに", "いく"])
+        seen = []
+        for _ in range(10):
+            self.app.key(0x20, engine_mod.SHIFT)
+            self.app.wait()
+            self.app.apply(self.e.handle("1:1", "STATE"))
+            got = ([s.reading for s in self.e.segments], self.app.comp)
+            if got == orig:
+                break
+            seen.append(got)
+        self.assertEqual(got, orig)  # 元に戻る
+        self.assertIn((["きょう", "はいしゃに", "いく"], "今日歯医者にいく"), seen)
+        self.assertEqual(len({c for _, c in seen}), len(seen))  # 同じ変換になる案は出さない
+        self.assertLessEqual(len(seen), 4)
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, orig[1])
+
     def test_volitional_glues_in_converter_segment(self):
         # かなの意志形(しよ+う)は前の語にくっつけて「確認しよう」にし、漢字の「使用」はくっつけない
         self.assertEqual(self.converter.segment("かくにんしよう"), ["かくにんしよう"])
@@ -879,6 +902,75 @@ class ExnerLMTest(unittest.TestCase):
         self.assertEqual(an3.bunsetsu(), [(0, 4), (4, 7)])
         an4 = exner_lm.Analysis("にしよう", [(0, 1, "に", 0), (1, 3, "しよ", 0), (3, 4, "う", 0)], [1, 2, 1])
         self.assertEqual(an4.bunsetsu(), [(0, 4)])
+
+    def test_bunsetsu_best_and_split_alternatives(self):
+        an = self.analysis()
+        self.assertEqual(an.bunsetsu_best(0, 3), (5.0, "彼は"))
+        self.assertEqual(an.bunsetsu_best(3, 9), (8.0, "公園でて"))  # かなの「て」はくっつく
+        # 「と影」が 1 位でも、つないだ「とかげ」は 1 文節の「蜥蜴」として比べる
+        an = exner_lm.Analysis("とかげ", [(0, 1, "と", 0), (1, 3, "影", 0), (0, 3, "蜥蜴", 0), (0, 3, "とかげ", 0)],
+                               [3, 3, 2, 1])
+        self.assertEqual(an.bunsetsu(), [(0, 1), (1, 3)])
+        self.assertEqual(an.bunsetsu_best(0, 3), (2.0, "蜥蜴"))
+        self.assertIsNone(an.bunsetsu_best(0, 2))
+        self.assertEqual(splits.alternatives("とかげ", [(0, 1), (1, 3)], "と影", an.bunsetsu_best),
+                         [(["とかげ"], ["蜥蜴"])])
+
+    def test_split_neighbors(self):
+        got = {tuple(map(tuple, b)) for b in splits.neighbors([(0, 2), (2, 5)], 5)}
+        self.assertIn(((0, 5),), got)                        # つなぐ
+        self.assertIn(((0, 1), (1, 5)), got)                 # ずらす
+        self.assertIn(((0, 2), (2, 3), (3, 5)), got)         # 割る
+        self.assertNotIn(((0, 2), (2, 5)), got)              # 今の区切りは入れない
+
+    def test_split_never_starts_with_small_kana(self):
+        """「き｜ょう」のように、小さいかな・っ・ん・ー が文節の頭に来る区切りは出さない。"""
+        got = splits.alternatives("きょうは", [(0, 4)], "今日は", lambda a, b: (0.0, f"{a}-{b}"), k=99)
+        starts = {r[1][0] for r, _ in got if len(r) > 1}
+        self.assertNotIn("ょ", starts)
+        self.assertIn("う", starts)
+
+    def test_engine_split_switch_with_exner_lm(self):
+        an = exner_lm.Analysis("とかげ", [(0, 1, "と", 0), (1, 3, "影", 0), (0, 3, "蜥蜴", 0), (0, 3, "とかげ", 0)],
+                               [3, 3, 2, 1])
+
+        class Fake:
+            name, provider = "fake", "CPUExecutionProvider"
+
+            def touch(self):
+                pass
+
+            def ready(self):
+                return True
+
+            def analyze(self, context, reading, extra=(), bonus=0.0):
+                return an
+
+            convert = exner_lm.ExnerLM.convert
+
+        saved = exner_lm._model
+        exner_lm._model = Fake()
+        try:
+            engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
+            engine_mod.USER_WORDS_PATH = os.path.join(tempfile.mkdtemp(), "user_words.json")
+            settings = FakeSettings()
+            settings["ai_enabled"] = True
+            e = engine_mod.Engine(Converter(), settings, lambda what: None)
+            app = FakeApp(e)
+            app.type("tokage ")
+            app.wait()
+            app.apply(e.handle("1:1", "STATE"))
+            self.assertEqual(([s.reading for s in e.segments], app.comp), (["と", "かげ"], "と影"))
+            app.key(0x20, engine_mod.SHIFT)
+            app.wait()
+            app.apply(e.handle("1:1", "STATE"))
+            self.assertEqual(([s.reading for s in e.segments], app.comp), (["とかげ"], "蜥蜴"))
+            app.key(0x20, engine_mod.SHIFT)  # 案は 1 つだけ: 元に戻る
+            app.wait()
+            app.apply(e.handle("1:1", "STATE"))
+            self.assertEqual(([s.reading for s in e.segments], app.comp), (["と", "かげ"], "と影"))
+        finally:
+            exner_lm._model = saved
 
     def test_unseen_reading_follows_the_draft(self):
         # 「にほん→日本」は学習に無い読みなので、モデルはかなのままを高く付ける。下書きの語なら、かなと同じ点数まで引き上げる
