@@ -85,17 +85,17 @@ class Updater:
                 if manual:
                     self.state = "確かめられませんでした（インターネットにつながっていないかもしれません）"
             if manual:
-                self._notify("Exner IME", "新しい版を確かめられませんでした（インターネットにつながっていないかもしれません）")
+                self._notify("Exner IME", "新しいバージョンを確かめられませんでした（インターネットにつながっていないかもしれません）")
             return
         with self.lock:
             first = info and (not self.info or self.info["version"] != info["version"])
             self.info = info or self.info
-            self.state = "" if self.info else "最新の版です"
+            self.state = "" if self.info else "最新のバージョンです"
             self.busy = False
         if first:
             self._notify(f"Exner IME {info['version']} があります", "入力メニューの「更新する」で入れ替えます。")
         elif manual and not info and not self.info:
-            self._notify("Exner IME", "最新の版です")
+            self._notify("Exner IME", "最新のバージョンです")
 
     def install(self, wait=False):
         with self.lock:

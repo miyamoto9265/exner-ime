@@ -670,8 +670,8 @@ class SettingsWindow:
 
         def status(cx, cy, cw):
             info = getattr(app, "update_info", None)
-            msg = getattr(app, "update_state", "") or (f"新しい版 {info['version']} があります" if info
-                                                       else f"いまの版は {__version__} です")
+            msg = getattr(app, "update_state", "") or (f"新しいバージョン {info['version']} があります" if info
+                                                       else f"いまのバージョンは {__version__} です")
             self.text(cx, cy + 15, msg, 13.5 if info else 12.5, INK if info else self.SUB, anchor="w", width=cw - 140)
             if info:
                 self.pill(cx + cw, cy, "更新する", app.install_update, primary=True)
@@ -679,7 +679,7 @@ class SettingsWindow:
                 self.pill(cx + cw, cy, "今すぐ確かめる", lambda: app.maybe_check_update(force=True))
             return cy + 30
         y = self.card(x, y, w, [self.srow("更新を自動で確かめる",
-                                          "1 日 1 回、新しい版があるかを確かめます。入力した文章・辞書・設定は送りません。",
+                                          "1 日 1 回、新しいバージョンがあるかを確かめます。入力した文章・辞書・設定は送りません。",
                                           st["update_check"], flip("update_check")), status])
 
     def clear_learned(self):
@@ -837,7 +837,7 @@ class SettingsWindow:
 
         def info(cx, cy, cw):
             b = cy
-            for k, v in (("版", f"{APP_NAME} {__version__}"), ("モデル", engine_status().replace("モデル: ", "")),
+            for k, v in (("バージョン", f"{APP_NAME} {__version__}"), ("モデル", engine_status().replace("モデル: ", "")),
                          ("制作", "(c) 2026 xoughn")):
                 self.text(cx, b, k, 12.5, self.SUB)
                 b = self.bottom(self.text(cx + cw, b, v, 12.5, INK, anchor="ne")) + 10

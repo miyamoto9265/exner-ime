@@ -243,7 +243,7 @@ def update_label(st):
     if st.get("version"):
         label = f"{APP_NAME} {st['version']} に更新する…"
     else:
-        label = "新しい版を確かめる"
+        label = "新しいバージョンを確かめる"
     return f"{label}（{st['state']}）" if st.get("state") else label
 
 
@@ -317,13 +317,13 @@ class ExnerIBusEngine(IBus.Engine):
         self.prop_update = IBus.Property.new(
             "exner.update", IBus.PropType.NORMAL,
             IBus.Text.new_from_string(update_label(st)), None,
-            IBus.Text.new_from_string("exner.jp に新しい版があるかを確かめます"),
+            IBus.Text.new_from_string("exner.jp に新しいバージョンがあるかを確かめます"),
             True, True, IBus.PropState.UNCHECKED, None,
         )
         self.prop_update_auto = IBus.Property.new(
             "exner.update_auto", IBus.PropType.TOGGLE,
             IBus.Text.new_from_string("更新を自動で確かめる"), None,
-            IBus.Text.new_from_string("1 日に 1 回くらい、新しい版があるかを確かめます"),
+            IBus.Text.new_from_string("1 日に 1 回くらい、新しいバージョンがあるかを確かめます"),
             True, True,
             IBus.PropState.CHECKED if st.get("auto", True) else IBus.PropState.UNCHECKED, None,
         )

@@ -488,7 +488,7 @@ final class ExnerInputController: IMKInputController {
             item.target = self
             m.addItem(item)
         } else {
-            let item = NSMenuItem(title: "新しい版を確かめる", action: st.busy ? nil : #selector(checkUpdate(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: "新しいバージョンを確かめる", action: st.busy ? nil : #selector(checkUpdate(_:)), keyEquivalent: "")
             item.target = self
             item.isEnabled = !st.busy
             m.addItem(item)
