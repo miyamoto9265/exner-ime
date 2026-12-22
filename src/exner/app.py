@@ -183,7 +183,7 @@ class App:
     def on_update_found(self, info):
         first = info and (not self.update_info or self.update_info["version"] != info["version"])
         self.update_info = info or self.update_info
-        self.update_state = "" if self.update_info else "最新の版です"
+        self.update_state = "" if self.update_info else "最新のバージョンです"
         if first:
             self.tray.balloon(f"{APP_NAME} {info['version']} があります", "ここを押すと更新します。",
                               lambda: self.queue.put(("cmd", CMD_UPDATE)))

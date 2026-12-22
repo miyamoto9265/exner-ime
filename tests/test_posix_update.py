@@ -58,7 +58,7 @@ class PosixUpdateTest(unittest.TestCase):
         f = Fake(info=None)
         u = self.make(f)
         u.check(wait=True)
-        self.assertEqual(u.status()["state"], "最新の版です")
+        self.assertEqual(u.status()["state"], "最新のバージョンです")
         u.install(wait=True)
         self.assertEqual(f.opened, [])
         f2 = Fake(path=None)  # SHA-256 が合わないと download は None を返す
