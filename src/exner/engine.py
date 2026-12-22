@@ -15,7 +15,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from . import exner_lm, local_lm, splits, symbols
+from . import exner_lm, local_lm, splits, symbols, userwords
 if sys.platform == "win32":
     from . import win32
 else:
@@ -77,6 +77,8 @@ LEARN_MIN_PICKS = 2    # 同じ候補をこの回数選んだら、次から先�
 PINNED_KANA_PROB = 0.8   # AI がかなをこの確率以上で 1 位にしたとき、別品詞の覚えた漢字では先頭を上書きしない
 PINNED_KANA_RATIO = 4.0  # かつ覚えた漢字の確率のこの倍率以上のときだけ抑える
 PINNED_FORCE_PICKS = 2   # 2 位に控えた漢字をあえて選び直した純増回数がここに達したら、本人の表記方針として先頭を解禁する
+USER_HOLD_PROB = 0.5     # 文脈があるとき、AI が別の一般語をこの確率以上・登録語の USER_HOLD_RATIO 倍以上で
+USER_HOLD_RATIO = 1.5    # 推す場面(「大使が帰国した」「友人の村田健」など)では AI の順を尊重する
 
 BS_PAUSE = 0.4  # 確定のあとの BackSpace の間がこれ以上あいたら、そこで手を止めたとみなす(秒)
 
@@ -102,10 +104,12 @@ class Segment:
         self.user = None    # 登録した語 (候補, 回数, 登録の読み, 登録の語, 説明)。回数が TOP_AT 未満なら 2 番目、以上なら先頭
         self.cands = self.extras.arrange(self.main)
         self.probs, self.touched, self.base_top, self.ai_moved = None, False, self.cands[0], False
+        self.initial_top = self.cands[0]  # 人が候補を動かす前の 1 位(変換中の組み立て判定用)
         self.learned = False  # 選び直して覚えた変換がある
         self.forced = False   # AI のかな確信文脈でも繰り返し選び直されたので先頭に出す
         self.held_back = False  # AI のかな確信により、覚えた漢字をこの変換で 2 番目に控えた
         self.ai_saw_user = False  # AI が登録した語も網に入れて採点したか(Exner LM のとき。GPT-2 の並べ替えは見ていない)
+        self.has_context = False  # 前文脈または複数文節の文入力か(単語単体の変換では登録語を優先する)
 
     @property
     def text(self):
@@ -145,6 +149,19 @@ class Segment:
         core = top[:len(top) - len(rest)] if rest and top.endswith(rest) else top
         return any(is_kanji(ch) for ch in core)
 
+    def user_ai_holds_back(self):
+        """Exner LM が文脈から別の候補に高い確信を持っているか。単語単体の変換(前文脈なし・1 文節・助詞なし)では
+        文脈の手がかりが無いので抑えない。"""
+        cand, _, key = self.user[:3]
+        has_ctx = self.has_context or len(self.reading) > len(key)
+        if not has_ctx or not self.probs:
+            return False
+        other = next((c for c in self.main if c != cand), None)
+        if other is None:
+            return False
+        p_other = self.probs.get(other, 0.0)
+        return p_other >= USER_HOLD_PROB and p_other >= USER_HOLD_RATIO * self.probs.get(cand, 0.0)
+
     def layout(self):
         fit = self.pinned_fits()
         out = self.extras.arrange(self.main, self.pinned if fit else None)
@@ -155,10 +172,14 @@ class Segment:
         if self.user and self.user[0] in out:
             cand, n = self.user[:2]
             if self.probs is not None and self.ai_saw_user:
-                # AI が登録した語も網に入れて採点した: AI の順のまま。AI の上位に入らなかったら後ろに置く
-                if cand not in self.probs:
+                if cand not in self.probs or not self.user_fits():
                     out.remove(cand)
                     out.append(cand)
+                elif not self.user_ai_holds_back():
+                    ai_top = self.main[0] == cand
+                    out.remove(cand)
+                    top = (n >= TOP_AT or ai_top) and (self.pinned is None or self.pinned == cand)
+                    out.insert(0 if top or not out else 1, cand)
             elif not self.user_fits():
                 out.remove(cand)
                 out.append(cand)  # 選べるように後ろに残す
@@ -213,6 +234,7 @@ class Engine:
 
     def reset(self):
         self.romaji = Romaji()
+        self.resized = False  # 手で文節の区切りを動かしたか(変換中の組み立て判定用)
         self.segments, self.focus, self.key = None, 0, None
         self.waiting, self.commit_when_ready = False, False
         self.hold_text, self.pending_commit = "", ""
@@ -276,8 +298,9 @@ class Engine:
                     self.on_change("view")
                 return "OK"
             if cmd in ("FOCUS", "ENDED"):
-                if client == self.client and not self.composing():
+                if client == self.client and not self.composing() and client in self.assembler.chain:
                     # 組み立ての直後に別の入力欄へ移った: ここまでで組み立ては終わり
+                    # (組み立てが始まっていないときは commit_info を残し、アプリ内サジェスト等の FOCUS 直後の BackSpace を拾う)
                     self.observe_commit(client, None)
                     self.assembler.finish(client)
                 if client == self.client:
@@ -400,10 +423,16 @@ class Engine:
                 self.romaji.feed(ch)
             self.schedule_prefetch()
         elif vk == VK_BACK:
+            if self.live_enabled and self.live is not None and self.live[0] == self.romaji.kana \
+                    and len(self.romaji.kana) >= LEARN_MIN_READING and self.trace is not None:
+                self.trace["convs"].append([self.romaji.kana])
             self.romaji.backspace()
             self.live_heads = []
             self.schedule_prefetch()
         elif vk == VK_ESCAPE:
+            if self.live_enabled and self.live is not None and self.live[0] == self.romaji.kana \
+                    and len(self.romaji.kana) >= LEARN_MIN_READING and self.trace is not None:
+                self.trace["convs"].append([self.romaji.kana])
             self.reset()
         elif vk == VK_SPACE:
             self.start_conversion([self.romaji.flush()])
@@ -578,10 +607,11 @@ class Engine:
         """auto: 読みを自動で文節に区切る(Space での変換)。False なら readings の区切りのまま。"""
         # 日付や時刻の候補が古くならないように、分が変わったら作り直す
         key = (tuple(readings), context, auto, int(time.time() // 60), self.user_words.version)
+        has_ctx = bool(context and context.strip())
         with self.lock:
             entry = self.cache.get(key)
             if entry is None:
-                entry = {"cands": None, "ai": None, "ai_on": self.ai_enabled, "t0": time.monotonic()}
+                entry = {"cands": None, "ai": None, "ai_on": self.ai_enabled, "has_ctx": has_ctx, "t0": time.monotonic()}
                 self.cache[key] = entry
                 while len(self.cache) > 300:
                     self.cache.popitem(last=False)
@@ -589,7 +619,7 @@ class Engine:
             elif self.ai_enabled and entry["cands"] and entry.get("engine") != "exner-lm" and exner_lm.ready() \
                     and entry.get("error") != "exner-lm":
                 # AI を切っている間や Exner LM の読み込み中に作った結果: Exner LM で変換し直す
-                entry = {"cands": None, "ai": None, "ai_on": True, "t0": time.monotonic()}
+                entry = {"cands": None, "ai": None, "ai_on": True, "has_ctx": has_ctx, "t0": time.monotonic()}
                 self.cache[key] = entry
                 self.pool.submit(self.fetch_job, key, entry, readings, context, auto)
             elif self.ai_enabled and not entry["ai_on"] and entry["cands"]:
@@ -682,8 +712,10 @@ class Engine:
         """結果を今の変換に反映する。選び直した文節はそのまま残す。"""
         if self.segments is None or [s.reading for s in self.segments] != [r for r, _ in entry["cands"]]:
             self.segments = [Segment(r, c) for r, c in entry["cands"]]
+            has_ctx = bool(entry.get("has_ctx")) or len(self.segments) > 1
             self.focus = min(self.focus, len(self.segments) - 1)
             for seg in self.segments:
+                seg.has_context = has_ctx
                 self.apply_learning(seg)
             want, self.split_want = self.split_want, None
             if want and len(want) == len(self.segments):
@@ -697,7 +729,9 @@ class Engine:
         """AI の順を文節に反映する。AI が並べ替えた文節があれば True。"""
         if not self.ai_enabled or not entry["ai"]:
             return False
+        has_ctx = bool(entry.get("has_ctx")) or len(segments) > 1
         for seg, p in zip(segments, entry["ai"]):
+            seg.has_context = has_ctx
             if p and seg.probs is None:
                 seg.ai_saw_user = entry.get("engine") == "exner-lm"
                 self.apply_ai(seg, p)
@@ -705,7 +739,9 @@ class Engine:
 
     def make_segments(self, entry):
         segs = [Segment(r, c) for r, c in entry["cands"]]
+        has_ctx = bool(entry.get("has_ctx")) or len(segs) > 1
         for seg in segs:
+            seg.has_context = has_ctx
             self.apply_learning(seg)
         self.apply_ai_all(segs, entry)
         return segs
@@ -721,6 +757,7 @@ class Engine:
                 seg.layout()
         self.apply_user_word(seg)
         seg.base_top = seg.cands[0]
+        seg.initial_top = seg.cands[0]
 
     def apply_user_word(self, seg):
         """登録した語を候補に入れる。文節の読みが登録の読みと同じか、後ろに助詞などが付いたもの。"""
@@ -749,6 +786,8 @@ class Engine:
             seg.pinned = base
         seg.layout()  # 記号・絵文字は決まった位置に、覚えた変換は先頭に残す
         seg.ai_moved = seg.cands[0] != base
+        if not seg.touched:
+            seg.initial_top = seg.cands[0]
         seg.idx = seg.cands.index(current) if seg.touched else 0
 
     def resize(self, delta):
@@ -772,6 +811,7 @@ class Engine:
         self.hold_text = self.display_text()
         self.segments = None
         self.focus = f
+        self.resized = True
         self.start_conversion(readings, auto=False)
 
     def cycle_split(self):
@@ -801,6 +841,7 @@ class Engine:
         self.hold_text = self.display_text()
         self.segments = None
         self.focus = f
+        self.resized = True
         self.split_want = list(want)
         self.start_conversion(list(target), auto=False)
         return True
@@ -829,12 +870,19 @@ class Engine:
         if self.segments is None:
             self.commit_text(self.romaji.flush())
             return
+        assembled = userwords.assemble_segments(
+            [(s.reading, s.text, s.initial_top, s.touched) for s in self.segments],
+            resized=self.resized, function_words=FUNCTION_WORDS,
+        )
+        piece_idxs = {idx for _, _, idxs in assembled for idx in idxs}
         learned = False
         undo = []  # この確定で覚えた変換の元の形(組み立ての部品だったら戻す)
-        for s in self.segments:
-            # 自分で選び直したものを覚える。覚えた語がある読みでは、先頭に戻して選んだときも覚え直す
-            if len(s.reading) < LEARN_MIN_READING:
-                continue  # 「に」→「ニ」のような 1 文字の読みは覚えない(助詞まで変わってしまう)
+        for i, s in enumerate(self.segments):
+            # 自分で選び直したものを覚える。組み立てた語の部品にした文節(小脳|核 の 核 など)はふだんの変換として覚えない
+            if len(s.reading) < LEARN_MIN_READING or i in piece_idxs:
+                if s.user and s.text == s.user[0] and (s.touched or s.idx == 0):
+                    self.pool.submit(self.user_words.bump, s.user[2], s.user[3])
+                continue
             if s.touched and (s.idx != 0 or s.reading in self.learned):
                 old = self.learned.get(s.reading)
                 old_f = self.forced.get(s.reading)
@@ -865,6 +913,8 @@ class Engine:
                 self.pool.submit(self.user_words.bump, s.user[2], s.user[3])  # 登録した語を使った
         if learned:
             self.pool.submit(self.save_learned)
+        for r, w, _ in assembled:
+            self.on_assembled(r, w)
         self.last_segs = [(s.reading, s.text) for s in self.segments]
         self.last_undo = undo
         self.commit_text("".join(s.text for s in self.segments), "convert")
@@ -936,6 +986,7 @@ class Engine:
         """分割入力で組み立てた語が見つかった。"""
         if self.settings["user_words_auto"]:
             self.user_words.add(reading, word, "auto")
+            self.on_change("dict")
 
     # ---- 1 回の入力の区切り(組み立ての判定用。メモリの中だけ)
     def start_trace(self, client, doc):
@@ -980,6 +1031,13 @@ class Engine:
             self.observe_commit(t["client"], t["doc"], counts)
         if kind == "cancel" and t["convs"]:  # 変換したが確定せずに消した: 組み立ての始まりかもしれない
             self.assembler.abandoned(t["client"], "".join(t["convs"][-1]))
+        elif kind == "convert" and len(t["convs"]) >= 2 and self.last_segs:
+            # 変換してからかなに戻し、後ろだけ消して別の読みに打ち直して確定した(さいこう → さい+ど → 再度 など)
+            final_r = "".join(r for r, _ in self.last_segs)
+            for prev_conv in t["convs"][:-1]:
+                prev_r = "".join(prev_conv)
+                if prev_r != final_r:
+                    self.assembler.abandoned(t["client"], prev_r)
         if text:
             self.last_commit[t["client"]] = (text, time.monotonic())
             self.after[t["client"]] = {"bs": 0, "del": 0, "undo": 0}

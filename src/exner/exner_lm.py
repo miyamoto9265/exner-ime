@@ -126,9 +126,29 @@ class Analysis:
                     best[e] = v
         return best.get(b)
 
-    def bunsetsu(self):
+    def path_score(self, a, b, text):
+        """読みの区間 [a, b) を通り、つないだ表記が text になる道筋の最大点数。無ければ None。"""
+        best = {(a, 0): 0.0}
+        m = len(text)
+        for e in range(a + 1, b + 1):
+            for k in self.by_end[e]:
+                s, _, w, _ = self.edges[k]
+                if s < a or not w or len(w) > m:
+                    continue
+                sc = float(self.scores[k])
+                for j in range(m - len(w) + 1):
+                    prev = best.get((s, j))
+                    if prev is not None and text.startswith(w, j):
+                        key = (e, j + len(w))
+                        if key not in best or prev + sc > best[key]:
+                            best[key] = prev + sc
+        return best.get((b, m))
+
+    def bunsetsu(self, extra=()):
         """1 位の道筋を文節に分けた境界 [(開始, 終了)]。かな書きの助詞・語尾などは前の文節にくっつける。
-        表記が漢字のもの(「手」「市」など)は、読みが助詞と同じでも独立した語として扱う。"""
+        表記が漢字のもの(「手」「市」など)は、読みが助詞と同じでも独立した語として扱う。
+        登録した語(extra)の読み区間 [a, b) が 1 位の道筋の切れ目と両端とも一致しているときは、
+        中で細かく割らずに 1 文節にまとめる(「第|一|項」「村田|健」で候補から消えるのを防ぐ)。"""
         bounds, prev = [], ""
         for s, e, w in self.path:
             glue = self.reading[s:e] in converter_mod.FUNCTION_WORDS and is_kana(w)
@@ -138,7 +158,42 @@ class Analysis:
             else:
                 bounds.append((s, e))
             prev = w
-        return bounds or [(0, len(self.reading))]
+        bounds = bounds or [(0, len(self.reading))]
+        if extra and len(bounds) > 1:
+            cuts = {0} | {e for _, e, _ in self.path}
+            starts = {s for s, _ in bounds}
+            cand_spans = set()
+            for r, _ in extra:
+                if len(r) < 2:
+                    continue
+                at = self.reading.find(r)
+                while at >= 0:
+                    end = at + len(r)
+                    if at in starts and at in cuts and end in cuts:
+                        cand_spans.add((at, end))
+                    at = self.reading.find(r, at + 1)
+            chosen = []
+            for a, b in sorted(cand_spans, key=lambda x: (-(x[1] - x[0]), x[0])):
+                if all(b <= ca or a >= cb for ca, cb in chosen):
+                    chosen.append((a, b))
+            for a, b in sorted(chosen):
+                merged = []
+                i = 0
+                while i < len(bounds):
+                    s, e = bounds[i]
+                    if s == a:
+                        last_e = e
+                        j = i + 1
+                        while j < len(bounds) and bounds[j][0] < b:
+                            last_e = bounds[j][1]
+                            j += 1
+                        merged.append((a, last_e))
+                        i = j
+                    else:
+                        merged.append((s, e))
+                        i += 1
+                bounds = merged
+        return bounds
 
 
 class ExnerLM:
@@ -382,7 +437,7 @@ class ExnerLM:
         reading = "".join(readings)
         an = self.analyze(context, reading, extra, bonus)
         if auto and len(readings) == 1:
-            bounds = an.bunsetsu()
+            bounds = an.bunsetsu(extra)
         else:
             bounds, p = [], 0
             for r in readings:
@@ -393,6 +448,19 @@ class ExnerLM:
             r = reading[a:b]
             base = mozc.candidates(r)
             ranked = [(sc, t) for sc, t in an.kbest(a, b) if not converter_mod.is_extra(r, t)]
+            if extra:
+                seen_ranked = {t for _, t in ranked}
+                for er, ew in extra:
+                    if r.startswith(er):
+                        rest = r[len(er):]
+                        if not rest or rest in converter_mod.FUNCTION_WORDS:
+                            uc = ew + rest
+                            if uc not in seen_ranked:
+                                usc = an.path_score(a, b, uc)
+                                if usc is not None:
+                                    ranked.append((usc, uc))
+                                    seen_ranked.add(uc)
+                ranked.sort(key=lambda x: -x[0])
             cands = [base[0]]
             for c in [t for _, t in ranked] + base[1:]:
                 if c not in cands:
