@@ -569,7 +569,9 @@ final class ExnerInputController: IMKInputController {
         case 126:    return (0x26, mods, "")   // Up
         case 97:     return (0x75, mods, "")   // F6
         case 98:     return (0x76, mods, "")   // F7
+        case 100:    return (0x77, mods, "")   // F8
         case 101:    return (0x78, mods, "")   // F9
+        case 109:    return (0x79, mods, "")   // F10
         case 102:    return (-102, 0, "")      // JIS 英数キー
         case 104:    return (-104, 0, "")      // JIS かなキー
         default: break
