@@ -343,6 +343,16 @@ def make_floating(win, click_through=True):
     return hwnd
 
 
+def round_corners(win):
+    """Windows 11 で枠のない窓の角を丸める(DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUND)。10 では四角のまま。"""
+    win.update_idletasks()
+    try:
+        pref = ctypes.c_int(2)
+        ctypes.windll.dwmapi.DwmSetWindowAttribute(int(win.wm_frame(), 16), 33, ctypes.byref(pref), ctypes.sizeof(pref))
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 class MONITORINFO(ctypes.Structure):
     _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
                 ("dwFlags", wintypes.DWORD)]

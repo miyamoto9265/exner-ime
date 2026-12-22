@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 BRAND = ["#90BC3D", "#69C13C", "#40C05B", "#3FBA7C", "#3EB48E", "#3CAE99", "#3AA8A0", "#38A3A7", "#379DAD"]
 INK = (0x16, 0x18, 0x1D, 255)
-SIZE = 14  # 100% のときの Exner の文字の大きさ(px)
+SIZE = 16  # 100% のときの Exner の文字の大きさ(px)。14 は一覧の文字(13)と同じ強さで見出しに見えなかった(2026-12-23 案 1)
 SCALES = [100, 125, 150, 175, 200, 250, 300]
 SS = 4  # 細かく描いてから縮める
 
