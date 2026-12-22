@@ -43,6 +43,9 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 [Files]
 ; 本体。ビルドごとの新しいフォルダーに入れるので、動いている古い本体はそのまま(止めるのは最後の一瞬だけ)
 Source: "..\build\pyinstaller\dist\{#ExeName}\*"; DestDir: "{app}\{#DllDir}"; Flags: ignoreversion recursesubdirs createallsubdirs
+; 入力方式の一覧(Win+Space)のアイコン。版によらない場所に置き、DLL の登録はこれを指す
+; (DLL を指すと、更新で古い版のフォルダーが消えたあと再起動まで「日本」の略号になる)
+Source: "..\assets\app.ico"; DestDir: "{app}"; DestName: "ExnerIME.ico"; Flags: ignoreversion
 ; 入力方式の DLL。同じく新しいフォルダーに入れるので、使用中の古い DLL を上書きしない(再起動で置き換える予約にならない)。
 ; 開いているアプリは古い DLL のまま動き、新しく開いたアプリから新しい DLL が読み込まれる
 ; アンインストールで使用中のため消せなかった DLL は、uninsrestartdelete で再起動時の削除にしない

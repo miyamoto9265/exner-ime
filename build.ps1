@@ -39,7 +39,7 @@ New-Item -ItemType Directory -Force build\installer-ui | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "インストーラの作成に失敗しました" }
 
 # インストーラーの画面（packaging\installer-ui）に中身を埋め込んで dist\exner-ime-<版>-setup.exe にする
-$files = (Get-ChildItem build\pyinstaller\dist\ExnerIME -Recurse -File).Count + 6  # DLL 2・tipctl・LICENSE・THIRD_PARTY_NOTICES・ExnerUninstall
+$files = (Get-ChildItem build\pyinstaller\dist\ExnerIME -Recurse -File).Count + 7  # DLL 2・tipctl・アイコン・LICENSE・THIRD_PARTY_NOTICES・ExnerUninstall
 New-Item -ItemType Directory -Force dist | Out-Null
 & "$PSScriptRoot\packaging\installer-ui\build_installer.ps1" -Version $version -Core "build\inno\exner-ime-$version-core.exe" `
     -FileCount $files -Out "dist\exner-ime-$version-setup.exe"
