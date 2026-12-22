@@ -2,7 +2,7 @@
 import re
 import tkinter as tk
 from tkinter import font as tkfont
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, ttk
 
 from . import APP_NAME, __version__, dictio, exner_lm, feedback, win32
 from .config import resource_path
@@ -159,13 +159,13 @@ class CandidateWindow:
                              (_in_round_rect(0, top, bar_w, bottom, bar_w / 2), bar_color)], "#ffffff")
 
     @staticmethod
-    def ring(w, h):
+    def ring(w, h, bg="#ffffff"):
         R, r = w / 2, w / 2 * 20 / 30
 
         def inside(x, y):
             d = ((x - R) ** 2 + (y - R) ** 2) ** 0.5
             return r <= d <= R
-        return _shape(w, h, [(inside, lambda x, y: _brand_at((x + y) / (2 * w)))], "#ffffff", n=5)
+        return _shape(w, h, [(inside, lambda x, y: _brand_at((x + y) / (2 * w)))], bg, n=5)
 
     def render(self, view):
         """view が None なら隠す。位置は入力方式が知らせてきた入力中の文字の位置(なければキャレット)。"""
@@ -369,6 +369,7 @@ class SettingsWindow:
     """
 
     W, H, NAV_W = 760, 540, 190
+    TOP = 24  # 右の見出しの上端
     # 灰色の文字は使わない(2026-12-20 ユーザー「灰色文字全部消す」)。説明文は出さず、見出しなども墨で
     BG, NAV_BG, CARD_LINE, ROW_LINE, SUB = "#f4f5f7", "#eceef1", "#e4e7ea", "#eef0f2", INK
     PAGES = [("general", "全般"), ("dict", "ユーザー辞書"), ("about", "Exner について")]
@@ -397,6 +398,7 @@ class SettingsWindow:
         self.win.bind("<MouseWheel>", self.wheel)
         self.win.bind("<Configure>", self.moved)
         self.images, self.widgets, self.selected = {}, [], set()
+        self.dialog = self.toast = None
         self.rescale_job = None
         self.draw()
         self.win.update_idletasks()
@@ -421,6 +423,10 @@ class SettingsWindow:
     def moved(self, e):
         """窓を動かしたら(拡大率の違うモニターへ移ったかを)少し待ってから確かめる。"""
         if e.widget is self.win:
+            self.place_dialog()
+            if self.toast:
+                self.toast.destroy()
+                self.toast = None
             if self.rescale_job:
                 self.win.after_cancel(self.rescale_job)
             self.rescale_job = self.win.after(200, self.check_monitor)
@@ -580,7 +586,7 @@ class SettingsWindow:
         self.draw_nav()
         self.c = self.body
         bw = self.W - self.NAV_W
-        getattr(self, "page_" + self.page)(28, 24, bw - 56)
+        getattr(self, "page_" + self.page)(28, self.TOP, bw - 56)
         # 入りきらない分は右側だけスクロールする
         h = max(self.P(self.H), self.body.bbox("all")[3] + self.P(28))
         self.scrolls = h > self.P(self.H)
@@ -599,18 +605,19 @@ class SettingsWindow:
 
     def draw_nav(self):
         c = self.c
-        # ロゴ: 「○ Exner 日本語入力」の確定版の 1 行組み(tools/make_lockup.py で拡大率ごとに作った画像)
+        # ロゴ: 「○ Exner 日本語入力」の確定版の 1 行組み(tools/make_lockup.py で拡大率ごとに作った画像)。
+        # 丸の左端を一覧の文字の左端(24)に、丸の縦の中心を右の見出し(「全般」など)の縦の中心にそろえる
+        # (2026-12-23 ユーザー決定「案 1」。前は左端 20・上端 26 で、どちらともそろっていなかった)
         pct = min((100, 125, 150, 175, 200, 250, 300), key=lambda p: abs(p - self.s * 100))
+        mid = self.head_mid()
         try:
             img = self.images.get(("lockup", pct)) or tk.PhotoImage(
                 file=resource_path("assets", "lockup", f"lockup_{pct}.png"))
             self.images[("lockup", pct)] = img
-            c.create_image(self.P(20), self.P(26), anchor="nw", image=img)
-            d = img.height() / self.s
+            c.create_image(self.P(24) - 1, self.P(mid), anchor="w", image=img)  # 画像の縁に 1px の余白がある
         except tk.TclError:
-            d = 20
-            self.text(18, 22, "Exner", 17, INK, True)
-        y = 26 + d + 22
+            self.text(24, mid, "Exner", 17, INK, True, anchor="w")
+        y = 78
         for key, name in self.PAGES:
             tag = "nav_" + key
             if key == self.page:
@@ -622,6 +629,10 @@ class SettingsWindow:
                                    fill="", outline="", tags=(tag,))
                 self.click(tag, lambda k=key: self.go(k))
             y += 38
+
+    def head_mid(self):
+        """右の見出し(上端 TOP)の縦の中心。左上のロゴもこの高さに置く。"""
+        return self.TOP + tkfont.Font(root=self.win, font=self.font(21, True)).metrics("linespace") / self.s / 2
 
     def heading(self, x, y, txt):
         return self.bottom(self.text(x, y, txt, 21, INK, True)) + 14
@@ -683,8 +694,111 @@ class SettingsWindow:
                                           st["update_check"], flip("update_check")), status])
 
     def clear_learned(self):
-        if messagebox.askyesno(APP_NAME, "覚えた変換をすべて消去しますか？", parent=self.win):
+        if self.ask("覚えた変換をすべて消去しますか？", "消すと元に戻せません。", ok="消去する"):
             self.app.engine.clear_learned()
+
+    # ---- 確認とお知らせ(Windows 標準のダイアログの代わり)
+    # 2026-12-23 ユーザー決定「案 a」: 確認は設定の窓を暗くして中に白いカード、お知らせは下に黒い帯を出して自動で消す
+    def ask(self, title, body="", ok="OK", cancel="やめる"):
+        """設定の窓を暗くし、まん中に白い角丸のカードを出して答えを待つ。ok を押せば True。
+        cancel=None ならボタンは ok だけ(失敗を知らせるとき)。Enter は ok、Esc は cancel。"""
+        win = self.win
+        win.update_idletasks()
+        shade = tk.Toplevel(win, bg=INK)
+        shade.overrideredirect(True)
+        shade.attributes("-alpha", 0.28)
+        card = tk.Toplevel(win, bg="#ffffff")
+        card.overrideredirect(True)
+        cv = tk.Canvas(card, bg="#ffffff", highlightthickness=0, bd=0)
+        cv.pack()
+        answer = []
+
+        def close(v):
+            if not answer:
+                answer.append(v)
+                self.dialog = None
+                card.destroy()
+                shade.destroy()
+        cw, saved = 340, self.c
+        self.c = cv  # text・pill は self.c に描く
+        try:
+            b = self.bottom(self.text(22, 22, title, 15, INK, True, width=cw - 44))
+            if body:
+                b = self.bottom(self.text(22, b + 6, body, 12.5, INK, width=cw - 44))
+            by = b + 20
+            pw = self.pill(cw - 22, by, ok, lambda: close(True), primary=True)
+            if cancel:
+                self.pill(cw - 22 - pw - 8, by, cancel, lambda: close(False))
+            ch = by + 30 + 18
+        finally:
+            self.c = saved
+        cv.config(width=self.P(cw), height=self.P(ch))
+        self.dialog = (shade, card, self.P(cw), self.P(ch))
+        self.place_dialog()
+        win32.round_corners(card)
+        card.bind("<Return>", lambda e: close(True))
+        card.bind("<Escape>", lambda e: close(bool(not cancel)))
+        card.protocol("WM_DELETE_WINDOW", lambda: close(False))
+        card.lift()
+        card.focus_force()
+        card.grab_set()
+        win.wait_window(card)
+        if not answer:  # 設定の窓ごと閉じられた
+            self.dialog = None
+            if shade.winfo_exists():
+                shade.destroy()
+        return bool(answer and answer[0])
+
+    def place_dialog(self):
+        """暗くする幕を設定の窓の中身に重ね、カードをそのまん中に置く(窓を動かしたら付いていく)。"""
+        if not self.dialog:
+            return
+        shade, card, w, h = self.dialog
+        if not (shade.winfo_exists() and card.winfo_exists()):
+            return
+        win = self.win
+        x, y, W, H = win.winfo_rootx(), win.winfo_rooty(), win.winfo_width(), win.winfo_height()
+        shade.geometry(f"{W}x{H}+{x}+{y}")
+        card.geometry(f"{w}x{h}+{x + (W - w) // 2}+{y + (H - h) // 2}")
+        shade.lift()
+        card.lift()
+
+    def notify(self, msg):
+        """右側の下に黒い帯で短く知らせ、数秒で消す。押しても消える。"""
+        if self.toast:
+            self.toast.destroy()
+        win = self.win
+        win.update_idletasks()
+        t = tk.Toplevel(win, bg=INK)
+        t.overrideredirect(True)
+        cv = tk.Canvas(t, bg=INK, highlightthickness=0, bd=0)
+        cv.pack()
+        d = self.P(14)
+        cv.create_image(self.P(16), 0, anchor="w", image=self.image(("ring", INK), d, d,
+                                                                   lambda W, H: CandidateWindow.ring(W, H, INK)),
+                        tags=("ring",))
+        f = self.font(13)
+        txt = cv.create_text(self.P(16 + 14 + 10), self.P(11), anchor="nw", fill="#ffffff", font=f,
+                             text="\n".join(self.wrap(line, f, self.P(self.W - self.NAV_W - 56 - 56))
+                                            for line in msg.split("\n")))
+        x0, y0, x1, y1 = cv.bbox(txt)
+        w, h = x1 + self.P(16), y1 + self.P(11)
+        cv.coords("ring", self.P(16), y0 + tkfont.Font(root=win, font=f).metrics("linespace") / 2)  # 1 行目の高さ
+        cv.config(width=w, height=h)
+        body_x = win.winfo_rootx() + self.P(self.NAV_W)
+        body_w = win.winfo_width() - self.P(self.NAV_W)
+        t.geometry(f"{w}x{h}+{body_x + (body_w - w) // 2}+{win.winfo_rooty() + win.winfo_height() - h - self.P(24)}")
+        win32.round_corners(t)
+        t.lift()
+        self.toast = t
+
+        def gone(_=None):
+            if t.winfo_exists():
+                t.destroy()
+            if self.toast is t:
+                self.toast = None
+        cv.bind("<Button-1>", gone)
+        t.after(3500 + 1500 * msg.count("\n"), gone)
 
     # ---- ユーザー辞書
     def page_dict(self, x, y, w):
@@ -769,10 +883,10 @@ class SettingsWindow:
             res = dictio.import_file(path, self.app.engine.user_words)
         except (OSError, dictio.DictFormatError) as e:
             msg = str(e) if isinstance(e, dictio.DictFormatError) else "ファイルを開けませんでした。"
-            messagebox.showwarning(APP_NAME, msg, parent=self.win)
+            self.ask("読み込めませんでした", msg, ok="閉じる", cancel=None)
             return
         self.draw()
-        messagebox.showinfo(APP_NAME, res.message(), parent=self.win)
+        self.notify(res.message())
 
     def export_words(self):
         path = filedialog.asksaveasfilename(parent=self.win, title="ユーザー辞書を書き出す", defaultextension=".txt",
@@ -783,9 +897,9 @@ class SettingsWindow:
         try:
             n = dictio.export_file(path, self.app.engine.user_words)
         except OSError:
-            messagebox.showwarning(APP_NAME, "書き出せませんでした。", parent=self.win)
+            self.ask("書き出せませんでした", ok="閉じる", cancel=None)
             return
-        messagebox.showinfo(APP_NAME, f"{n} 語を書き出しました。", parent=self.win)
+        self.notify(f"{n} 語を書き出しました。")
 
     def placeholder(self, e, hint):
         def show(_=None):
@@ -816,7 +930,7 @@ class SettingsWindow:
         if not r or not w:
             return
         if not all("ぁ" <= c <= "ゖ" or c == "ー" for c in r):
-            messagebox.showinfo(APP_NAME, "読みはひらがなで入れてください。", parent=self.win)
+            self.notify("読みはひらがなで入れてください。")
             return
         self.app.engine.user_words.add(r, w, "manual", n=2)  # 手で足した語は初めから先頭に出す
         self.draw()
@@ -824,7 +938,7 @@ class SettingsWindow:
     def remove_words(self):
         if not self.selected:
             return
-        if not messagebox.askyesno(APP_NAME, f"選んだ {len(self.selected)} 語を消しますか？", parent=self.win):
+        if not self.ask(f"選んだ {len(self.selected)} 語を消しますか？", "消すと元に戻せません。", ok="消す"):
             return
         for r, w in self.selected:
             self.app.engine.user_words.remove(r, w)
