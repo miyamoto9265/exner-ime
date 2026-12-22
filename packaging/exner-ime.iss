@@ -11,6 +11,9 @@
   #define BuildStamp GetDateTimeString('yyyymmddhhnnss', '', '')
 #endif
 #define DllDir AppVersion + "-" + BuildStamp
+; 小さい更新用(/DReuse): AI モデルと辞書(tools/reuse_manifest.py の REUSE_DIRS)を入れず、
+; 前の版のフォルダーから写す。前の版のファイルが reuse.json と合わなければ何もせずに終わる(終了コード 1)。
+; 配布済みの Exner はそれを確かめてからこちらを取る(src/exner/updater.py)。新規インストールは全部入りだけ
 
 [Setup]
 AppId={{6A1F3C2E-5B7D-4E8A-9C21-5A4B3D2E1F70}
@@ -42,7 +45,11 @@ Name: "japanese"; MessagesFile: "compiler:Languages\Japanese.isl"
 
 [Files]
 ; 本体。ビルドごとの新しいフォルダーに入れるので、動いている古い本体はそのまま(止めるのは最後の一瞬だけ)
+#ifdef Reuse
+Source: "..\build\pyinstaller\dist\{#ExeName}\*"; DestDir: "{app}\{#DllDir}"; Flags: ignoreversion recursesubdirs createallsubdirs; Excludes: "\_internal\models\exner-lm,\_internal\models\lm,\_internal\mozcpy\dic"
+#else
 Source: "..\build\pyinstaller\dist\{#ExeName}\*"; DestDir: "{app}\{#DllDir}"; Flags: ignoreversion recursesubdirs createallsubdirs
+#endif
 ; 入力方式の DLL。同じく新しいフォルダーに入れるので、使用中の古い DLL を上書きしない(再起動で置き換える予約にならない)。
 ; 開いているアプリは古い DLL のまま動き、新しく開いたアプリから新しい DLL が読み込まれる
 ; アンインストールで使用中のため消せなかった DLL は、uninsrestartdelete で再起動時の削除にしない
@@ -55,6 +62,10 @@ Source: "..\build\tip\tipctl.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\build\installer-ui\ExnerUninstall.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
+
+#ifdef Reuse
+#include "..\build\inno\reuse-files.iss"
+#endif
 
 [Registry]
 ; 入力方式の DLL とインストーラーの画面が ExnerIME.exe を見つけて起動するため(本体のある版のフォルダー)
@@ -259,6 +270,43 @@ begin
   if RegValueExists(HKLM64, Key, 'UninstallString') then
     RegWriteStringValue(HKLM64, Key, 'UninstallString', '"' + ExpandConstant('{app}') + '\ExnerUninstall.exe"');
 end;
+
+#ifdef Reuse
+var
+  OldDir: String;  // 前の版の本体のフォルダー(InstallDir)。写し終えるまで変わらないよう最初に読む
+
+function ReuseFileOk(Path, Sha: String): Boolean;
+begin
+  Result := False;
+  if not FileExists(Path) then
+  begin
+    Log('Reuse: missing ' + Path);
+    Exit;
+  end;
+  try
+    Result := CompareText(GetSHA256OfFile(Path), Sha) = 0;
+  except
+    Result := False;
+  end;
+  if not Result then
+    Log('Reuse: differs ' + Path);
+end;
+
+#include "..\build\inno\reuse-code.iss"
+
+function OldInternal(Param: String): String;
+begin
+  Result := OldDir + '\_internal';
+end;
+
+function InitializeSetup(): Boolean;
+begin
+  Result := RegQueryStringValue(HKLM64, 'Software\{#ExeName}', 'InstallDir', OldDir) and
+    ReuseFilesOk(OldDir + '\_internal');
+  if not Result then
+    Log('Reuse: previous version not usable, use the full installer');
+end;
+#endif
 
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
