@@ -233,6 +233,40 @@ class EngineTest(unittest.TestCase):
         self.assertEqual((self.app.doc, self.app.comp), ("テスト", ""))
         self.assertEqual(self.e.context, "テスト")
 
+    def test_f7_shows_katakana_without_committing(self):
+        self.app.type("kon")
+        self.app.key(0x76)  # F7
+        self.assertEqual((self.app.doc, self.app.comp), ("", "コン"))  # 打ちかけの n も ン にする
+        self.assertIsNone(self.e.view())
+        self.app.key(0x75)  # F6 でひらがなに戻る
+        self.assertEqual((self.app.doc, self.app.comp), ("", "こん"))
+        self.app.key(0x76)
+        self.app.key(0x0D)
+        self.assertEqual((self.app.doc, self.app.comp), ("コン", ""))
+        self.assertEqual(self.e.commit_info["1:1"]["kind"], "katakana")
+
+    def test_f7_then_typing_commits_and_continues(self):
+        self.app.type("tesuto")
+        self.app.key(0x76)
+        self.app.type("ka")
+        self.assertEqual((self.app.doc, self.app.comp), ("テスト", "か"))
+
+    def test_f7_escape_and_space(self):
+        self.app.type("tesuto")
+        self.app.key(0x76)
+        self.app.key(0x1B)  # Esc でひらがなの入力に戻る(消さない)
+        self.assertEqual((self.app.doc, self.app.comp), ("", "てすと"))
+        self.app.type("no")
+        self.assertEqual(self.app.comp, "てすとの")
+        self.app.key(0x76)
+        self.app.key(0x20)  # Space でふつうの変換
+        self.app.wait()
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        self.assertIsNotNone(self.e.view())
+        self.app.key(0x0D)
+        self.assertEqual(self.app.comp, "")
+        self.assertTrue(self.app.doc)
+
     def test_escape_clears_composition(self):
         self.app.type("abc")
         self.app.key(0x1B)
@@ -776,11 +810,16 @@ class LiveTest(unittest.TestCase):
         self.app.key(0x20)  # 2 回目の Space は次の候補
         self.assertNotEqual(self.app.comp, shown)
 
-    def test_f6_commits_kana(self):
+    def test_f6_shows_kana_and_enter_commits(self):
         self.app.type("tesuto")
         self.wait_live()
         self.app.key(0x75)
-        self.assertEqual(self.app.doc, "てすと")
+        self.assertEqual((self.app.doc, self.app.comp), ("", "てすと"))  # その場では確定しない
+        time.sleep(0.05)
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        self.assertEqual(self.app.comp, "てすと")  # ライブ変換で変換に戻らない
+        self.app.key(0x0D)
+        self.assertEqual((self.app.doc, self.app.comp), ("てすと", ""))
 
     def test_short_reading_stays_kana(self):
         self.app.type("ka")

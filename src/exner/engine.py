@@ -223,6 +223,8 @@ class Engine:
         # 区切り替え(Shift+Space): 元の区切りと案の並び、いま出している案の番号
         self.split_cycle = None
         self.split_want = None  # 区切り替えの案で選ぶ表記(変換が届いたら、その候補を選ぶ)
+        # F6/F7 で入力中の読みをひらがな("kana")・カタカナ("katakana")にして見せている。確定は Enter で
+        self.kana_view = None
 
     def composing(self):
         return self.segments is not None or self.waiting or not self.romaji.empty()
@@ -295,6 +297,8 @@ class Engine:
         return f"{1 if eat else 0}\t{escape(commit)}\t{escape(self.display_text())}"
 
     def display_text(self):
+        if self.kana_view is not None:
+            return self.kana_view_text()
         if self.segments is not None:
             return "".join(s.text for s in self.segments)
         if self.waiting and self.hold_text:  # 文節の区切り直し中は前の表示のまま
@@ -302,6 +306,10 @@ class Engine:
         if self.live_enabled and not self.waiting:
             return self.live_text()
         return self.romaji.text()
+
+    def kana_view_text(self):
+        kana = self.romaji.kana
+        return to_katakana(kana) if self.kana_view == "katakana" else kana
 
     def live_text(self):
         """ライブ変換の表示。今の読みの変換が出ていればそれを、まだなら前の変換のうち今も読みが合う文節を
@@ -390,6 +398,9 @@ class Engine:
         if self.segments is not None:
             self.on_key_converting(vk, mods, explicit_ch)
             return True
+        if self.kana_view is not None:
+            self.on_key_kana_view(vk, mods, explicit_ch)
+            return True
         ch = self.char_of(vk, mods, explicit_ch)
         if ch is not None:
             if self.live_enabled:
@@ -412,11 +423,37 @@ class Engine:
                 self.commit_live()
             else:
                 self.commit_text(self.romaji.flush())
-        elif vk == VK_F7:
-            self.commit_text(to_katakana(self.romaji.flush()), "katakana")
-        elif vk == VK_F6:
-            self.commit_text(self.romaji.flush())
+        elif vk in (VK_F6, VK_F7):
+            # その場では確定せず、かな・カタカナにして見せる(普通の IME と同じ)。Enter で確定する
+            self.romaji.flush()
+            self.kana_view = "kana" if vk == VK_F6 else "katakana"
+            if self.prefetch_timer:
+                self.prefetch_timer.cancel()
         return True
+
+    def on_key_kana_view(self, vk, mods, explicit_ch=None):
+        """F6/F7 でかな・カタカナにして見せている間のキー。"""
+        if vk == VK_F6:
+            self.kana_view = "kana"
+        elif vk == VK_F7:
+            self.kana_view = "katakana"
+        elif vk in (VK_RETURN, VK_TAB):
+            self.commit_text(self.kana_view_text(), self.kana_view)
+        elif vk == VK_SPACE:
+            self.kana_view = None
+            self.start_conversion([self.romaji.flush()])
+        elif vk in (VK_ESCAPE, VK_BACK):
+            self.kana_view = None  # ひらがなの入力に戻る
+            self.schedule_prefetch()
+        else:
+            ch = self.char_of(vk, mods, explicit_ch)
+            if ch is not None:
+                self.commit_text(self.kana_view_text(), self.kana_view)  # 次の文字を打ったら確定して続ける
+                if ch.isupper():
+                    self.romaji.add_letter(ch)
+                else:
+                    self.romaji.feed(ch)
+                self.schedule_prefetch()
 
     def on_key_converting(self, vk, mods, explicit_ch=None):
         segs, seg = self.segments, self.segments[self.focus]
@@ -503,8 +540,8 @@ class Engine:
 
     def live_job(self, kana):
         with self.lock:
-            if self.segments is not None or self.waiting or self.romaji.kana != kana:
-                return  # もう打ち進めた・変換を始めた
+            if self.segments is not None or self.waiting or self.kana_view or self.romaji.kana != kana:
+                return  # もう打ち進めた・変換を始めた・F6/F7 でかなにした
             key, entry = self.ensure([kana], self.context)
             self.live_key = key
             ready = bool(entry["cands"])
