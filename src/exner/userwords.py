@@ -209,6 +209,19 @@ def pieces_read(reading, pieces):
     return fits(reading, 0)
 
 
+def doc_fits(doc, commit, bs):
+    """カーソルの前の文章 doc が、commit を確定して bs 文字消したあととして合うか。分からない(空)なら合うとみなす。
+    文章を何打鍵か遅れて渡すアプリもあるので、消し終わる前・確定する前の文章でも合うとする。
+    確定する前の文章(commit["doc"])も遅れていて、その前に消した文字がまだ残っていることがある(末尾の数文字を除いて比べる)。"""
+    if not doc:
+        return True
+    text, before = commit.get("text") or "", commit.get("doc") or ""
+    if any(doc.endswith(text[:len(text) - k]) for k in range(bs + 1)):
+        return True
+    # アプリが渡す文章は長さに上限があるので、末尾だけを比べる
+    return any(before[:len(before) - k][-8:] == doc[-8:] for k in range(min(MAX_WORD, len(before)) + 1))
+
+
 class Assembler:
     """クライアント(アプリの入力欄)ごとに、確定とその後の BackSpace の流れを見て、組み立てた語を見つける。
     on_word(読み, 語) を呼んで知らせる。"""
@@ -334,7 +347,7 @@ class Assembler:
         if bs >= len(text):  # 変換して確定した語を全部消した: A の始まり
             self.abandoned(client, reading, text, keep_chain=False, undo=undo)
             return
-        if doc and bs and not doc.endswith(text[:len(text) - bs]):
+        if bs and not doc_fits(doc, commit, bs):
             self.finish(client)  # 消したはずの形と文章が合わない(マウスで動かしたなど)
             return
         if bs == 0:
