@@ -399,7 +399,7 @@ final class CandidatePanel: NSPanel {
 
 // MARK: - 自動ユーザー辞書登録の知らせ (Windows の ui.WordFlash と同じ形・動き)
 
-/// 「胎脂(たいし) ☑ 自動登録」の板。輪から波紋とロゴの色の粒が散る。経過時間 ms に合わせて描くだけ
+/// 「胎脂(たいし) 自動登録」の板。輪から波紋とロゴの色の粒が散る。経過時間 ms に合わせて描くだけ
 final class WordFlashView: NSView {
     static let height: CGFloat = 32, radius: CGFloat = 10, padL: CGFloat = 8, ring: CGFloat = 18
     static let gap: CGFloat = 8, padR: CGFloat = 13, margin: CGFloat = 18
@@ -425,16 +425,7 @@ final class WordFlashView: NSView {
         s.append(NSAttributedString(string: "(\(r))", attributes: [
             .font: NSFont.systemFont(ofSize: 11), .foregroundColor: CandColors.subtle]))
         s.append(NSAttributedString(string: "   ", attributes: [.font: NSFont.systemFont(ofSize: 11)]))
-        // 緑のチェック + 小さい灰色の「自動登録」
-        let conf = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-            .applying(NSImage.SymbolConfiguration(paletteColors: [.white, CandColors.accent]))
-        if let img = NSImage(systemSymbolName: "checkmark.square.fill", accessibilityDescription: nil)?.withSymbolConfiguration(conf) {
-            let a = NSTextAttachment()
-            a.image = img
-            a.bounds = NSRect(x: 0, y: -2, width: img.size.width, height: img.size.height)
-            s.append(NSAttributedString(attachment: a))
-        }
-        s.append(NSAttributedString(string: " 自動登録", attributes: [
+        s.append(NSAttributedString(string: "自動登録", attributes: [
             .font: NSFont.systemFont(ofSize: 11), .foregroundColor: CandColors.subtle]))
         text = s
         let width = Self.padL + Self.ring + Self.gap + ceil(s.size().width) + Self.padR
