@@ -124,9 +124,9 @@ if sys.platform == "win32":
         def render(self, text, size, family):
             layout = bitmap = target = brush = None
             try:
-                layout = ctypes.c_void_p()
+                layout = ctypes.c_void_p()  # 長さは UTF-16 の単位(😀 などは 2)
                 # IDWriteFactory::CreateTextLayout(text, len, format, maxW, maxH, out)
-                _check(_call(self.dw, 18, HRESULT, (wintypes.LPCWSTR, text), (ctypes.c_uint32, len(text)),
+                _check(_call(self.dw, 18, HRESULT, (wintypes.LPCWSTR, text), (ctypes.c_uint32, len(text.encode("utf-16-le")) // 2),
                              (ctypes.c_void_p, self.text_format(family, size)), (ctypes.c_float, 10000.0),
                              (ctypes.c_float, 10000.0), (ctypes.c_void_p, ctypes.byref(layout))), "CreateTextLayout")
                 _call(layout, 5, HRESULT, (ctypes.c_int, 1))  # SetWordWrapping(NO_WRAP)
