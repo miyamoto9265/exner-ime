@@ -407,12 +407,13 @@ def fix_frame_size(win, client_size):
     if hwnd in _fixed_size:
         return
     old = user32.GetWindowLongPtrW(hwnd, GWLP_WNDPROC)
+    sizer = [client_size]  # 窓を閉じたら空にする(取っておくコールバックから、設定の窓とその画像を放す)
 
     def proc(h, msg, wp, lp):
         res = user32.CallWindowProcW(old, h, msg, wp, lp)
         if msg == WM_GETMINMAXINFO:
             try:
-                size = client_size()
+                size = sizer[0]() if sizer else None
                 if size:
                     rc = wintypes.RECT(0, 0, int(size[0]), int(size[1]))
                     style = user32.GetWindowLongPtrW(h, GWL_STYLE) & 0xFFFFFFFF
@@ -428,6 +429,7 @@ def fix_frame_size(win, client_size):
             user32.SetWindowLongPtrW(h, GWLP_WNDPROC, old)
             # いま動いているこのコールバックを捨てると落ちるので、捨てずに取っておく(設定の窓を開くたびに 1 つ)
             _retired.append(_fixed_size.pop(h, None))
+            sizer.clear()
         return res
 
     cb = WNDPROC(proc)
