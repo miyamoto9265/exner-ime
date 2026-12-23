@@ -382,9 +382,57 @@ def monitor_at(x, y):
     return (r.left, r.top, r.right, r.bottom), scale
 
 
-def mouse_down():
-    """マウスのボタンが押されているか(窓をつかんで動かしている間かを見る。左右を入れ替えた設定もあるので両方)。"""
-    return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x01, 0x02))
+class MINMAXINFO(ctypes.Structure):
+    _fields_ = [("ptReserved", wintypes.POINT), ("ptMaxSize", wintypes.POINT), ("ptMaxPosition", wintypes.POINT),
+                ("ptMinTrackSize", wintypes.POINT), ("ptMaxTrackSize", wintypes.POINT)]
+
+
+WM_GETMINMAXINFO, WM_NCDESTROY, GWLP_WNDPROC, GWL_STYLE = 0x0024, 0x0082, -4, -16
+user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+user32.GetDpiForWindow.restype = wintypes.UINT
+user32.AdjustWindowRectExForDpi.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD, wintypes.BOOL,
+                                            wintypes.DWORD, wintypes.UINT]
+user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.CallWindowProcW.restype = LRESULT
+_fixed_size = {}  # hwnd -> (窓プロシージャ, 元の窓プロシージャ)。コールバックを捨てられないように持っておく
+_retired = []  # 閉じた窓のコールバック
+
+
+def fix_frame_size(win, client_size):
+    """大きさを変えられない Tk の窓で、Windows に渡す最小・最大の大きさを「中身＋その窓の拡大率での外枠」に直す。
+    Tk は外枠をメインのモニターの拡大率で計算するので、拡大率の違うモニター(175% がメインのとき 100% の 1080p)では
+    外枠が 8 px ほど大きく、ドラッグのたびに Windows がその大きさにそろえ、Tk がそれを覚えて、窓が広がり続けた。
+    client_size() -> (幅, 高さ) か None(直さない)。窓プロシージャの中で呼ぶので、Tk を呼ばずに返すこと。"""
+    hwnd = int(win.wm_frame(), 16)
+    if hwnd in _fixed_size:
+        return
+    old = user32.GetWindowLongPtrW(hwnd, GWLP_WNDPROC)
+
+    def proc(h, msg, wp, lp):
+        res = user32.CallWindowProcW(old, h, msg, wp, lp)
+        if msg == WM_GETMINMAXINFO:
+            try:
+                size = client_size()
+                if size:
+                    rc = wintypes.RECT(0, 0, int(size[0]), int(size[1]))
+                    style = user32.GetWindowLongPtrW(h, GWL_STYLE) & 0xFFFFFFFF
+                    ex = user32.GetWindowLongPtrW(h, GWL_EXSTYLE) & 0xFFFFFFFF
+                    if user32.AdjustWindowRectExForDpi(ctypes.byref(rc), style, False, ex, user32.GetDpiForWindow(h)):
+                        mmi = MINMAXINFO.from_address(lp)
+                        w, hh = rc.right - rc.left, rc.bottom - rc.top
+                        mmi.ptMinTrackSize.x = mmi.ptMaxTrackSize.x = w
+                        mmi.ptMinTrackSize.y = mmi.ptMaxTrackSize.y = hh
+            except Exception:  # 窓プロシージャの外へ例外を出さない
+                pass
+        elif msg == WM_NCDESTROY:
+            user32.SetWindowLongPtrW(h, GWLP_WNDPROC, old)
+            # いま動いているこのコールバックを捨てると落ちるので、捨てずに取っておく(設定の窓を開くたびに 1 つ)
+            _retired.append(_fixed_size.pop(h, None))
+        return res
+
+    cb = WNDPROC(proc)
+    _fixed_size[hwnd] = (cb, old)
+    user32.SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ctypes.cast(cb, ctypes.c_void_p).value)
 
 
 def cursor_monitor():

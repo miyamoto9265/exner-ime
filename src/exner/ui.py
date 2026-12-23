@@ -370,7 +370,6 @@ class SettingsWindow:
 
     W, H, NAV_W = 760, 540, 190
     TOP = 24  # 右の見出しの上端
-    FIT_SLACK = 24  # 窓と中身の大きさの差をこの画素数まで見逃す(refit)
     # 灰色の文字は使わない(2026-12-20 ユーザー「灰色文字全部消す」)。説明文は出さず、見出しなども墨で
     BG, NAV_BG, CARD_LINE, ROW_LINE, SUB = "#f4f5f7", "#eceef1", "#e4e7ea", "#eef0f2", INK
     PAGES = [("general", "全般"), ("dict", "ユーザー辞書"), ("about", "Exner について")]
@@ -400,9 +399,10 @@ class SettingsWindow:
         self.win.bind("<Configure>", self.moved)
         self.images, self.widgets, self.selected = {}, [], set()
         self.dialog = self.toast = None
-        self.rescale_job, self.refits = None, 0
+        self.rescale_job = None
         self.draw()
         self.win.update_idletasks()
+        win32.fix_frame_size(self.win, lambda: self.want)
         L, T, R, B = area
         w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
         self.win.geometry(f"+{L + max(0, (R - L - w) // 2)}+{T + max(0, (B - T - h) // 3)}")
@@ -418,6 +418,7 @@ class SettingsWindow:
         return max(0.5, min(s, (R - L) * 0.95 / self.W, (B - T) * 0.9 / self.H))
 
     def size_canvases(self):
+        self.want = (self.P(self.NAV_W) + self.P(self.W - self.NAV_W), self.P(self.H))  # fix_frame_size に渡す中身の大きさ
         self.nav.config(width=self.P(self.NAV_W), height=self.P(self.H))
         self.body.config(width=self.P(self.W - self.NAV_W), height=self.P(self.H), yscrollincrement=self.P(24))
 
@@ -436,10 +437,6 @@ class SettingsWindow:
         self.rescale_job = None
         if not self.win.winfo_exists():
             return
-        if win32.mouse_down():
-            # まだつかんで動かしている。いま大きさを変えても、次に動かしたときに Windows が動かし始めの大きさに戻す
-            self.rescale_job = self.win.after(100, self.check_monitor)
-            return
         x = self.win.winfo_rootx() + self.win.winfo_width() // 2
         y = self.win.winfo_rooty() + self.win.winfo_height() // 2
         area, scale = win32.monitor_at(x, y)
@@ -448,28 +445,14 @@ class SettingsWindow:
         s = self.fit(scale, area)
         if abs(s - self.s) >= 0.01:
             top = self.body.yview()[0]
-            self.s, self.refits = s, 0
+            self.s = s
             self.size_canvases()
             self.draw()
             self.body.yview_moveto(top)
             self.win.update_idletasks()
-        self.refit()
-        # 注: Tk は外枠をメインのモニターの拡大率で計算するので、拡大率の違うモニターでは窓の右に数 px の余白が出る
-        # (175% の 4K がメインのとき 100% の 1080p で中身 760 に対し窓 768)。外から大きさを直すと Tk と取り合って
-        # 窓が広がり続けたので、直さない(余白は背景と同じ色)
-
-    def refit(self):
-        """窓が中身より大きい・小さいままなら、中身の大きさに戻す。Tk は Windows の側で大きさが変わると、それを
-        指定された大きさとして覚え、中身を描き直しても窓を合わせなくなる(1080p で中身 760 に対し窓 2610 になった)。
-        geometry("") でその指定を消す。外枠の計算のずれ(8px ほど)は見逃し、合わないときも 3 回でやめる。"""
-        dw = abs(self.win.winfo_width() - self.win.winfo_reqwidth())
-        dh = abs(self.win.winfo_height() - self.win.winfo_reqheight())
-        if max(dw, dh) <= self.FIT_SLACK:
-            self.refits = 0
-        elif self.refits < 3:
-            self.refits += 1
-            self.win.geometry("")
-            self.rescale_job = self.win.after(200, self.check_monitor)
+        # 注: Tk は外枠をメインのモニターの拡大率で計算するので、拡大率の違うモニターでは外枠が 8 px ほど大きくなり、
+        # ドラッグのたびに窓が広がり続けた(175% の 4K がメインのとき 100% の 1080p で)。win32.fix_frame_size で
+        # Windows に渡す大きさを、その窓の拡大率での外枠に直している
 
     # ---- 描く道具
     def P(self, v):
