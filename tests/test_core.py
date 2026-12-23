@@ -339,6 +339,65 @@ class EngineTest(unittest.TestCase):
         self.assertFalse(self.app.key(ord("A"), engine_mod.SHIFT))  # 大文字はそのまま(半角)
         self.assertFalse(self.app.key(0x61))  # テンキーの 1 もそのまま
 
+    def shift_tap(self):
+        self.app.key(0x10, engine_mod.SHIFT)  # Shift を押して、ほかのキーを押さずに離す
+
+    def test_word_started_with_capital_passes_through(self):
+        # 入力していないときに大文字で始めた語は、続く小文字もアプリにそのまま(Push。かなにしない)
+        self.app.key(ord("P"), engine_mod.SHIFT)
+        self.app.type("ush")
+        self.assertEqual((self.app.doc, self.app.comp), ("push", ""))  # FakeApp は届いた英字を小文字で書く
+        self.app.key(0x20)  # Space で英字の語は終わる
+        self.app.type("ka")
+        self.assertEqual(self.app.comp, "か")
+
+    def test_shift_tap_ends_english_word(self):
+        self.app.key(ord("P"), engine_mod.SHIFT)
+        self.app.type("ush")
+        self.shift_tap()
+        self.app.type("shita")
+        self.assertEqual(self.app.comp, "した")
+
+    def test_capital_inside_kana_starts_english_word(self):
+        # きのう のあとに Shift+P で始めた語は、続く小文字もローマ字にしない
+        self.app.type("kinou")
+        self.app.key(ord("P"), engine_mod.SHIFT)
+        self.app.type("ush")
+        self.assertEqual(self.app.comp, "きのうPush")
+        self.shift_tap()  # かなに戻る
+        self.app.type("shita")
+        self.assertEqual(self.app.comp, "きのうPushした")
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "きのうPushした")
+        self.app.type("ka")  # 確定したら次はかなから
+        self.assertEqual(self.app.comp, "か")
+
+    def test_shift_tap_in_kana_starts_english(self):
+        self.app.type("kinou")
+        self.shift_tap()
+        self.app.type("push")
+        self.shift_tap()
+        self.app.type("shita")
+        self.assertEqual(self.app.comp, "きのうpushした")
+
+    def test_shift_with_letter_is_not_a_tap(self):
+        self.app.type("kinou")
+        self.app.key(0x10, engine_mod.SHIFT)
+        self.app.key(ord("P"), engine_mod.SHIFT)  # Shift を押したまま P
+        self.app.type("ush")
+        self.assertEqual(self.app.comp, "きのうPush")
+
+    def test_english_word_converts_with_kana(self):
+        self.app.type("kinou")
+        self.app.key(ord("P"), engine_mod.SHIFT)
+        self.app.type("ush")
+        self.shift_tap()
+        self.app.type("shita")
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertIn("Push", self.app.comp)
+        self.assertNotIn("ぷ", self.app.comp)
+
     def test_capital_inside_kana_stays_half_width(self):
         self.app.type("tesuto")
         self.app.key(ord("A"), engine_mod.SHIFT)

@@ -604,7 +604,19 @@ final class ExnerInputController: IMKInputController {
         return client.attributedSubstring(from: range)?.string ?? ""
     }
 
+    override func recognizedEvents(_ sender: Any!) -> Int {
+        // Shift だけを押したこと(flagsChanged)も受け取る。英字の語を終える Shift のタップに使う
+        return Int(NSEvent.EventTypeMask.keyDown.rawValue | NSEvent.EventTypeMask.flagsChanged.rawValue)
+    }
+
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
+        if let event = event, event.type == .flagsChanged {
+            // 左右の Shift(56・60)が押されたときだけ知らせる。表示は変わらないので返事は使わず、アプリにも渡す
+            if (event.keyCode == 56 || event.keyCode == 60) && event.modifierFlags.contains(.shift) {
+                _ = EngineSocket.shared.request(clientID: clientID, line: "KEY\t16\t1\t\t")
+            }
+            return false
+        }
         guard let event = event, event.type == .keyDown,
               let client = sender as? IMKTextInput,
               let mapped = mapKey(event) else {

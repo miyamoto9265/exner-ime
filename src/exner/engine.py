@@ -49,6 +49,7 @@ def fkey_forms(vk, reading, raw):
             forms = [to_full(f) for f in forms]
     return list(dict.fromkeys(forms))
 VK_OEM_3 = 0xC0
+VK_SHIFTS = {0x10, 0xA0, 0xA1}  # Shift(左右を分けて届くこともある)
 VK_HANKAKU = {0x19, 0xF3, 0xF4}  # 半角/全角キー(キーボードや状態で届くコードが違う)
 SHIFT, CTRL, ALT, WIN, CAPS = 1, 2, 4, 8, 16
 CONTEXT_CHARS = 200
@@ -228,6 +229,11 @@ class Engine:
         self.cache = OrderedDict()  # (読みのタプル, 文脈, 自動で区切るか) → 変換と AI の結果
         self.prefetch_timer = None
         self.rect = None  # 入力中の文字の画面上の位置 (左, 上, 右, 下)
+        # Shift で始めた英字の語。入力していないときに大文字で始めたら、続く小文字・数字・記号もアプリに
+        # そのまま渡す(Push、iPhone は 1 文字目が小文字なので対象外)。Space などの英字以外のキーか、
+        # Shift だけを押して離す(Shift のタップ)と終わる
+        self.ascii_run = False
+        self.shift_seen = False  # Shift だけが押された。次のキーが Shift なしならタップとみなす
         try:
             with open(DICT_PATH, encoding="utf-8") as f:
                 raw = json.load(f)
@@ -266,6 +272,9 @@ class Engine:
         self.split_want = None  # 区切り替えの案で選ぶ表記(変換が届いたら、その候補を選ぶ)
         # F6〜F10 で入力中の読みをひらがな・カタカナ・英数にして見せている (押したキー, 形の番号)。確定は Enter で
         self.kana_view = None
+        # 入力中に Shift で始めた英字の語: 続く文字をローマ字にせず、打ったまま(半角)入れる。
+        # Shift のタップでかなに戻る(かなの入力中のタップで英字になる)。確定・変換で終わる
+        self.english = False
 
     def composing(self):
         return self.segments is not None or self.waiting or not self.romaji.empty()
@@ -405,12 +414,33 @@ class Engine:
     def is_toggle(vk, mods):
         return vk in VK_HANKAKU or (vk == VK_OEM_3 and mods & ALT)  # 半角/全角、英語配列なら Alt+`
 
+    def watch_shift(self, vk, mods, explicit_ch=None):
+        """Shift のタップと、大文字で始めた英字の語を見る。1 回のキーで何度呼んでも同じになるように書く
+        (Windows は TEST と KEY の両方でここを通る)。"""
+        if vk in VK_SHIFTS:
+            self.shift_seen = True
+            return
+        tapped = self.shift_seen and not mods & SHIFT
+        self.shift_seen = False
+        if tapped:
+            if self.ascii_run:
+                self.ascii_run = False
+            elif self.composing() and self.segments is None and self.kana_view is None:
+                self.romaji.flush()
+                self.english = not self.english
+        ch = self.char_of(vk, mods, explicit_ch)
+        if ch is None or mods & (CTRL | ALT | WIN) or not self.enabled:
+            self.ascii_run = False
+        elif not self.composing() and ch.isupper() and not mods & CAPS:
+            self.ascii_run = True
+
     def wants(self, vk, mods, explicit_ch=None):
         """このキーを受け取るか。受け取らないキーはそのままアプリに届く。"""
         if self.is_toggle(vk, mods):
             return True
         if not self.enabled:
             return False
+        self.watch_shift(vk, mods, explicit_ch)
         if self.composing():
             return True  # 入力中のキーはすべてこちらで扱う
         if mods & (CTRL | ALT | WIN):
@@ -418,7 +448,8 @@ class Engine:
         if vk == VK_F9:
             return True
         ch = self.char_of(vk, mods, explicit_ch)
-        return ch is not None and not ch.isupper()  # 大文字はそのまま英数で
+        # 大文字はそのまま英数で。大文字で始めた英字の語(Push)は続く文字もそのまま
+        return ch is not None and not ch.isupper() and not self.ascii_run
 
     def on_key(self, vk, mods, explicit_ch=None):
         if not self.wants(vk, mods, explicit_ch):
@@ -448,10 +479,7 @@ class Engine:
         if ch is not None:
             if self.live_enabled:
                 self.commit_live_head()
-            if ch.isupper():
-                self.romaji.add_letter(ch)
-            else:
-                self.romaji.feed(ch)
+            self.type_char(ch)
             self.schedule_prefetch()
         elif vk == VK_BACK:
             if self.live_enabled and self.live is not None and self.live[0] == self.romaji.kana \
@@ -497,10 +525,7 @@ class Engine:
             ch = self.char_of(vk, mods, explicit_ch)
             if ch is not None:
                 self.commit_text(self.kana_view_text(), FKEYS[self.kana_view[0]])  # 次の文字を打ったら確定して続ける
-                if ch.isupper():
-                    self.romaji.add_letter(ch)
-                else:
-                    self.romaji.feed(ch)
+                self.type_char(ch)
                 self.schedule_prefetch()
 
     def on_key_converting(self, vk, mods, explicit_ch=None):
@@ -544,11 +569,17 @@ class Engine:
             ch = self.char_of(vk, mods, explicit_ch)
             if ch is not None:
                 self.commit()  # 変換中に次の文字を打ったら確定して続ける
-                if ch.isupper():
-                    self.romaji.add_letter(ch)
-                else:
-                    self.romaji.feed(ch)
+                self.type_char(ch)
                 self.schedule_prefetch()
+
+    def type_char(self, ch):
+        """打った文字を入力に足す。大文字で英字の語に入り、英字の語の間は打ったまま(半角)入れる。"""
+        if ch.isupper() and ch.isalpha():
+            self.english = True
+        if self.english:
+            self.romaji.add_letter(ch)
+        else:
+            self.romaji.feed(ch)
 
     @staticmethod
     def char_of(vk, mods, explicit_ch=None):

@@ -76,6 +76,8 @@ _KEYVAL_TO_VK = {
     IBus.KEY_Muhenkan: 0xF3,
     IBus.KEY_Eisu_toggle: 0xF3,
     IBus.KEY_Delete: 0x2E,
+    IBus.KEY_Shift_L: 0x10,  # Shift のタップ(英字の語の終わり・切り替え)を見るため。アプリには渡す
+    IBus.KEY_Shift_R: 0x10,
 }
 
 
@@ -434,6 +436,8 @@ class ExnerIBusEngine(IBus.Engine):
         resp = self.core.request(self.client_id, f"KEY\t{vk}\t{mods}\t{doc}\t{escape(ch)}")
         if resp is None:  # 常駐プロセスが動かない: キーはアプリにそのまま渡す
             return False
+        if vk == 0x10:
+            return False  # Shift は知らせるだけ(入力中の表示は変わらない)。アプリにも渡す
         eat = self._apply(resp)
         if self.core.polls:
             self._start_poll()
