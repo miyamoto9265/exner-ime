@@ -158,6 +158,12 @@ struct UpdatePayload: Decodable {
     let version: String?
 }
 
+/// NEW_WORD の返事(自動ユーザー辞書登録で覚えたばかりの語。無ければ null)
+struct NewWordPayload: Decodable {
+    let reading: String
+    let word: String
+}
+
 struct AnyDecodable: Decodable {
     let stringValue: String?
     let intValue: Int?
@@ -391,6 +397,170 @@ final class CandidatePanel: NSPanel {
     }
 }
 
+// MARK: - 自動ユーザー辞書登録の知らせ (Windows の ui.WordFlash と同じ形・動き)
+
+/// 「胎脂(たいし) 自動登録」の板。輪から波紋とロゴの色の粒が散る。経過時間 ms に合わせて描くだけ
+final class WordFlashView: NSView {
+    static let height: CGFloat = 32, radius: CGFloat = 10, padL: CGFloat = 8, ring: CGFloat = 18
+    static let gap: CGFloat = 8, padR: CGFloat = 13, margin: CGFloat = 18
+    static let maxWord = 16  // これより長い語は切って「…」
+    private static let burst: (Double, Double) = (40, 620)  // 粒が散る始めと終わり(ミリ秒)
+    /// ロゴのグラデーション (ui.BRAND と同じ)
+    private static let brand: [NSColor] = [0x90BC3D, 0x69C13C, 0x40C05B, 0x3FBA7C, 0x3EB48E, 0x3CAE99, 0x3AA8A0, 0x38A3A7, 0x379DAD]
+        .map { (hex: UInt32) -> NSColor in
+            NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+                    blue: CGFloat(hex & 0xff) / 255, alpha: 1)
+        }
+
+    var ms: Double = 0 { didSet { needsDisplay = true } }
+    var sparkles = true
+    private let text: NSAttributedString
+
+    init(word: String, reading: String) {
+        let w = word.count > Self.maxWord ? String(word.prefix(Self.maxWord - 1)) + "…" : word
+        let r = reading.count > Self.maxWord ? String(reading.prefix(Self.maxWord - 1)) + "…" : reading
+        let s = NSMutableAttributedString()
+        s.append(NSAttributedString(string: w, attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: .bold), .foregroundColor: CandColors.text]))
+        s.append(NSAttributedString(string: "(\(r))", attributes: [
+            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: CandColors.subtle]))
+        s.append(NSAttributedString(string: "   ", attributes: [.font: NSFont.systemFont(ofSize: 11)]))
+        s.append(NSAttributedString(string: "自動登録", attributes: [
+            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: CandColors.subtle]))
+        text = s
+        let width = Self.padL + Self.ring + Self.gap + ceil(s.size().width) + Self.padR
+        super.init(frame: NSRect(x: 0, y: 0, width: width + 2 * Self.margin, height: Self.height + 2 * Self.margin))
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let board = bounds.insetBy(dx: Self.margin, dy: Self.margin)
+        let grad = NSGradient(colors: Self.brand)
+        // 縁はロゴのグラデーション、中は候補の窓と同じ地の色(ダークモードでは暗い)
+        grad?.draw(in: NSBezierPath(roundedRect: board, xRadius: Self.radius, yRadius: Self.radius), angle: 0)
+        CandColors.background.withAlphaComponent(1).setFill()
+        NSBezierPath(roundedRect: board.insetBy(dx: 1.5, dy: 1.5), xRadius: Self.radius - 1.5, yRadius: Self.radius - 1.5).fill()
+
+        let ro = Self.ring / 2, ri = ro * 20 / 30  // ロゴの輪と同じ太さの比
+        let c = NSPoint(x: board.minX + Self.padL + ro, y: board.midY)
+        let t = (ms - Self.burst.0) / (Self.burst.1 - Self.burst.0)
+        if sparkles, t > 0, t < 0.75 {  // 波紋: 輪の大きさから広がりながら細くなる
+            let u = CGFloat(t / 0.75)
+            let r = ro * (1 + 1.1 * (1 - (1 - u) * (1 - u)))
+            let p = NSBezierPath(ovalIn: NSRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r))
+            p.lineWidth = max(0.5, 2.6 * (1 - u))
+            Self.brand[4].setStroke()
+            p.stroke()
+        }
+        let logo = NSBezierPath(ovalIn: NSRect(x: c.x - ro, y: c.y - ro, width: 2 * ro, height: 2 * ro))
+        logo.append(NSBezierPath(ovalIn: NSRect(x: c.x - ri, y: c.y - ri, width: 2 * ri, height: 2 * ri)))
+        logo.windingRule = .evenOdd
+        grad?.draw(in: logo, angle: -45)
+        if sparkles, t > 0, t < 1 { drawSparks(c, ro, CGFloat(t)) }
+        let size = text.size()
+        text.draw(at: NSPoint(x: board.minX + Self.padL + Self.ring + Self.gap, y: board.midY - size.height / 2))
+    }
+
+    /// まわりに散る粒 10 個 (4 つ角の星とまるを交互に、ロゴの色を順に)
+    private func drawSparks(_ c: NSPoint, _ ro: CGFloat, _ t: CGFloat) {
+        for i in 0..<10 {
+            let star = i % 2 == 0
+            let a = 2 * CGFloat.pi * CGFloat(i) / 10 + (star ? 0 : 0.3)
+            let dist: CGFloat = (star ? 24 : 16) * (cos(a) > 0.3 ? 0.55 : 1)  // 右は字に重なるので短く
+            let d = ro + dist * (1 - pow(1 - t, 3))
+            let p = NSPoint(x: c.x + cos(a) * d, y: c.y + sin(a) * d)
+            Self.brand[min(8, i * 8 / 9)].setFill()
+            if star {  // 少し回りながら縮む
+                let r = 4.6 * pow(1 - t, 0.8)
+                let path = NSBezierPath()
+                for j in 0..<8 {
+                    let b = -1.2 * t + CGFloat(j) * .pi / 4
+                    let rr = j % 2 == 0 ? r : r * 0.32
+                    let q = NSPoint(x: p.x + rr * cos(b), y: p.y + rr * sin(b))
+                    if j == 0 { path.move(to: q) } else { path.line(to: q) }
+                }
+                path.close()
+                path.fill()
+            } else {
+                let r = 2.2 * pow(1 - t, 0.7)
+                NSBezierPath(ovalIn: NSRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r)).fill()
+            }
+        }
+    }
+}
+
+/// 入力位置のそばに約 2 秒出す窓。フォーカスを奪わず、マウスは素通し
+final class WordFlashPanel: NSPanel {
+    static let shared = WordFlashPanel()
+    private static let showMS = 180.0, holdMS = 2000.0, fadeMS = 320.0
+    private static let lift: CGFloat = 6
+    private var timer: Timer?
+    private var started: TimeInterval = 0
+    private var origin = NSPoint.zero
+
+    private init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 200, height: 68),
+                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        isFloatingPanel = true
+        level = .popUpMenu
+        isOpaque = false
+        hasShadow = false
+        backgroundColor = .clear
+        ignoresMouseEvents = true
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
+    }
+
+    func show(word: String, reading: String, caretRect: NSRect) {
+        timer?.invalidate()
+        appearance = NSApp.effectiveAppearance
+        let view = WordFlashView(word: word, reading: reading)
+        let calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion  // 「視差効果を減らす」なら粒と動きを出さない
+        view.sparkles = !calm
+        let m = WordFlashView.margin, size = view.frame.size  // contentView に入れると窓の大きさ(200×68)に縮むので先に取る
+        contentView = view
+        // 入力中の行のすぐ下、板の左端を入力位置にそろえる。入らないとき・候補の窓が出ているときは行の上
+        var x = caretRect.minX - m
+        var y = caretRect.minY - 6 - size.height + m
+        let above = caretRect.maxY + 6 - m
+        if CandidatePanel.shared.isVisible { y = above }
+        let screen = NSScreen.screens.first(where: { $0.frame.contains(caretRect.origin) }) ?? NSScreen.main
+        if let area = screen?.visibleFrame {
+            x = max(area.minX - m, min(x, area.maxX - size.width + m))
+            if y + m < area.minY { y = above }
+            y = min(y, area.maxY - size.height + m)
+        }
+        origin = NSPoint(x: x, y: y)
+        started = ProcessInfo.processInfo.systemUptime
+        alphaValue = 0
+        setFrame(NSRect(origin: NSPoint(x: x, y: calm ? y : y - Self.lift), size: size), display: true)
+        orderFrontRegardless()
+        let t = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in self?.step(view, calm) }
+        RunLoop.main.add(t, forMode: .common)
+        timer = t
+    }
+
+    private func step(_ view: WordFlashView, _ calm: Bool) {
+        let ms = (ProcessInfo.processInfo.systemUptime - started) * 1000
+        if ms >= Self.showMS + Self.holdMS + Self.fadeMS {
+            timer?.invalidate()
+            timer = nil
+            orderOut(nil)
+            return
+        }
+        if ms < Self.showMS {  // 下から浮き上がりながら現れる
+            let f = 1 - pow(1 - ms / Self.showMS, 3)
+            alphaValue = CGFloat(f)
+            if !calm { setFrameOrigin(NSPoint(x: origin.x, y: origin.y - Self.lift * CGFloat(1 - f))) }
+        } else if ms > Self.showMS + Self.holdMS {
+            alphaValue = CGFloat(1 - (ms - Self.showMS - Self.holdMS) / Self.fadeMS)
+        } else if alphaValue < 1 {
+            alphaValue = 1
+            setFrameOrigin(origin)
+        }
+        if ms < 700 { view.ms = ms }  // 粒が消えたあとは描き直さない
+    }
+}
+
 // MARK: - InputMethodKit コントローラー
 
 private func escapeTSV(_ s: String) -> String {
@@ -423,6 +593,7 @@ final class ExnerInputController: IMKInputController {
     private lazy var clientID: String = "mac:\(ObjectIdentifier(self).hashValue)"
     private var composing = false
     private var pollGen: UInt64 = 0
+    private var lastCaretRect: NSRect?  // 最後に入力中だった場所 (自動登録の知らせを出す位置)
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
@@ -433,6 +604,7 @@ final class ExnerInputController: IMKInputController {
         _ = EngineSocket.shared.request(clientID: clientID, line: "FOCUS")
         composing = false
         CandidatePanel.shared.hidePanel()
+        showNewWord()  // 別の入力欄・アプリへ移ったところで組み立てが終わり、語を覚えることがある
         super.deactivateServer(sender)
     }
 
@@ -441,10 +613,11 @@ final class ExnerInputController: IMKInputController {
         _ = EngineSocket.shared.request(clientID: clientID, line: "ENDED")
         composing = false
         CandidatePanel.shared.hidePanel()
+        showNewWord()  // クリックなどで入力が打ち切られたところで組み立てが終わり、語を覚えることがある
         super.commitComposition(sender)
     }
 
-    // メニューバーの入力メニュー項目(モデル確認・AI 切り替え・ライブ変換切り替え・設定フォルダー)
+    // メニューバーの入力メニュー項目(AI 切り替え・ライブ変換切り替え・ユーザー辞書・設定フォルダー)
     override func menu() -> NSMenu! {
         let m = NSMenu(title: "Exner IME")
         var aiOn = true
@@ -467,6 +640,9 @@ final class ExnerInputController: IMKInputController {
         m.addItem(liveItem)
 
         m.addItem(.separator())
+        let dictItem = NSMenuItem(title: "ユーザー辞書…", action: #selector(openDictionary(_:)), keyEquivalent: "")
+        dictItem.target = self
+        m.addItem(dictItem)
         let openItem = NSMenuItem(title: "モデル・設定フォルダーを開く…", action: #selector(openSupportDir(_:)), keyEquivalent: "")
         openItem.target = self
         m.addItem(openItem)
@@ -532,6 +708,16 @@ final class ExnerInputController: IMKInputController {
         var c = URLComponents(string: "https://exner.jp/feedback")!
         c.queryItems = [URLQueryItem(name: "v", value: ver), URLQueryItem(name: "os", value: "mac")]
         if let url = c.url { NSWorkspace.shared.open(url) }
+    }
+
+    /// ユーザー辞書の窓 (同梱の ExnerDictionary.app)。入力方式のプロセスの窓では日本語を打てないので別のアプリで開く。
+    /// もう開いていれば前に出るだけ
+    @objc func openDictionary(_ sender: Any?) {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("ExnerDictionary.app"),
+              FileManager.default.fileExists(atPath: url.path) else { return }
+        let conf = NSWorkspace.OpenConfiguration()
+        conf.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: conf, completionHandler: nil)
     }
 
     @objc func openSupportDir(_ sender: Any?) {
@@ -604,7 +790,43 @@ final class ExnerInputController: IMKInputController {
         return client.attributedSubstring(from: range)?.string ?? ""
     }
 
+    override func recognizedEvents(_ sender: Any!) -> Int {
+        // Shift だけを押したこと(flagsChanged)も受け取る。英字の語を終える Shift のタップに使う
+        return Int(NSEvent.EventTypeMask.keyDown.rawValue | NSEvent.EventTypeMask.flagsChanged.rawValue)
+    }
+
+    /// OS のパスワードの窓。下線つきの入力中の文字を扱えず、置くと同じ文字が 2 回入った(1234 → 11223344)ので、
+    /// 日本語入力がオンでもキーに手を出さず、そのまま渡す。
+    private static let passwordClients: Set<String> = [
+        "com.apple.SecurityAgent", "com.apple.loginwindow", "com.apple.LocalAuthentication.UIAgent",
+    ]
+    /// パスワード欄でなくても secure input をオンにするアプリ(「セキュアキーボード入力」)。ふつうに日本語を打てるようにしておく
+    private static let terminals: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
+        "com.github.wez.wezterm", "org.alacritty", "dev.warp.Warp-Stable",
+    ]
+
+    /// 打っている先がパスワード欄か。アプリの中や Web のパスワード欄では、そのアプリ自身が secure input をオンにする。
+    /// ほかのアプリがオンにしたままのこともあるので、オンにしているのが打っている相手のときだけパスワード欄とみなす
+    private static func isPasswordField(_ sender: Any!) -> Bool {
+        guard let id = (sender as? IMKTextInput)?.bundleIdentifier() else { return false }
+        if passwordClients.contains(id) { return true }
+        guard IsSecureEventInputEnabled(), !terminals.contains(id),
+              let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+              let pid = (session["kCGSSessionSecureInputPID"] as? NSNumber)?.int32Value,
+              let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return false }
+        return owner == id
+    }
+
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
+        if Self.isPasswordField(sender) { return false }
+        if let event = event, event.type == .flagsChanged {
+            // 左右の Shift(56・60)が押されたときだけ知らせる。表示は変わらないので返事は使わず、アプリにも渡す
+            if (event.keyCode == 56 || event.keyCode == 60) && event.modifierFlags.contains(.shift) {
+                _ = EngineSocket.shared.request(clientID: clientID, line: "KEY\t16\t1\t\t")
+            }
+            return false
+        }
         guard let event = event, event.type == .keyDown,
               let client = sender as? IMKTextInput,
               let mapped = mapKey(event) else {
@@ -631,7 +853,29 @@ final class ExnerInputController: IMKInputController {
         guard let resp = EngineSocket.shared.request(clientID: clientID, line: cmd) else {
             return false
         }
-        return applyResponse(resp, client: client, gen: gen)
+        let eat = applyResponse(resp, client: client, gen: gen)
+        showNewWord()
+        // 組み立てた語は、確定や BackSpace のあと手が止まったところ(0.25〜0.5 秒)で登録されるので、そのころにもう一度聞く
+        if !composing && (eat || mapped.vk == 0x08) {
+            for wait in [0.3, 0.4, 0.55, 0.8] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                    guard let self = self, self.pollGen == gen else { return }
+                    self.showNewWord()
+                }
+            }
+        }
+        return eat
+    }
+
+    /// 自動ユーザー辞書登録で語を覚えたばかりなら、入力位置のそばに知らせを出す
+    private func showNewWord() {
+        guard let raw = EngineSocket.shared.request(clientID: clientID, line: "NEW_WORD"), raw != "null",
+              let data = raw.data(using: .utf8),
+              let w = try? JSONDecoder().decode(NewWordPayload.self, from: data) else { return }
+        // 出たかどうかをあとで調べられるように、場所だけをシステムのログに残す(語は書かない)
+        NSLog("ExnerIME: word notice at %@", lastCaretRect.map { NSStringFromRect($0) } ?? "none")
+        guard let rect = lastCaretRect else { return }
+        WordFlashPanel.shared.show(word: w.word, reading: w.reading, caretRect: rect)
     }
 
     private func decodeView(_ raw: String?) -> ViewPayload? {
@@ -709,6 +953,7 @@ final class ExnerInputController: IMKInputController {
             if rect.origin == .zero {
                 rect = NSRect(x: 200, y: 200, width: 1, height: 18)
             }
+            lastCaretRect = rect
             CandidatePanel.shared.render(view: view, caretRect: rect)
 
             // キーの返事と変換結果の到着が行き違うことがあるので、待ちが無くても 1 回は取りに行く

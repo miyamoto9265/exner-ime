@@ -1,14 +1,16 @@
-"""画面: 候補ウィンドウ、オン/オフの表示、設定画面。"""
+"""画面: 候補ウィンドウ、オン/オフの表示、自動登録の知らせ、設定画面。"""
+import math
 import re
+import time
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import filedialog, ttk
 
-from . import APP_NAME, __version__, dictio, exner_lm, feedback, win32
+from . import APP_NAME, __version__, color_emoji, dictio, exner_lm, feedback, win32
 from .config import resource_path
 
 FONT = "Yu Gothic UI"
-EMOJI_FONT = "Segoe UI Emoji"  # Yu Gothic UI には絵文字が無く、□ になる(tkinter は白黒で描く)
+EMOJI_FONT = "Segoe UI Emoji"  # Yu Gothic UI には絵文字が無く、□ になる(tkinter は白黒で描くので color_emoji で画像にする)
 NUM_FONT = "Segoe UI"
 INK, SUBTLE, LINE, ACCENT, SELECT_BG = "#16181d", "#8a9099", "#e4e7ea", "#3eb48e", "#e7f6ef"
 # ロゴのグラデーション(OKLCH の規則で導いた萌黄→青竹→浅葱、9 色)
@@ -149,6 +151,21 @@ class CandidateWindow:
             self.images[(key, w, h)] = tk.PhotoImage(data=make(w, h))
         return self.images[(key, w, h)]
 
+    @staticmethod
+    def is_emoji(cand):
+        return any(ord(ch) >= 0x1F000 or 0x2600 <= ord(ch) <= 0x27BF or ch == "\ufe0f" for ch in cand)
+
+    def emoji_image(self, cand):
+        """カラーの絵文字の画像(PhotoImage)。描けないときは None。"""
+        size = self.px(13)
+        key = ("emoji", cand, size)
+        if key not in self.images:
+            got = color_emoji.render(cand, size, EMOJI_FONT)
+            if len([k for k in self.images if k[0] == "emoji"]) > 400:  # 頁をめくり続けても増えすぎないように
+                self.images = {k: v for k, v in self.images.items() if k[0] != "emoji"}
+            self.images[key] = tk.PhotoImage(data=got[2]) if got else None
+        return self.images[key]
+
     def selected_row(self, w, h):
         s, sel = self.s, _rgb(SELECT_BG)
         bar_w, top, bottom = 3 * s, h * 0.1, h * 0.9
@@ -223,9 +240,11 @@ class CandidateWindow:
         small = tkfont.Font(root=self.root, font=F["small"]).measure
         x_text = self.MARGIN + self.INSET + self.NUM_W + self.GAP
         self.text_x = P(x_text)
+        # 絵文字はカラーの画像にして置く(描けなければ白黒の文字のまま)
+        pics = {cand: self.emoji_image(cand) for _, cand, _, _, _ in cands if self.is_emoji(cand)}
         # 幅は 104。長い候補や説明があるときだけ広げる
-        need = max([0] + [measure(cand) + (P(14) if ai else 0) + (small(desc) + P(12) if desc else 0)
-                          for _, cand, _, ai, desc in cands])
+        need = max([0] + [(pics[cand].width() if pics.get(cand) else measure(cand)) + (P(14) if ai else 0)
+                          + (small(desc) + P(12) if desc else 0) for _, cand, _, ai, desc in cands])
         w = max(P(self.W), P(x_text) + need + P(self.RIGHT + self.MARGIN))
         rh, y = P(self.ROW), P(self.PAD_TOP)
         for n, cand, selected, ai_pick, desc in cands:
@@ -235,8 +254,11 @@ class CandidateWindow:
                 c.create_image(P(self.MARGIN), y, anchor="nw", image=self.image("sel", rw, rh, self.selected_row))
             c.create_text(P(self.MARGIN + self.INSET + self.NUM_W / 2), mid, text=str(n), font=F["num"],
                           fill=ACCENT if selected else SUBTLE)
-            emoji = any(ord(ch) >= 0x1F000 or 0x2600 <= ord(ch) <= 0x27BF or ch == "\ufe0f" for ch in cand)
-            c.create_text(P(x_text), mid, text=cand, anchor="w", font=F["emoji" if emoji else "text"], fill=INK)
+            if pics.get(cand):
+                c.create_image(P(x_text) - 1, mid, anchor="w", image=pics[cand])  # 画像の左に 1px の余白がある
+            else:
+                c.create_text(P(x_text), mid, text=cand, anchor="w", font=F["emoji" if cand in pics else "text"],
+                              fill=INK)
             right = w - P(self.MARGIN + self.RIGHT)
             if ai_pick:  # Exner LM が上に上げた候補: 行の右端、上下のまん中に緑の小さな点
                 r = self.s * 2
@@ -345,6 +367,205 @@ class ModeFlash:
         self.timer = self.root.after(700, lambda: win32.hide(self.hwnd))
 
 
+class WordFlash:
+    """自動ユーザー辞書登録で語を覚えたとき、入力位置のそばに「胎脂(たいし)   自動登録」を出す。
+    語は太字、読みと「自動登録」は小さい灰色(2026-12-23 ユーザー決定、macOS の知らせと同じ文と見た目)。
+
+    白い角丸の板にロゴのグラデーションの細い縁(オン/オフの「あ」と同じ作り)、左にロゴの輪。
+    出るときに輪からロゴの色の粒が散り、板は下から少し浮き上がって現れ、約 2 秒で薄れて消える。
+    マウスは素通しで、打っている手は止めない。寸法は 100% のときの画素(画面の拡大率を掛ける)。
+    """
+
+    KEY = ModeFlash.KEY  # 透明にする色
+    H, R, PAD_L, RING, GAP, PAD_R, MARGIN = 32, 10, 8, 18, 8, 13, 16  # 板の高さ・角・余白・輪・間・右の余白・粒の余白
+    SHOW, HOLD, FADE, FRAME = 180, 2000, 320, 16  # 現れる・出しておく・薄れる時間(ミリ秒)、1 コマの間隔
+    BURST = (40, 620)  # 粒が散る始めと終わり(ミリ秒)
+    MAX_WORD = 16  # これより長い語は切って「…」
+
+    def __init__(self, root):
+        self.root = root
+        self.win = tk.Toplevel(root, bg=self.KEY)
+        self.hwnd = win32.make_floating(self.win, rounded=False)  # 透明な余白の縁に Windows 11 の枠が出ていた
+        try:
+            self.win.attributes("-transparentcolor", self.KEY)
+        except tk.TclError:
+            pass
+        self.canvas = tk.Canvas(self.win, bg=self.KEY, highlightthickness=0, bd=0)
+        self.canvas.pack()
+        self.s, self.cache, self.timer = None, {}, None
+        self.set_scale(root.winfo_fpixels("1i") / 96)
+
+    def px(self, v):
+        return max(1, int(round(v * self.s)))
+
+    def set_scale(self, s):
+        self.s = s
+        self.fonts = {"word": (FONT, -self.px(13), "bold"), "read": (FONT, -self.px(11))}
+
+    def board(self, w, h):
+        """板の画像(粒の余白を含む窓全体)。外は透明色、外の縁はにじませない(透明色が混ざるため)。"""
+        key = (w, h, self.s)
+        if key in self.cache:
+            return self.cache[key]
+        s, m = self.s, self.px(self.MARGIN)
+        x0, y0, x1, y1 = m, m, w - m, h - m
+        bw = max(1.0, 1.5 * s)
+        outer = _in_round_rect(x0, y0, x1, y1, self.R * s)
+        inner = _in_round_rect(x0 + bw, y0 + bw, x1 - bw, y1 - bw, max(0.0, self.R * s - bw))
+        cx, cy = x0 + self.PAD_L * s + self.RING * s / 2, (y0 + y1) / 2
+        ro, ri = self.RING * s / 2, self.RING * s / 2 * 20 / 30  # ロゴの輪と同じ太さの比
+
+        def ring(x, y):
+            d = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
+            return ri <= d <= ro
+
+        def color(x, y):
+            if not inner(x, y):
+                return _brand_at((x - x0) / max(1.0, x1 - x0))
+            if ring(x, y):
+                return _brand_at((x - cx + ro + y - cy + ro) / (4 * ro))
+            return (255, 255, 255)
+
+        def which(x, y):
+            return 0 if not inner(x, y) else (1 if ring(x, y) else 2)
+        k, keyc = 4, _rgb(self.KEY)
+        offs = [(i + 0.5) / k for i in range(k)]
+
+        def pixel(x, y):
+            if not outer(x + 0.5, y + 0.5):
+                return keyc
+            if which(x, y) == which(x + 1, y) == which(x, y + 1) == which(x + 1, y + 1) == 2:
+                return (255, 255, 255)
+            acc = [0.0, 0.0, 0.0]
+            for dy in offs:
+                for dx in offs:
+                    col = color(x + dx, y + dy)
+                    for i in range(3):
+                        acc[i] += col[i]
+            return [v / (k * k) for v in acc]
+        # 外の余白は透明色だけなので、板の上下の帯の外は 1 行で済む(_png の band は使えない: 縁の色が横に変わる)
+        img = tk.PhotoImage(data=_png(w, h, pixel))
+        if len(self.cache) > 16:
+            self.cache.pop(next(iter(self.cache)))
+        self.cache[key] = img
+        return img
+
+    def show(self, word, reading, rect=None):
+        if rect:
+            x, top, h = rect[0], rect[1], rect[3] - rect[1]
+        else:
+            x, top, h = win32.caret_rect()
+        area, scale = win32.monitor_at(x, top + h)
+        if scale and abs(scale - self.s) > 1e-3:
+            self.set_scale(scale)
+        if len(word) > self.MAX_WORD:
+            word = word[:self.MAX_WORD - 1] + "…"
+        if len(reading) > self.MAX_WORD:
+            reading = reading[:self.MAX_WORD - 1] + "…"
+        parts = [(word, "word", INK), (f"({reading})", "read", SUBTLE), ("   自動登録", "read", SUBTLE)]  # macOS と同じ
+        widths = [tkfont.Font(root=self.root, font=self.fonts[f]).measure(t) for t, f, _ in parts]
+        s, m = self.s, self.px(self.MARGIN)
+        bh = self.px(self.H)
+        tx = self.px(self.PAD_L + self.RING + self.GAP)
+        bwid = tx + sum(widths) + self.px(self.PAD_R)
+        bwid += (-bwid) % self.px(4)  # 幅を 4 の倍数にそろえて、作った板を使い回しやすくする
+        w, wh = bwid + 2 * m, bh + 2 * m
+        c = self.canvas
+        c.delete("all")
+        c.config(width=w, height=wh)
+        c.create_image(0, 0, anchor="nw", image=self.board(w, wh))
+        cy = m + bh / 2
+        cx = m + self.PAD_L * s + self.RING * s / 2
+        self.center = (cx, cy)
+        # 輪から広がる波紋(ロゴの青竹色)と、まわりに散る粒 10 個(星とまるを交互に、ロゴの 9 色を順に)
+        self.pulse = c.create_oval(cx, cy, cx, cy, outline=BRAND[4], width=0)
+        self.sparks = []
+        for i in range(10):
+            a = 2 * math.pi * (i / 10) + (0.3 if i % 2 else 0.0)
+            dist = (16 if i % 2 else 24) * s * (0.55 if math.cos(a) > 0.3 else 1.0)  # 右は字に重なるので短く
+            col = "#{:02x}{:02x}{:02x}".format(*(int(v) for v in _brand_at(i / 9)))
+            item = (c.create_polygon(cx, cy, cx, cy, fill=col, outline="") if i % 2 == 0
+                    else c.create_oval(cx, cy, cx, cy, fill=col, width=0))
+            self.sparks.append((item, i % 2 == 0, math.cos(a), math.sin(a), dist))
+        tx += m
+        for (t, f, col), tw in zip(parts, widths):
+            c.create_text(tx, cy, text=t, font=self.fonts[f], fill=col, anchor="w")
+            tx += tw
+        # 置く場所: 入力中の行のすぐ下、板の左端を入力位置にそろえる。入らなければ行の上
+        self.win.update_idletasks()
+        px, py = x - m, top + h + 6 - m
+        if area:
+            px = min(max(area[0] - m, px), area[2] - w + m)
+            if py + wh - m > area[3]:
+                py = max(area[1] - m, top - wh + m - 6)
+        self.pos, self.size = (px, py), (w, wh)
+        self.lift = self.px(6)
+        self.set_alpha(0.0)
+        self.win.geometry(f"{w}x{wh}+{px}+{py + self.lift}")
+        win32.place(self.hwnd, px, py + self.lift, w, wh)
+        if self.timer:
+            self.root.after_cancel(self.timer)
+        self.t0 = time.monotonic()
+        self.step()
+
+    def set_alpha(self, a):
+        try:
+            self.win.attributes("-alpha", max(0.0, min(0.99, a)))
+        except tk.TclError:
+            pass
+
+    def step(self):
+        ms = (time.monotonic() - self.t0) * 1000
+        px, py = self.pos
+        w, wh = self.size
+        end = self.SHOW + self.HOLD + self.FADE
+        if ms >= end:
+            self.timer = None
+            win32.hide(self.hwnd)
+            return
+        if ms < self.SHOW:  # 下から浮き上がりながら現れる
+            f = 1 - (1 - ms / self.SHOW) ** 3
+            self.set_alpha(f)
+            dy = int(round(self.lift * (1 - f)))
+            win32.place(self.hwnd, px, py + dy, w, wh)
+        elif ms < self.SHOW + self.FRAME * 2:
+            self.set_alpha(1.0)
+            win32.place(self.hwnd, px, py, w, wh)
+        elif ms > self.SHOW + self.HOLD:  # 薄れて消える
+            self.set_alpha(1 - (ms - self.SHOW - self.HOLD) / self.FADE)
+        b0, b1 = self.BURST
+        cx, cy = self.center
+        ring = self.RING * self.s / 2
+        t = (ms - b0) / (b1 - b0)
+        if 0 < t < 0.75:  # 波紋: 輪の大きさから 2 倍まで広がりながら細くなる
+            u = t / 0.75
+            r = ring * (1 + 1.1 * (1 - (1 - u) ** 2))
+            self.canvas.coords(self.pulse, cx - r, cy - r, cx + r, cy + r)
+            self.canvas.itemconfigure(self.pulse, width=max(1.0, 2.6 * self.s * (1 - u)), state="normal")
+        else:
+            self.canvas.itemconfigure(self.pulse, state="hidden")
+        for item, star, dx, dy, dist in self.sparks:
+            if not 0 < t < 1:
+                self.canvas.itemconfigure(item, state="hidden")
+                continue
+            d = ring + dist * (1 - (1 - t) ** 3)
+            x, y = cx + dx * d, cy + dy * d
+            if star:  # 4 つ角の星。少し回りながら縮む
+                r = 4.6 * self.s * (1 - t) ** 0.8
+                spin = 1.2 * t
+                pts = []
+                for j in range(8):
+                    a = spin + j * math.pi / 4
+                    rr = r if j % 2 == 0 else r * 0.32
+                    pts += [x + rr * math.cos(a), y + rr * math.sin(a)]
+                self.canvas.coords(item, *pts)
+            else:
+                r = 2.2 * self.s * (1 - t) ** 0.7
+                self.canvas.coords(item, x - r, y - r, x + r, y + r)
+            self.canvas.itemconfigure(item, state="normal")
+        self.timer = self.root.after(self.FRAME, self.step)
+
+
 def engine_status():
     """いま使っている変換モデルの説明(設定画面に出す)。"""
     model = exner_lm.get()
@@ -402,6 +623,7 @@ class SettingsWindow:
         self.rescale_job = None
         self.draw()
         self.win.update_idletasks()
+        win32.fix_frame_size(self.win, lambda: self.want)
         L, T, R, B = area
         w, h = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
         self.win.geometry(f"+{L + max(0, (R - L - w) // 2)}+{T + max(0, (B - T - h) // 3)}")
@@ -417,6 +639,7 @@ class SettingsWindow:
         return max(0.5, min(s, (R - L) * 0.95 / self.W, (B - T) * 0.9 / self.H))
 
     def size_canvases(self):
+        self.want = (self.P(self.NAV_W) + self.P(self.W - self.NAV_W), self.P(self.H))  # fix_frame_size に渡す中身の大きさ
         self.nav.config(width=self.P(self.NAV_W), height=self.P(self.H))
         self.body.config(width=self.P(self.W - self.NAV_W), height=self.P(self.H), yscrollincrement=self.P(24))
 
@@ -448,9 +671,9 @@ class SettingsWindow:
             self.draw()
             self.body.yview_moveto(top)
             self.win.update_idletasks()
-        # 注: Tk は外枠をメインのモニターの拡大率で計算するので、拡大率の違うモニターでは窓の右に数 px の余白が出る
-        # (175% の 4K がメインのとき 100% の 1080p で中身 760 に対し窓 768)。外から大きさを直すと Tk と取り合って
-        # 窓が広がり続けたので、直さない(余白は背景と同じ色)
+        # 注: Tk は外枠をメインのモニターの拡大率で計算するので、拡大率の違うモニターでは外枠が 8 px ほど大きくなり、
+        # ドラッグのたびに窓が広がり続けた(175% の 4K がメインのとき 100% の 1080p で)。win32.fix_frame_size で
+        # Windows に渡す大きさを、その窓の拡大率での外枠に直している
 
     # ---- 描く道具
     def P(self, v):

@@ -91,6 +91,15 @@ class SymbolsTest(unittest.TestCase):
     def arrange(self, reading, main):
         return symbols.extras(reading).arrange(main)
 
+    def test_color_emoji_comes_before_its_plain_symbol(self):
+        cands = self.arrange("はれ", ["晴れ", "はれ", "ハレ", "☀"])
+        self.assertIn("☀\ufe0f", cands[:4])
+        self.assertGreater(cands.index("☀"), cands.index("ハレ"))  # 白黒は後ろに残す
+        self.assertEqual(len(cands), len(set(cands)))
+        self.assertIn("☺\ufe0f", self.arrange("えがお", ["笑顔", "えがお", "エガオ"])[:4])
+        self.assertIn("♥", self.arrange("はーと", ["ハート", "はーと"])[:5])  # 文章で記号として使うものはそのまま
+        self.assertIn("©", self.arrange("ちょさくけん", ["著作権", "ちょさくけん"])[:4])
+
     def test_arrows_come_early(self):
         cands = self.arrange("ひだり", ["左", "ひだり", "ヒダリ", "日だり"])
         self.assertEqual(cands[:2], ["左", "←"])  # 1 位の「左」が「矢印(左)」の説明にある: 2 番目
@@ -334,10 +343,84 @@ class EngineTest(unittest.TestCase):
         self.app.key(0xF3)
         self.assertEqual((self.app.doc, self.app.comp), ("か", ""))
 
-    def test_ctrl_and_capitals_pass_through(self):
+    def test_ctrl_and_caps_lock_pass_through(self):
         self.assertFalse(self.app.key(ord("C"), engine_mod.CTRL))
-        self.assertFalse(self.app.key(ord("A"), engine_mod.SHIFT))  # 大文字はそのまま(半角)
+        self.assertFalse(self.app.key(ord("A"), engine_mod.CAPS))  # Caps Lock の大文字はそのまま
         self.assertFalse(self.app.key(0x61))  # テンキーの 1 もそのまま
+
+    def shift_tap(self):
+        self.app.key(0x10, engine_mod.SHIFT)  # Shift を押して、ほかのキーを押さずに離す
+
+    def test_word_started_with_capital_is_composed(self):
+        # 打ち始めの大文字も入力に入れ、続く小文字もかなにしない(Push)。Google 日本語入力と同じ
+        self.app.key(ord("P"), engine_mod.SHIFT)
+        self.app.type("ush")
+        self.assertEqual((self.app.doc, self.app.comp), ("", "Push"))
+        self.app.key(0x0D)
+        self.assertEqual((self.app.doc, self.app.comp), ("Push", ""))
+        self.app.type("ka")
+        self.assertEqual(self.app.comp, "か")
+
+    def test_shift_tap_ends_english_word(self):
+        self.app.key(ord("P"), engine_mod.SHIFT)
+        self.app.type("ush")
+        self.shift_tap()
+        self.app.type("shita")
+        self.assertEqual(self.app.comp, "Pushした")
+
+    def test_capital_inside_kana_starts_english_word(self):
+        # きのう のあとに Shift+P で始めた語は、続く小文字もローマ字にしない
+        self.app.type("kinou")
+        self.app.key(ord("P"), engine_mod.SHIFT)
+        self.app.type("ush")
+        self.assertEqual(self.app.comp, "きのうPush")
+        self.shift_tap()  # かなに戻る
+        self.app.type("shita")
+        self.assertEqual(self.app.comp, "きのうPushした")
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "きのうPushした")
+        self.app.type("ka")  # 確定したら次はかなから
+        self.assertEqual(self.app.comp, "か")
+
+    def test_shift_tap_in_kana_does_nothing(self):
+        self.app.type("kinou")
+        self.shift_tap()
+        self.app.type("no")
+        self.assertEqual(self.app.comp, "きのうの")
+
+    def test_lowercase_after_capitals_is_kana(self):
+        # 大文字を 2 つ以上続けたあとの小文字はかな(IMEの)。Google 日本語入力と同じ
+        for before in ("", "kinou"):
+            self.app.type(before)
+            for c in "IME":
+                self.app.key(ord(c), engine_mod.SHIFT)
+            self.app.type("no")
+            self.assertEqual(self.app.comp, "きのうIMEの" if before else "IMEの")
+            self.app.key(0x1B)
+
+    def test_inner_capital_keeps_english(self):
+        self.app.type("kinou")
+        for c in "GitHub":
+            self.app.key(ord(c.upper()), engine_mod.SHIFT if c.isupper() else 0)
+        self.assertEqual(self.app.comp, "きのうGitHub")
+
+    def test_shift_with_letter_is_not_a_tap(self):
+        self.app.type("kinou")
+        self.app.key(0x10, engine_mod.SHIFT)
+        self.app.key(ord("P"), engine_mod.SHIFT)  # Shift を押したまま P
+        self.app.type("ush")
+        self.assertEqual(self.app.comp, "きのうPush")
+
+    def test_english_word_converts_with_kana(self):
+        self.app.type("kinou")
+        self.app.key(ord("P"), engine_mod.SHIFT)
+        self.app.type("ush")
+        self.shift_tap()
+        self.app.type("shita")
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertIn("Push", self.app.comp)
+        self.assertNotIn("ぷ", self.app.comp)
 
     def test_capital_inside_kana_stays_half_width(self):
         self.app.type("tesuto")
@@ -545,6 +628,156 @@ class EngineTest(unittest.TestCase):
         self.app.key(0x0D)
         self.assertEqual(self.app.doc, "胎脂があ")
 
+    def test_assembled_word_is_registered_when_the_hands_stop(self):
+        # 胎脂 まで組み立てて手を止めたら、次の入力を待たずに登録して知らせる
+        seen = []
+        self.e.on_word = lambda r, w: seen.append((r, w))
+        for how in ("key", "test"):
+            self.e.user_words.data = {}
+            seen.clear()
+            self.convert_pick("taisi", "対し")
+            self.backspace(2, how)
+            self.convert_pick("taiji", "胎児")
+            self.backspace(1, how)
+            self.convert_pick("sibou", "脂肪")
+            time.sleep(engine_mod.READY_COMMIT + 0.2)  # 胎脂肪 で考えていても、まだ登録しない
+            self.assertEqual(seen, [])
+            self.backspace(1, how)
+            self.assertEqual(seen, [])
+            time.sleep(engine_mod.READY_BS + 0.2)
+            self.assertEqual(seen, [("たいし", "胎脂")])
+            self.app.type("ga")
+            self.app.key(0x0D)
+            self.app.type("a")
+            self.app.key(0x0D)
+            self.assertEqual(seen, [("たいし", "胎脂")])  # あとからもう一度は登録しない
+            self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
+    def test_assembled_word_is_registered_when_the_next_input_starts(self):
+        # 手を止めずに次を打ち始めたら、その最初のキーで登録して知らせる(次の確定まで待たない)
+        seen = []
+        self.e.on_word = lambda r, w: seen.append((r, w))
+        for how in ("key", "test"):
+            self.e.user_words.data = {}
+            seen.clear()
+            self.convert_pick("taisi", "対し")
+            self.backspace(2, how)
+            self.convert_pick("taiji", "胎児")
+            self.backspace(1, how)
+            self.convert_pick("sibou", "脂肪")
+            self.backspace(1, how)
+            self.assertEqual(seen, [])
+            self.app.type("g")
+            self.assertEqual(seen, [("たいし", "胎脂")])
+            self.app.type("a")
+            self.app.key(0x0D)
+            self.app.type("a")
+            self.app.key(0x0D)
+            self.assertEqual(seen, [("たいし", "胎脂")])
+            self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
+    def test_assembling_again_after_giving_up_halfway(self):
+        # 胎 まで作ってやめ、同じ場所でもう一度 たいし を消すところから始めても登録する
+        for again in (0x08, 0x1B, None):  # Space で変換して BackSpace・Esc で消す / 確定してから消す
+            with self.subTest(again=again):
+                self.e.user_words.data = {}
+                self.convert_pick("taisi", "対し")
+                self.backspace(2)
+                self.convert_pick("taiji", "胎児")
+                self.backspace(1)
+                if again is None:
+                    self.convert_pick("taisi", "対し")
+                    self.backspace(2)
+                else:
+                    self.app.type("taisi")
+                    self.app.key(0x20)
+                    self.app.wait()
+                    while self.e.composing():
+                        self.app.key(again)
+                self.convert_pick("taiji", "胎児")
+                self.backspace(1)
+                self.convert_pick("sibou", "脂肪")
+                self.backspace(1)
+                self.app.type("g")
+                self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+                self.app.key(0x1B)
+
+    def test_assembled_word_when_the_app_reports_text_late(self):
+        # カーソルの前の文章を何打鍵か遅れて渡してくるアプリ(macOS の Chrome など)でも登録する
+        for late in range(5):
+            for before in ("", "本文"):
+                with self.subTest(late=late, before=before):
+                    self.e.user_words.data = {}
+                    self.app.doc, docs = before, [before] * (late + 1)
+                    handle = self.e.handle
+
+                    def send(client, line):
+                        p = line.split("\t")
+                        if p[0] == "KEY":
+                            docs.append(self.app.doc)
+                            p[3] = engine_mod.escape(docs[-1 - late])
+                        return handle(client, "\t".join(p))
+                    self.e.handle = send
+                    try:
+                        self.assemble_tai_shi_only()
+                    finally:
+                        self.e.handle = handle
+                    self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
+    def test_moving_the_cursor_ends_the_assembly(self):
+        # 児 を消したあと、別の行へカーソルを動かして打った: 組み立てとはみなさない
+        self.app.doc = "一行目の文章です"
+        self.convert_pick("taisi", "対し")
+        self.backspace(2, "key")
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, "key")
+        self.app.doc = "まったく別の行に書いた文"
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        self.app.type("g")
+        self.app.key(0x1B)
+        self.assertEqual(self.e.user_words.lookup("たいし"), [])
+
+    def assemble_tai_shi_only(self):
+        self.convert_pick("taisi", "対し")
+        self.backspace(2, "key")
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, "key")
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        self.app.type("g")
+        self.app.key(0x1B)
+
+    def test_loose_reading_is_registered_early(self):
+        # 部品の読みが元の読みとずれる組み立て(し＋は で しよう)も、手が止まるか次を打ち始めたところで登録する
+        seen = []
+        self.e.on_word = lambda r, w: seen.append((r, w))
+        for paused in (True, False):
+            self.e.user_words.data = {}
+            seen.clear()
+            self.convert_pick("siyou", "使用")
+            self.backspace(2)
+            self.convert_pick("sikaku", "視覚")
+            self.backspace(1)
+            self.convert_pick("happa", "葉っぱ")
+            self.backspace(2)
+            self.assertEqual(seen, [])
+            if paused:
+                time.sleep(engine_mod.READY_BS + 0.2)
+                self.assertEqual(seen, [("しよう", "視葉")])
+                self.backspace(2)  # 組み立てた語を消して、出るか試す
+                self.app.type("siyou")
+            else:
+                self.app.type("s")
+                self.assertEqual(seen, [("しよう", "視葉")])
+                self.app.type("iyou")
+            self.app.key(0x20)
+            self.app.wait()
+            self.assertIn("視葉", self.e.segments[0].cands)
+            self.assertEqual(seen, [("しよう", "視葉")])
+            self.assertEqual(self.e.user_words.lookup("しよう"), [("視葉", 1)])  # 二重には数えない
+            self.app.key(0x0D)
+
     def test_assembled_word_is_registered(self):
         # たいし→対し を消す、胎児→胎、脂肪→脂 と組み立てると、たいし で 胎脂 が出る(1 回目は 2 番目)
         self.convert_pick("taisi", "対し")
@@ -617,6 +850,17 @@ class EngineTest(unittest.TestCase):
         self.e.settings["user_words_auto"] = False
         self.e.on_assembled("てすと", "手素")
         self.assertEqual(self.e.user_words.lookup("てすと"), [])
+
+    def test_assembled_word_notifies_once(self):
+        # 自動ユーザー辞書登録で新しい語を覚えたときだけ画面に知らせる(2 回目からは回数を足すだけ)
+        seen = []
+        self.e.on_word = lambda r, w: seen.append((r, w))
+        self.e.on_assembled("しよう", "視葉")
+        self.e.on_assembled("しよう", "視葉")
+        self.assertEqual(seen, [("しよう", "視葉")])
+        self.e.settings["user_words_auto"] = False
+        self.e.on_assembled("てすと", "手素")
+        self.assertEqual(seen, [("しよう", "視葉")])
 
     def test_assembled_after_partial_kana_rewrite(self):
         # たいし を変換 → かなに戻して「し」だけ消し、「たい」を残して「たいじ→胎児」にする操作でも「たいし」を覚える
@@ -923,6 +1167,60 @@ class LiveTest(unittest.TestCase):
         self.app.key(0x0D)
         self.assertEqual((self.app.doc, self.app.comp), ("テスト", ""))
         self.assertEqual(self.e.context, "テスト")
+
+    def erase(self, slow, vk=0x08):
+        """入力中の文字を全部消す。slow なら、1 字消すたびに次の変換が届くまで待つ。"""
+        for _ in range(20):
+            if not self.app.comp:
+                return
+            converting = self.e.segments is not None  # Space の変換からかなに戻っただけなら、次の変換は届かない
+            self.app.key(vk)
+            if slow and not converting and len(self.e.romaji.kana) >= engine_mod.LIVE_MIN_KANA:  # これより短いと変換は届かない
+                self.wait_live()
+        self.assertEqual(self.app.comp, "")
+
+    def assemble(self, how):
+        EngineTest.convert_pick(self, "taiji", "胎児")
+        EngineTest.backspace(self, 1, how)
+        EngineTest.convert_pick(self, "sibou", "脂肪")
+        EngineTest.backspace(self, 1, how)
+        self.app.type("g")  # 次を打ち始めたところで登録する
+        got = {r: self.e.user_words.lookup(r) for r in ("たいし", "たい", "たし", "たいい")}
+        self.app.key(0x1B)
+        return got
+
+    def test_assembled_word_after_erasing_live_text(self):
+        # 表示を見て消す速さ、Space で変換してから消すか、キーの届き方によらず、たいし で登録する
+        want = {"たいし": [("胎脂", 1)], "たい": [], "たし": [], "たいい": []}
+        for how in ("test", "key", "both"):
+            for slow in (False, True):
+                for start in ("live", "live-esc", "space", "space-esc"):
+                    with self.subTest(how=how, slow=slow, start=start):
+                        self.e.user_words.data = {}
+                        self.app.type("taisi")
+                        self.wait_live()
+                        if start.startswith("space"):
+                            self.app.key(0x20)
+                            self.app.wait()
+                        self.erase(slow, 0x1B if start.endswith("esc") else 0x08)
+                        self.assertEqual(self.assemble(how), want)
+
+    def test_assembled_word_after_retyping_in_one_input(self):
+        # 1 回の入力の中で打ち間違えて打ち直しても、組み立てた語に合う読みで登録する
+        want = {"たいし": [("胎脂", 1)], "たい": [], "たし": [], "たいい": []}
+        for first, second in (("tasi", "isi"), ("taii", "isi"), ("taisi", "si"), ("taisi", "ii")):
+            with self.subTest(first=first, second=second):
+                self.e.user_words.data = {}
+                self.app.type(first)
+                self.wait_live()
+                while self.e.romaji.kana != "た":
+                    self.app.key(0x08)
+                    if len(self.e.romaji.kana) >= engine_mod.LIVE_MIN_KANA:
+                        self.wait_live()
+                self.app.type(second)
+                self.wait_live()
+                self.erase(True)
+                self.assertEqual(self.assemble("key"), want)
 
     def test_enter_before_result_commits_converted(self):
         self.e.settings["live_delay_ms"] = 10_000  # ライブ変換が間に合わない

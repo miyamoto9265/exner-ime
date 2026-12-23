@@ -3,6 +3,7 @@
 APP="/Library/Input Methods/ExnerIME.app"
 pkill -f "$APP/Contents/MacOS/ExnerIME" >/dev/null 2>&1 || true
 pkill -f "exner.posix_ipc" >/dev/null 2>&1 || true
+pkill -f "ExnerDictionary.app/Contents/MacOS/ExnerDictionary" >/dev/null 2>&1 || true  # ユーザー辞書の窓も新しい版で開き直す
 USER_NAME="$(stat -f %Su /dev/console 2>/dev/null)"
 if [ -n "$USER_NAME" ] && [ "$USER_NAME" != "root" ]; then
   USER_ID="$(id -u "$USER_NAME")"

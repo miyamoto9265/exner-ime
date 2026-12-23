@@ -43,6 +43,21 @@ class IBusEngineTest(unittest.TestCase):
             kv = getattr(IBus, "KEY_" + ch)
             self.assertTrue(eng.do_process_key_event(kv, 0, IBus.ModifierType.SHIFT_MASK if shift else 0))
 
+    def test_password_field_is_left_alone(self):
+        eng = self.im.ExnerIBusEngine()
+        got = _capture(eng)
+        asked = []
+        real = eng.core.request
+        eng.core.request = lambda client, line: asked.append(line) or real(client, line)
+        for purpose in (IBus.InputPurpose.PASSWORD, IBus.InputPurpose.PIN):
+            eng.do_set_content_type(purpose, 0)
+            asked.clear()
+            for ch in "a1":
+                self.assertFalse(eng.do_process_key_event(getattr(IBus, "KEY_" + ch), 0, 0))
+            self.assertEqual((asked, got["commit"]), ([], []))
+            eng.do_set_content_type(IBus.InputPurpose.FREE_FORM, 0)
+        self.assertTrue(eng.do_process_key_event(IBus.KEY_a, 0, 0))
+
     def test_constants_match_engine(self):
         from exner import engine
         im = self.im
@@ -171,6 +186,24 @@ class IBusDaemonFrontendTest(unittest.TestCase):
         args = popen.call_args[0][0]
         self.assertEqual(args[0], "xdg-open")
         self.assertEqual(args[1], f"https://exner.jp/feedback?v={self.im.__version__}&os=linux")
+
+    def test_dictionary_menu_opens_window(self):
+        """入力メニューの「ユーザー辞書…」: 配布版は常駐プロセスのスクリプトの隣の exner-dict を、無ければこの Python で開く。"""
+        from unittest import mock
+        eng = self.im.ExnerIBusEngine()
+        _capture(eng)
+        self.assertEqual(eng.prop_dict.get_label().get_text(), "ユーザー辞書…")
+        with mock.patch.object(self.im.subprocess, "Popen") as popen:
+            eng.do_property_activate("exner.dict", IBus.PropState.UNCHECKED)
+        self.assertEqual(popen.call_args[0][0], [sys.executable, "-m", "exner.dict_window"])
+        with tempfile.TemporaryDirectory() as d:
+            side = os.path.join(d, "exner-dict")
+            with open(side, "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(side, 0o755)
+            with mock.patch.object(self.im.subprocess, "Popen") as popen:
+                self.im.open_dictionary(os.path.join(d, "exner-daemon"))
+            self.assertEqual(popen.call_args[0][0], [side])
 
     def test_update_menu_talks_to_daemon(self):
         calls = []

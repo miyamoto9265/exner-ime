@@ -76,6 +76,8 @@ _KEYVAL_TO_VK = {
     IBus.KEY_Muhenkan: 0xF3,
     IBus.KEY_Eisu_toggle: 0xF3,
     IBus.KEY_Delete: 0x2E,
+    IBus.KEY_Shift_L: 0x10,  # Shift のタップ(英字の語の終わり)を見るため。アプリには渡す
+    IBus.KEY_Shift_R: 0x10,
 }
 
 
@@ -259,6 +261,18 @@ def open_feedback():
         logging.exception("feedback page")
 
 
+def open_dictionary(daemon_launcher=None):
+    """ユーザー辞書の窓(exner.dict_window、GTK 3)を別のプロセスで開く。配布版は常駐プロセスを起こすスクリプトの
+    隣の exner-dict、無ければ(開発用の導入)この Python で。"""
+    side = os.path.join(os.path.dirname(daemon_launcher), "exner-dict") if daemon_launcher else ""
+    cmd = [side] if side and os.access(side, os.X_OK) else [sys.executable, "-m", "exner.dict_window"]
+    try:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except OSError:
+        logging.exception("dictionary window")
+
+
 class ExnerIBusEngine(IBus.Engine):
     __gtype_name__ = "ExnerIBusEngine"
     daemon_launcher = None  # main() で --daemon が渡されたら、常駐プロセスに頼む
@@ -272,6 +286,7 @@ class ExnerIBusEngine(IBus.Engine):
         else:
             self.core = LocalCore(push=self._on_async_push)
         self._poll_gen = 0
+        self.password = False  # いまの入力欄がパスワードや暗証番号の欄か
         self.lookup = IBus.LookupTable.new(PAGE_SIZE, 0, True, True)
         self.props = IBus.PropList()
         self._init_props()
@@ -310,6 +325,12 @@ class ExnerIBusEngine(IBus.Engine):
             True, True,
             IBus.PropState.CHECKED if info.get("live_conversion") else IBus.PropState.UNCHECKED, None,
         )
+        self.prop_dict = IBus.Property.new(
+            "exner.dict", IBus.PropType.NORMAL,
+            IBus.Text.new_from_string("ユーザー辞書…"), None,
+            IBus.Text.new_from_string("登録した語の一覧・追加・削除、ほかの IME の辞書の読み込み"),
+            True, True, IBus.PropState.UNCHECKED, None,
+        )
         self.prop_feedback = IBus.Property.new(
             "exner.feedback", IBus.PropType.NORMAL,
             IBus.Text.new_from_string("ご意見・不具合の報告…"), None,
@@ -332,6 +353,7 @@ class ExnerIBusEngine(IBus.Engine):
         )
         self.props.append(self.prop_ai)
         self.props.append(self.prop_live)
+        self.props.append(self.prop_dict)
         self.props.append(self.prop_feedback)
         self.props.append(self.prop_update)
         self.props.append(self.prop_update_auto)
@@ -386,6 +408,9 @@ class ExnerIBusEngine(IBus.Engine):
             self._ask(f"SET_AI\t{on}")
         elif prop_name == "exner.live":
             self._ask(f"SET_LIVE\t{on}")
+        elif prop_name == "exner.dict":
+            open_dictionary(self.daemon_launcher)
+            return
         elif prop_name == "exner.feedback":
             open_feedback()
             return
@@ -399,6 +424,12 @@ class ExnerIBusEngine(IBus.Engine):
             self._refresh_update(self._update_status(f"UPDATE_AUTO\t{on}"))
             return
         self._refresh_props()
+
+    def do_set_content_type(self, purpose, hints):
+        """入力欄の種類。パスワードや暗証番号の欄ではキーに手を出さない(変換せず、覚えもしない)。"""
+        was, self.password = self.password, int(purpose) in (int(IBus.InputPurpose.PASSWORD), int(IBus.InputPurpose.PIN))
+        if self.password and not was:
+            self.do_reset()
 
     def do_focus_out(self):
         self._poll_gen += 1
@@ -425,7 +456,7 @@ class ExnerIBusEngine(IBus.Engine):
 
     # ---- キー
     def do_process_key_event(self, keyval, keycode, state):
-        if state & IBus.ModifierType.RELEASE_MASK:
+        if self.password or state & IBus.ModifierType.RELEASE_MASK:
             return False
         vk, mods, ch = _map_key(keyval, state)
         if vk == 0 and not ch:
@@ -434,6 +465,8 @@ class ExnerIBusEngine(IBus.Engine):
         resp = self.core.request(self.client_id, f"KEY\t{vk}\t{mods}\t{doc}\t{escape(ch)}")
         if resp is None:  # 常駐プロセスが動かない: キーはアプリにそのまま渡す
             return False
+        if vk == 0x10:
+            return False  # Shift は知らせるだけ(入力中の表示は変わらない)。アプリにも渡す
         eat = self._apply(resp)
         if self.core.polls:
             self._start_poll()

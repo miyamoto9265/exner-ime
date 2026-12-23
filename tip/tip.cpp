@@ -6,6 +6,7 @@
 #define INITGUID
 #include "common.h"
 #include <initguid.h>
+#include <inputscope.h>
 #include <string>
 #include <vector>
 
@@ -646,10 +647,10 @@ public:
     // ITfKeyEventSink
     STDMETHODIMP OnSetFocus(BOOL) override { return S_OK; }
 
-    STDMETHODIMP OnTestKeyDown(ITfContext *, WPARAM wp, LPARAM, BOOL *eaten) override {
+    STDMETHODIMP OnTestKeyDown(ITfContext *ctx, WPARAM wp, LPARAM, BOOL *eaten) override {
         *eaten = FALSE;
         std::wstring resp;
-        if (!disabled_ && EnsureConnected() && pipe_.Call(L"TEST\t" + KeyArgs(wp), resp)) *eaten = resp == L"1";
+        if (!disabled_ && !PassThrough(ctx) && EnsureConnected() && pipe_.Call(L"TEST\t" + KeyArgs(wp), resp)) *eaten = resp == L"1";
         return S_OK;
     }
 
@@ -712,6 +713,7 @@ public:
     }
 
     // ---- edit session から使う
+    bool IsPasswordField(TfEditCookie ec, ITfContext *ctx);
     void Apply(TfEditCookie ec, ITfContext *ctx, const std::wstring &commit, const std::wstring &text, bool hasText);
     std::wstring ReadContext(TfEditCookie ec, ITfContext *ctx);
     void Refresh();
@@ -719,6 +721,23 @@ public:
     void ToggleMode();
 
 private:
+    // キーを ExnerIME.exe に送らず、そのままアプリに渡す欄か
+    bool PassThrough(ITfContext *ctx);
+    static bool ContextFlag(ITfContext *ctx, REFGUID guid) {
+        ITfCompartmentMgr *mgr = nullptr;
+        if (FAILED(ctx->QueryInterface(IID_ITfCompartmentMgr, (void **)&mgr))) return false;
+        bool on = false;
+        ITfCompartment *c = nullptr;
+        if (SUCCEEDED(mgr->GetCompartment(guid, &c))) {
+            VARIANT v;
+            VariantInit(&v);
+            if (c->GetValue(&v) == S_OK && v.vt == VT_I4) on = v.lVal != 0;
+            VariantClear(&v);
+            c->Release();
+        }
+        mgr->Release();
+        return on;
+    }
     ITfCompartment *Compartment(REFGUID guid) {
         ITfCompartmentMgr *mgr = nullptr;
         ITfCompartment *c = nullptr;
@@ -862,10 +881,66 @@ private:
     bool hasText_;
 };
 
+class PasswordCheckSession : public EditSession {
+public:
+    using EditSession::EditSession;
+    STDMETHODIMP DoEditSession(TfEditCookie ec) override {
+        password = ts_->IsPasswordField(ec, ctx_);
+        return S_OK;
+    }
+    bool password = false;
+};
+
+// パスワード欄や、アプリが入力方式を止めた欄(昔ながらの Win32 のパスワード欄など)では何もしない。
+// 打った文字を ExnerIME.exe に送らないので、変換も学習も記録もされない。
+// 入力中の文字があるときは、確定や取り消しのキーを受けるために調べない。
+bool TextService::PassThrough(ITfContext *ctx) {
+    if (!ctx) return true;
+    if (comp_) return false;
+    if (ContextFlag(ctx, GUID_COMPARTMENT_KEYBOARD_DISABLED) || ContextFlag(ctx, GUID_COMPARTMENT_EMPTYCONTEXT))
+        return true;
+    auto *s = new PasswordCheckSession(this, ctx);
+    HRESULT hr = E_FAIL;
+    bool password = SUCCEEDED(ctx->RequestEditSession(cid_, s, TF_ES_SYNC | TF_ES_READ, &hr)) && SUCCEEDED(hr) &&
+                    s->password;
+    s->Release();
+    return password;
+}
+
+// 欄の InputScope (アプリが知らせる欄の種類) に IS_PASSWORD があるか
+bool TextService::IsPasswordField(TfEditCookie ec, ITfContext *ctx) {
+    ITfReadOnlyProperty *prop = nullptr;
+    if (FAILED(ctx->GetAppProperty(GUID_PROP_INPUTSCOPE, &prop)) || !prop) return false;
+    bool password = false;
+    TF_SELECTION sel = {};
+    ULONG fetched = 0;
+    if (SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched) {
+        VARIANT v;
+        VariantInit(&v);
+        if (SUCCEEDED(prop->GetValue(ec, sel.range, &v)) && v.vt == VT_UNKNOWN && v.punkVal) {
+            ITfInputScope *scope = nullptr;
+            if (SUCCEEDED(v.punkVal->QueryInterface(IID_ITfInputScope, (void **)&scope))) {
+                InputScope *scopes = nullptr;
+                UINT n = 0;
+                if (SUCCEEDED(scope->GetInputScopes(&scopes, &n)) && scopes) {
+                    for (UINT i = 0; i < n; i++)
+                        if (scopes[i] == IS_PASSWORD) password = true;
+                    CoTaskMemFree(scopes);
+                }
+                scope->Release();
+            }
+        }
+        VariantClear(&v);
+        sel.range->Release();
+    }
+    prop->Release();
+    return password;
+}
+
 // 応答: "<アプリに渡さない 0/1>\t<確定する文字>\t<入力中の文字>"
 STDMETHODIMP TextService::OnKeyDown(ITfContext *ctx, WPARAM wp, LPARAM, BOOL *eaten) {
     *eaten = FALSE;
-    if (disabled_ || !EnsureConnected()) return S_OK;
+    if (disabled_ || PassThrough(ctx) || !EnsureConnected()) return S_OK;
     std::wstring before;
     if (!comp_) {  // 打ち始め: カーソルの前の文章を文脈として渡す
         auto *s = new ReadContextSession(this, ctx);

@@ -9,8 +9,9 @@ import os
 import socket
 import sys
 import threading
+import time
 
-from . import exner_lm, local_lm, posix_update
+from . import dictio, exner_lm, local_lm, posix_update
 from .config import LOCAL, Settings, setup_logging
 from .converter import Converter
 from .engine import Engine
@@ -78,9 +79,23 @@ class HeadlessDaemon:
 
     def __init__(self, socket_path=SOCKET_PATH):
         self.settings = Settings()
-        self.engine = Engine(Converter(), self.settings, on_change=lambda what: None, push=lambda client: None)
+        self.engine = Engine(Converter(), self.settings, on_change=lambda what: None, push=lambda client: None,
+                             on_word=self._on_word)
+        self.new_word = None  # 自動ユーザー辞書登録で覚えたばかりの語 (時刻, 読み, 語)。画面に 1 回だけ知らせる
         self.server = UnixSocketServer(self.handle, path=socket_path)
         self.updates = posix_update.Updater(self.settings)  # 新しい版の確認(通信は updater.py だけ)
+
+    WORD_FRESH = 3.0  # 覚えてからこの秒数を過ぎた知らせは出さない(別のアプリへ移ったあとに出るのを防ぐ)
+
+    def _on_word(self, reading, word):
+        self.new_word = (time.monotonic(), reading, word)
+
+    def _take_new_word(self):
+        """覚えたばかりの語を {"reading", "word"} で返して忘れる。無ければ null。"""
+        item, self.new_word = self.new_word, None
+        if item is None or time.monotonic() - item[0] > self.WORD_FRESH:
+            return None
+        return {"reading": item[1], "word": item[2]}
 
     def _is_pending(self):
         e = self.engine
@@ -99,6 +114,8 @@ class HeadlessDaemon:
     def handle(self, client, line):
         if line == "VIEW":
             return json.dumps(self.engine.view(), ensure_ascii=False)
+        if line == "NEW_WORD":  # macOS の自動登録の知らせ(キーのたびに聞きに来る)
+            return json.dumps(self._take_new_word(), ensure_ascii=False)
         if line == "MODE":
             return "1" if self.engine.enabled else "0"
         if line == "PENDING":
@@ -124,9 +141,56 @@ class HeadlessDaemon:
             return "OK"
         if line.startswith("UPDATE_"):
             return self.updates.handle(line)
+        if line == "WORDS" or line.startswith("WORDS_"):
+            return json.dumps(self.words(line.split("\t")), ensure_ascii=False)
         if line == "PING":
             return "PONG"
         return self.engine.handle(client, line)
+
+    def words(self, args):
+        """ユーザー辞書の窓(macOS の入力メニュー・Linux の exner.dict_window)から。返事はどれも JSON。
+
+        WORDS                       → {"auto": 自動で登録するか, "items": [[読み, 語, 登録日, "auto"|"manual"], …]}(新しい順)
+        WORDS_ADD\t読み\t語          → {"ok", "message"}(手で足した語は初めから先頭に出す)
+        WORDS_DEL\t読み\t語[\t読み\t語 …] → {"ok", "removed"}
+        WORDS_AUTO\t0|1             → {"ok", "auto"}
+        WORDS_IMPORT\tファイル       → {"ok", "message"}(ほかの IME の辞書。処理は dictio.py)
+        WORDS_EXPORT\tファイル       → {"ok", "message"}
+        """
+        cmd, rest = args[0], args[1:]
+        words = self.engine.user_words
+        if cmd == "WORDS":
+            return {"auto": bool(self.settings["user_words_auto"]),
+                    "items": [[r, w, v.get("added", ""), v.get("how", "auto")] for r, w, v in words.items()]}
+        if cmd == "WORDS_ADD" and len(rest) == 2:
+            r, w = dictio.to_hiragana(rest[0].strip()), rest[1].strip()
+            if not r or not w:
+                return {"ok": False, "message": "読みと語を入れてください。"}
+            if not dictio.reading_ok(r):
+                return {"ok": False, "message": "読みはひらがなで入れてください。"}
+            words.add(r, w, "manual", n=2)
+            return {"ok": True, "message": f"「{w}」を登録しました。"}
+        if cmd == "WORDS_DEL" and rest and len(rest) % 2 == 0:
+            pairs = list(zip(rest[0::2], rest[1::2]))
+            for r, w in pairs:
+                words.remove(r, w)
+            return {"ok": True, "removed": len(pairs)}
+        if cmd == "WORDS_AUTO" and len(rest) == 1:
+            self.settings["user_words_auto"] = rest[0] == "1"
+            return {"ok": True, "auto": rest[0] == "1"}
+        if cmd == "WORDS_IMPORT" and len(rest) == 1:
+            try:
+                return {"ok": True, "message": dictio.import_file(rest[0], words).message()}
+            except dictio.DictFormatError as e:
+                return {"ok": False, "message": str(e)}
+            except OSError:
+                return {"ok": False, "message": "ファイルを開けませんでした。"}
+        if cmd == "WORDS_EXPORT" and len(rest) == 1:
+            try:
+                return {"ok": True, "message": f"{dictio.export_file(rest[0], words)} 語を書き出しました。"}
+            except OSError:
+                return {"ok": False, "message": "書き出せませんでした。"}
+        return {"ok": False, "message": "unknown"}
 
     def run(self):
         self.server.start()

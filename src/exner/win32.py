@@ -317,8 +317,9 @@ WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST = 0x08000000, 0x80, 0x8
 WS_EX_LAYERED, WS_EX_TRANSPARENT = 0x80000, 0x20
 
 
-def make_floating(win, click_through=True):
-    """Tk の窓を、フォーカスを奪わない最前面の窓にする。click_through ならマウスも素通しする。"""
+def make_floating(win, click_through=True, rounded=True):
+    """Tk の窓を、フォーカスを奪わない最前面の窓にする。click_through ならマウスも素通しする。
+    rounded=False: Windows 11 の角丸と細い縁を付けない(透明な余白のある窓では、縁が宙に浮いた枠に見える)。"""
     before = user32.GetForegroundWindow()
     win.overrideredirect(True)
     win.attributes("-topmost", True)
@@ -331,10 +332,13 @@ def make_floating(win, click_through=True):
     if click_through:
         extra |= WS_EX_LAYERED | WS_EX_TRANSPARENT
     user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | extra)
-    try:  # Windows 11 では角を丸める(DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUNDSMALL)
-        pref = ctypes.c_int(3)
+    try:  # Windows 11 では角を丸める(DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUNDSMALL)、または丸めない(DONOTROUND)
+        pref = ctypes.c_int(3 if rounded else 1)
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
-    except (AttributeError, OSError):
+        if not rounded:  # 縁の線も消す(DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE)
+            color = ctypes.c_uint(0xFFFFFFFE)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(color), ctypes.sizeof(color))
+    except (AttributeError, OSError):  # Windows 10 には無い
         pass
     user32.ShowWindow(hwnd, SW_HIDE)
     # Tk は作った窓を一度前面に出すので、打っている最中のアプリに前面を返す
@@ -380,6 +384,61 @@ def monitor_at(x, y):
     except (AttributeError, OSError):
         pass
     return (r.left, r.top, r.right, r.bottom), scale
+
+
+class MINMAXINFO(ctypes.Structure):
+    _fields_ = [("ptReserved", wintypes.POINT), ("ptMaxSize", wintypes.POINT), ("ptMaxPosition", wintypes.POINT),
+                ("ptMinTrackSize", wintypes.POINT), ("ptMaxTrackSize", wintypes.POINT)]
+
+
+WM_GETMINMAXINFO, WM_NCDESTROY, GWLP_WNDPROC, GWL_STYLE = 0x0024, 0x0082, -4, -16
+user32.GetDpiForWindow.argtypes = [wintypes.HWND]
+user32.GetDpiForWindow.restype = wintypes.UINT
+user32.AdjustWindowRectExForDpi.argtypes = [ctypes.POINTER(wintypes.RECT), wintypes.DWORD, wintypes.BOOL,
+                                            wintypes.DWORD, wintypes.UINT]
+user32.CallWindowProcW.argtypes = [ctypes.c_void_p, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.CallWindowProcW.restype = LRESULT
+_fixed_size = {}  # hwnd -> (窓プロシージャ, 元の窓プロシージャ)。コールバックを捨てられないように持っておく
+_retired = []  # 閉じた窓のコールバック
+
+
+def fix_frame_size(win, client_size):
+    """大きさを変えられない Tk の窓で、Windows に渡す最小・最大の大きさを「中身＋その窓の拡大率での外枠」に直す。
+    Tk は外枠をメインのモニターの拡大率で計算するので、拡大率の違うモニター(175% がメインのとき 100% の 1080p)では
+    外枠が 8 px ほど大きく、ドラッグのたびに Windows がその大きさにそろえ、Tk がそれを覚えて、窓が広がり続けた。
+    client_size() -> (幅, 高さ) か None(直さない)。窓プロシージャの中で呼ぶので、Tk を呼ばずに返すこと。"""
+    hwnd = int(win.wm_frame(), 16)
+    if hwnd in _fixed_size:
+        return
+    old = user32.GetWindowLongPtrW(hwnd, GWLP_WNDPROC)
+    sizer = [client_size]  # 窓を閉じたら空にする(取っておくコールバックから、設定の窓とその画像を放す)
+
+    def proc(h, msg, wp, lp):
+        res = user32.CallWindowProcW(old, h, msg, wp, lp)
+        if msg == WM_GETMINMAXINFO:
+            try:
+                size = sizer[0]() if sizer else None
+                if size:
+                    rc = wintypes.RECT(0, 0, int(size[0]), int(size[1]))
+                    style = user32.GetWindowLongPtrW(h, GWL_STYLE) & 0xFFFFFFFF
+                    ex = user32.GetWindowLongPtrW(h, GWL_EXSTYLE) & 0xFFFFFFFF
+                    if user32.AdjustWindowRectExForDpi(ctypes.byref(rc), style, False, ex, user32.GetDpiForWindow(h)):
+                        mmi = MINMAXINFO.from_address(lp)
+                        w, hh = rc.right - rc.left, rc.bottom - rc.top
+                        mmi.ptMinTrackSize.x = mmi.ptMaxTrackSize.x = w
+                        mmi.ptMinTrackSize.y = mmi.ptMaxTrackSize.y = hh
+            except Exception:  # 窓プロシージャの外へ例外を出さない
+                pass
+        elif msg == WM_NCDESTROY:
+            user32.SetWindowLongPtrW(h, GWLP_WNDPROC, old)
+            # いま動いているこのコールバックを捨てると落ちるので、捨てずに取っておく(設定の窓を開くたびに 1 つ)
+            _retired.append(_fixed_size.pop(h, None))
+            sizer.clear()
+        return res
+
+    cb = WNDPROC(proc)
+    _fixed_size[hwnd] = (cb, old)
+    user32.SetWindowLongPtrW(hwnd, GWLP_WNDPROC, ctypes.cast(cb, ctypes.c_void_p).value)
 
 
 def cursor_monitor():
