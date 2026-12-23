@@ -229,13 +229,6 @@ class Engine:
         self.cache = OrderedDict()  # (読みのタプル, 文脈, 自動で区切るか) → 変換と AI の結果
         self.prefetch_timer = None
         self.rect = None  # 入力中の文字の画面上の位置 (左, 上, 右, 下)
-        # Shift で始めた英字の語。入力していないときに大文字で始めたら、続く小文字・数字・記号もアプリに
-        # そのまま渡す(Push)。Space などの文字以外のキーか、Shift だけを押して離す(Shift のタップ)と終わる。
-        # 大文字を 2 つ以上続けたあとの小文字でも終わる(IME の あとの no は の)。Google 日本語入力と同じ
-        self.ascii_run = False
-        self.run_caps = 0  # いま続いている大文字の数(2 で止める)
-        self.run_last = None  # 最後に数えた大文字 (vk, 時刻, 命令)。1 回のキーを二重に数えない
-        self.cmd = "KEY"  # いま処理している命令(TEST か KEY)
         self.shift_seen = False  # Shift だけが押された。次のキーが Shift なしならタップとみなす
         try:
             with open(DICT_PATH, encoding="utf-8") as f:
@@ -275,7 +268,7 @@ class Engine:
         self.split_want = None  # 区切り替えの案で選ぶ表記(変換が届いたら、その候補を選ぶ)
         # F6〜F10 で入力中の読みをひらがな・カタカナ・英数にして見せている (押したキー, 形の番号)。確定は Enter で
         self.kana_view = None
-        # 入力中に Shift で始めた英字の語: 続く文字をローマ字にせず、打ったまま(半角)入れる。
+        # Shift で始めた英字の語(Push): 続く文字をローマ字にせず、打ったまま(半角)入れる。
         # Shift のタップか、大文字を 2 つ以上続けたあとの小文字でかなに戻る。確定・変換でも終わる
         self.english = False
         self.caps = 0  # 入力中に続けて打った大文字の数
@@ -289,8 +282,6 @@ class Engine:
         parts = line.split("\t")
         cmd = parts[0]
         with self.lock:
-            if cmd in ("TEST", "KEY"):
-                self.cmd = cmd
             if cmd == "TEST":
                 vk, mods = int(parts[1]), int(parts[2])
                 ch = unescape(parts[3]) if len(parts) > 3 else None
@@ -340,7 +331,7 @@ class Engine:
                     self.observe_commit(client, None)
                     self.assembler.finish(client)
                 if cmd == "FOCUS":
-                    self.ascii_run = self.shift_seen = False
+                    self.shift_seen = False
                 if client == self.client:
                     self.end_trace("abandon", "")
                     self.reset()  # 入力中だった文字はアプリにそのまま残る
@@ -422,38 +413,15 @@ class Engine:
     def is_toggle(vk, mods):
         return vk in VK_HANKAKU or (vk == VK_OEM_3 and mods & ALT)  # 半角/全角、英語配列なら Alt+`
 
-    def watch_shift(self, vk, mods, explicit_ch=None):
-        """Shift のタップと、大文字で始めた英字の語を見る。1 回のキーで何度呼んでも同じになるように書く
+    def watch_shift(self, vk, mods):
+        """Shift のタップ(Shift だけを押して離す)で英字の語を終える。1 回のキーで何度呼んでも同じになるように書く
         (Windows は TEST と KEY の両方でここを通る)。"""
         if vk in VK_SHIFTS:
             self.shift_seen = True
             return
-        tapped = self.shift_seen and not mods & SHIFT
-        self.shift_seen = False
-        if tapped:
-            self.ascii_run = False
+        if self.shift_seen and not mods & SHIFT:
             self.english = False
-        ch = self.char_of(vk, mods, explicit_ch)
-        if ch is None or mods & (CTRL | ALT | WIN) or not self.enabled:
-            self.ascii_run = False
-        elif self.composing() or mods & CAPS:
-            return
-        elif ch.isupper():
-            self.count_capital(vk)
-        elif self.ascii_run:
-            if ch.isalpha() and self.run_caps > 1:
-                self.ascii_run = False
-            self.run_caps = 0
-
-    def count_capital(self, vk):
-        """アプリに渡す大文字を数える。同じキーが TEST と KEY の両方や、続けて 2 回届いても 1 回と数える。"""
-        now, last = time.monotonic(), self.run_last
-        again = self.ascii_run and self.run_caps and last and last[0] == vk and (
-            now - last[1] < 0.03 or (last[2], self.cmd) == ("TEST", "KEY"))
-        self.run_last = (vk, now, self.cmd)
-        if not again:
-            self.run_caps = min(self.run_caps + 1, 2) if self.ascii_run else 1
-        self.ascii_run = True
+        self.shift_seen = False
 
     def wants(self, vk, mods, explicit_ch=None):
         """このキーを受け取るか。受け取らないキーはそのままアプリに届く。"""
@@ -461,7 +429,7 @@ class Engine:
             return True
         if not self.enabled:
             return False
-        self.watch_shift(vk, mods, explicit_ch)
+        self.watch_shift(vk, mods)
         if self.composing():
             return True  # 入力中のキーはすべてこちらで扱う
         if mods & (CTRL | ALT | WIN):
@@ -469,8 +437,8 @@ class Engine:
         if vk == VK_F9:
             return True
         ch = self.char_of(vk, mods, explicit_ch)
-        # 大文字はそのまま英数で。大文字で始めた英字の語(Push)は続く文字もそのまま
-        return ch is not None and not ch.isupper() and not self.ascii_run
+        # Shift で打った大文字は英字の語の始まりとして受け取る(Push)。Caps Lock の大文字はアプリにそのまま渡す
+        return ch is not None and not (ch.isupper() and mods & CAPS)
 
     def on_key(self, vk, mods, explicit_ch=None):
         if not self.wants(vk, mods, explicit_ch):

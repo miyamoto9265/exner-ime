@@ -334,20 +334,21 @@ class EngineTest(unittest.TestCase):
         self.app.key(0xF3)
         self.assertEqual((self.app.doc, self.app.comp), ("か", ""))
 
-    def test_ctrl_and_capitals_pass_through(self):
+    def test_ctrl_and_caps_lock_pass_through(self):
         self.assertFalse(self.app.key(ord("C"), engine_mod.CTRL))
-        self.assertFalse(self.app.key(ord("A"), engine_mod.SHIFT))  # 大文字はそのまま(半角)
+        self.assertFalse(self.app.key(ord("A"), engine_mod.CAPS))  # Caps Lock の大文字はそのまま
         self.assertFalse(self.app.key(0x61))  # テンキーの 1 もそのまま
 
     def shift_tap(self):
         self.app.key(0x10, engine_mod.SHIFT)  # Shift を押して、ほかのキーを押さずに離す
 
-    def test_word_started_with_capital_passes_through(self):
-        # 入力していないときに大文字で始めた語は、続く小文字もアプリにそのまま(Push。かなにしない)
+    def test_word_started_with_capital_is_composed(self):
+        # 打ち始めの大文字も入力に入れ、続く小文字もかなにしない(Push)。Google 日本語入力と同じ
         self.app.key(ord("P"), engine_mod.SHIFT)
         self.app.type("ush")
-        self.assertEqual((self.app.doc, self.app.comp), ("push", ""))  # FakeApp は届いた英字を小文字で書く
-        self.app.key(0x20)  # Space で英字の語は終わる
+        self.assertEqual((self.app.doc, self.app.comp), ("", "Push"))
+        self.app.key(0x0D)
+        self.assertEqual((self.app.doc, self.app.comp), ("Push", ""))
         self.app.type("ka")
         self.assertEqual(self.app.comp, "か")
 
@@ -356,7 +357,7 @@ class EngineTest(unittest.TestCase):
         self.app.type("ush")
         self.shift_tap()
         self.app.type("shita")
-        self.assertEqual(self.app.comp, "した")
+        self.assertEqual(self.app.comp, "Pushした")
 
     def test_capital_inside_kana_starts_english_word(self):
         # きのう のあとに Shift+P で始めた語は、続く小文字もローマ字にしない
@@ -385,16 +386,8 @@ class EngineTest(unittest.TestCase):
             for c in "IME":
                 self.app.key(ord(c), engine_mod.SHIFT)
             self.app.type("no")
-            self.assertEqual(self.app.comp, "きのうIMEの" if before else "の")
+            self.assertEqual(self.app.comp, "きのうIMEの" if before else "IMEの")
             self.app.key(0x1B)
-
-    def test_capital_seen_by_test_and_key_counts_once(self):
-        # TEST と KEY の両方が来るアプリでも、P は 1 回(続く ush は英字)
-        self.assertFalse(self.app.key(ord("P"), engine_mod.SHIFT))
-        self.e.run_last = (ord("P"), self.e.run_last[1] - 0.5, "TEST")
-        self.assertTrue(self.e.handle("1:1", f"KEY\t{ord('P')}\t{engine_mod.SHIFT}\t").startswith("0"))
-        self.app.type("ush")
-        self.assertEqual(self.app.comp, "")
 
     def test_inner_capital_keeps_english(self):
         self.app.type("kinou")
