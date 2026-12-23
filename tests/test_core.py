@@ -91,6 +91,15 @@ class SymbolsTest(unittest.TestCase):
     def arrange(self, reading, main):
         return symbols.extras(reading).arrange(main)
 
+    def test_color_emoji_comes_before_its_plain_symbol(self):
+        cands = self.arrange("はれ", ["晴れ", "はれ", "ハレ", "☀"])
+        self.assertIn("☀\ufe0f", cands[:4])
+        self.assertGreater(cands.index("☀"), cands.index("ハレ"))  # 白黒は後ろに残す
+        self.assertEqual(len(cands), len(set(cands)))
+        self.assertIn("☺\ufe0f", self.arrange("えがお", ["笑顔", "えがお", "エガオ"])[:4])
+        self.assertIn("♥", self.arrange("はーと", ["ハート", "はーと"])[:5])  # 文章で記号として使うものはそのまま
+        self.assertIn("©", self.arrange("ちょさくけん", ["著作権", "ちょさくけん"])[:4])
+
     def test_arrows_come_early(self):
         cands = self.arrange("ひだり", ["左", "ひだり", "ヒダリ", "日だり"])
         self.assertEqual(cands[:2], ["左", "←"])  # 1 位の「左」が「矢印(左)」の説明にある: 2 番目
