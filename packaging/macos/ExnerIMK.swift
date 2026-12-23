@@ -399,7 +399,7 @@ final class CandidatePanel: NSPanel {
 
 // MARK: - 自動ユーザー辞書登録の知らせ (Windows の ui.WordFlash と同じ形・動き)
 
-/// 「胎脂 を登録」の板。輪から波紋とロゴの色の粒が散る。経過時間 ms に合わせて描くだけ
+/// 「胎脂(たいし) ☑ 自動登録」の板。輪から波紋とロゴの色の粒が散る。経過時間 ms に合わせて描くだけ
 final class WordFlashView: NSView {
     static let height: CGFloat = 32, radius: CGFloat = 10, padL: CGFloat = 8, ring: CGFloat = 18
     static let gap: CGFloat = 8, padR: CGFloat = 13, margin: CGFloat = 18
@@ -416,13 +416,26 @@ final class WordFlashView: NSView {
     var sparkles = true
     private let text: NSAttributedString
 
-    init(word: String) {
+    init(word: String, reading: String) {
         let w = word.count > Self.maxWord ? String(word.prefix(Self.maxWord - 1)) + "…" : word
+        let r = reading.count > Self.maxWord ? String(reading.prefix(Self.maxWord - 1)) + "…" : reading
         let s = NSMutableAttributedString()
         s.append(NSAttributedString(string: w, attributes: [
             .font: NSFont.systemFont(ofSize: 13, weight: .bold), .foregroundColor: CandColors.text]))
-        s.append(NSAttributedString(string: " を登録", attributes: [
-            .font: NSFont.systemFont(ofSize: 12), .foregroundColor: CandColors.text]))
+        s.append(NSAttributedString(string: "(\(r))", attributes: [
+            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: CandColors.subtle]))
+        s.append(NSAttributedString(string: "   ", attributes: [.font: NSFont.systemFont(ofSize: 11)]))
+        // 緑のチェック + 小さい灰色の「自動登録」
+        let conf = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+            .applying(NSImage.SymbolConfiguration(paletteColors: [.white, CandColors.accent]))
+        if let img = NSImage(systemSymbolName: "checkmark.square.fill", accessibilityDescription: nil)?.withSymbolConfiguration(conf) {
+            let a = NSTextAttachment()
+            a.image = img
+            a.bounds = NSRect(x: 0, y: -2, width: img.size.width, height: img.size.height)
+            s.append(NSAttributedString(attachment: a))
+        }
+        s.append(NSAttributedString(string: " 自動登録", attributes: [
+            .font: NSFont.systemFont(ofSize: 11), .foregroundColor: CandColors.subtle]))
         text = s
         let width = Self.padL + Self.ring + Self.gap + ceil(s.size().width) + Self.padR
         super.init(frame: NSRect(x: 0, y: 0, width: width + 2 * Self.margin, height: Self.height + 2 * Self.margin))
@@ -506,10 +519,10 @@ final class WordFlashPanel: NSPanel {
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
     }
 
-    func show(word: String, caretRect: NSRect) {
+    func show(word: String, reading: String, caretRect: NSRect) {
         timer?.invalidate()
         appearance = NSApp.effectiveAppearance
-        let view = WordFlashView(word: word)
+        let view = WordFlashView(word: word, reading: reading)
         let calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion  // 「視差効果を減らす」なら粒と動きを出さない
         view.sparkles = !calm
         let m = WordFlashView.margin, size = view.frame.size  // contentView に入れると窓の大きさ(200×68)に縮むので先に取る
@@ -857,7 +870,7 @@ final class ExnerInputController: IMKInputController {
         // 出たかどうかをあとで調べられるように、場所だけをシステムのログに残す(語は書かない)
         NSLog("ExnerIME: word notice at %@", lastCaretRect.map { NSStringFromRect($0) } ?? "none")
         guard let rect = lastCaretRect else { return }
-        WordFlashPanel.shared.show(word: w.word, caretRect: rect)
+        WordFlashPanel.shared.show(word: w.word, reading: w.reading, caretRect: rect)
     }
 
     private func decodeView(_ raw: String?) -> ViewPayload? {
