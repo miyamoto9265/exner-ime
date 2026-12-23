@@ -24,7 +24,7 @@ log = logging.getLogger(__name__)
 KANJI = re.compile(r"^[㐀-鿿豈-﫿々〆ヶ]+$")
 NUMERAL_KANJI = set("〇一二三四五六七八九十百千万億兆")
 WINDOW = 60.0      # 組み立ての 1 歩と次の 1 歩の間の長さの上限(秒)
-MAX_FAILED = 3     # 覚えておく、変換して消した読みの数
+MAX_FAILED = 5     # 覚えておく、変換して消した読みの数
 MAX_WORD = 8       # 登録する語の長さの上限(文字)
 MIN_READING = 2
 TOP_AT = 2         # この回数から先頭に出す(それまでは 2 番目)
@@ -173,7 +173,7 @@ def word_reads(word, reading, table=None):
     def reads(i, at):
         if i == len(word):
             return at == len(reading)
-        known = table.get(word[i])
+        known = {word[i]} if is_hiragana(word[i]) else table.get(word[i])
         if not known:
             return any(reads(i + 1, k) for k in range(at + 1, len(reading) + 1))
         for r in known:
@@ -185,6 +185,28 @@ def word_reads(word, reading, table=None):
         return False
 
     return reads(0, 0)
+
+
+def pieces_read(reading, pieces):
+    """A の部品 [(残した表記, 読み, 後ろを消したか, 消した表記)] の読みで、元の読みをちょうど作れるか。
+    後ろを消した部品は、残した字か消した字の読みから、読みのどこで切れるかを確かめる
+    (胎児 たいじ の 胎 は たい。た だけにして たし=胎脂 とはしない)。"""
+    pairs = [(r, t) for _, r, t, _ in pieces]
+    if not reading_fits(reading, pairs):
+        return False
+    if not any(t for _, t in pairs) or word_reads("".join(p[0] for p in pieces), reading):
+        return True
+
+    def fits(rest, i):
+        if i == len(pieces):
+            return rest == ""
+        kept, r, trimmed, deleted = pieces[i]
+        if not trimmed:
+            return bool(r) and rest.startswith(r) and fits(rest[len(r):], i + 1)
+        return any(rest.startswith(r[:m]) and fits(rest[m:], i + 1) for m in range(1, len(r))
+                   if word_reads(kept, r[:m]) or (deleted and word_reads(deleted, r[m:])))
+
+    return fits(reading, 0)
 
 
 class Assembler:
@@ -230,20 +252,22 @@ class Assembler:
         }
 
     @staticmethod
-    def choose_reading(ch, reading, trimmed):
-        """部品の読み(次の部品を含む)でちょうど作れる読みが、ほかの消した読みの中にあれば、そちらを元の読みにする
-        (たいし を消したあと たいい と打ち間違えて消し、胎児→胎、脂肪→脂 と組み立てたら、たいい ではなく たいし)。"""
+    def choose_reading(ch, piece):
+        """次の部品 piece まで組み立てたとき、元の読みとしていちばん合うものを、消した読みの中から選び直す
+        (たいし を消したあと たいい や たし と打ち間違えて消し、胎児→胎、脂肪→脂 と組み立てたら たいし)。
+        部品の読みで作れるものを先に、次に漢字の読みの表で読めるものを見る。どちらも無ければ今のまま。"""
         if ch["kind"] != "A":
             return
-        pieces = [(p[1], p[2]) for p in ch["pieces"]] + [(reading, trimmed)]
-        if reading_fits(ch["reading"], pieces):
-            return
-        for c in ch.get("others", ()):
-            if reading_fits(c[0], pieces):
-                undo = list(c[3]) if len(c) > 3 else []
-                ch["undo"] = undo + ch["undo"][ch["undo_n"]:]
-                ch["reading"], ch["failed"], ch["undo_n"], ch["others"] = c[0], c[1], len(undo), []
-                return
+        pieces, word = ch["pieces"] + [piece], ch["word"] + piece[0]
+        now = (ch["reading"], ch["failed"], ch["t"], ch["undo"][:ch["undo_n"]])
+        cands = [now] + ch["others"]
+        c = next((c for c in cands if pieces_read(c[0], pieces)), None) \
+            or next((c for c in cands if word_reads(word, c[0])), now)
+        if c is not now:
+            undo = list(c[3]) if len(c) > 3 else []
+            ch["undo"] = undo + ch["undo"][ch["undo_n"]:]
+            ch["reading"], ch["failed"], ch["undo_n"] = c[0], c[1], len(undo)
+            ch["others"] = [x for x in cands if x is not c]  # もっと長い語になったら、また選び直す
 
     def _pick_failed(self, client, now, reading, trimmed, deleted):
         """A の 1 歩目に合う「直前に消した読み」を新しい順に探す。
@@ -278,7 +302,9 @@ class Assembler:
             self.finish(client)
             ch = None
         if ch and not other_edits and commit.get("kind") == "convert" and segs:
-            self.choose_reading(ch, reading, bs > 0)
+            cut = len(text) - (bs if bs < len(text) else bs_first or 0)
+            if 0 < cut:
+                self.choose_reading(ch, (text[:cut], reading, cut < len(text), text[cut:]))
         if ch and not other_edits and commit.get("kind") == "convert" and segs and bs >= len(text) \
                 and bs_first and bs_first < len(text):
             # 組み立ての最後の 1 歩(脂肪→脂)を見て確かめたあと、組み立てた語ごと消した(すぐ たいし で試すため)
@@ -362,12 +388,14 @@ class Assembler:
                 or commit.get("t", self.clock()) - ch["t"] > WINDOW:
             return False
         kept, reading = text[:len(text) - bs], "".join(r for r, _ in segs)
-        self.choose_reading(ch, reading, bs > 0)
+        piece = (kept, reading, bs > 0, text[len(text) - bs:])
+        self.choose_reading(ch, piece)
         if not is_kanji(kept) or len(ch["word"]) + len(kept) > MAX_WORD:
             return False
-        pieces = [(p[1], p[2]) for p in ch["pieces"]] + [(reading, bs > 0)]
         if ch["kind"] == "A":
-            return len(ch["word"]) + len(kept) <= len(ch["reading"]) and reading_fits(ch["reading"], pieces)
+            return len(ch["word"]) + len(kept) <= len(ch["reading"]) \
+                and pieces_read(ch["reading"], ch["pieces"] + [piece])
+        pieces = [(p[1], p[2]) for p in ch["pieces"]] + [(reading, bs > 0)]
         have = sum(len(p[0]) for p in ch["pieces"])
         return have + len(kept) == ch["need"] and suffix_reading_ok(ch["reading"], pieces)
 
@@ -431,9 +459,8 @@ class Assembler:
         1. 分割した各部品の読みをつなぐと元の読みになる(さい+こう=さいこう、たい+脂肪[-1]=たいし など)
         2. 1 歩目が後ろ削りで元の読みと頭 1 字が一致する(しよう → 視覚[-1]+葉っぱ[-2] など)
         3. すべての部品で確定→後ろ削りを行った、または 1 歩目が訓読みの送り仮名削り(ぜいじゃく → 脆い[-1]+弱い[-1] など)
-        2 と 3 は、漢字の読みの表でも元の読みになるときだけ(打ち間違えて消した たいい で 胎脂 を覚えないように)。"""
-        pairs = [(r, t) for _, r, t, _ in pieces]
-        if reading_fits(reading, pairs):
+        2 と 3 は、漢字の読みの表でも元の読みになるときだけ(打ち間違えて消した たいい や たし で 胎脂 を覚えないように)。"""
+        if pieces_read(reading, pieces):
             return True
         _, r0, t0, d0 = pieces[0]
         if not t0 or not word_reads("".join(p[0] for p in pieces), reading):
