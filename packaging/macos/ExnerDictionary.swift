@@ -157,6 +157,12 @@ final class ExRowView: NSTableRowView {
         bounds.fill()
     }
     override var isEmphasized: Bool { get { false } set {} }
+    // 行の下の線は行ごとに描く (表の格子線だと、語のない下の空きにも線が並んだ)
+    override func drawBackground(in dirtyRect: NSRect) {
+        super.drawBackground(in: dirtyRect)
+        Ex.rowLine.setFill()
+        NSRect(x: 0, y: bounds.maxY - 1, width: bounds.width, height: 1).fill()
+    }
 }
 
 /// 一覧 (Delete キーで選んだ語を消す)
@@ -314,6 +320,9 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
         addRow.edgeInsets = NSEdgeInsets(top: 6, left: 14, bottom: 6, right: 6)
         reading.widthAnchor.constraint(equalTo: word.widthAnchor).isActive = true
         pin(addRow, in: addCard)
+        // 高さを決めておく。決めないと NSStackView の上下の余白がつぶれて、「追加」(高さ 32) が枠いっぱいに出てしまう
+        addCard.heightAnchor.constraint(equalToConstant: 46).isActive = true
+        addCard.setContentCompressionResistancePriority(.required, for: .vertical)
 
         // 一覧: 白いカードに自前の見出しと、見出しを隠した表
         let listCard = Ex.card(line: Ex.cardLine)
@@ -324,11 +333,10 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
             table.addTableColumn(col)
         }
         table.headerView = nil
+        table.style = .fullWidth  // 既定の inset だと行の左右に余白が足され、見出しとずれて右端の「手動」が切れた
         table.columnAutoresizingStyle = .noColumnAutoresizing  // 幅は fitColumns で割合に合わせる
         table.allowsMultipleSelection = true
         table.backgroundColor = .white
-        table.gridStyleMask = .solidHorizontalGridLineMask
-        table.gridColor = Ex.rowLine
         table.intercellSpacing = NSSize(width: 0, height: 0)
         table.rowHeight = 40
         table.selectionHighlightStyle = .regular
@@ -346,9 +354,11 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
         let heads = NSStackView(views: headLabels)
         heads.spacing = 0
         heads.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 8, right: 0)
-        for (l, c) in zip(headLabels, columns) {
-            l.widthAnchor.constraint(equalTo: heads.widthAnchor, multiplier: c.2, constant: -14 * c.2).isActive = true
+        // 行の文字は列の左端 + 14 から始まるので、見出しも各列の幅をそのまま使い、左の 14 だけずらす (最後の空の見出しで吸収する)
+        for (l, c) in zip(headLabels.dropLast(), columns.dropLast()) {
+            l.widthAnchor.constraint(equalTo: heads.widthAnchor, multiplier: c.2).isActive = true
         }
+        headLabels.last?.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         let line = NSBox()
         line.boxType = .custom
         line.titlePosition = .noTitle
@@ -567,7 +577,7 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
         l.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(l)
         NSLayoutConstraint.activate([
-            l.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 14),
+            l.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 7),  // 表が足す左の余白と合わせて、見出しの文字の左端にそろえる
             l.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -16),
             l.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
         ])

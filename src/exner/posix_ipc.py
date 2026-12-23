@@ -9,6 +9,7 @@ import os
 import socket
 import sys
 import threading
+import time
 
 from . import dictio, exner_lm, local_lm, posix_update
 from .config import LOCAL, Settings, setup_logging
@@ -78,9 +79,23 @@ class HeadlessDaemon:
 
     def __init__(self, socket_path=SOCKET_PATH):
         self.settings = Settings()
-        self.engine = Engine(Converter(), self.settings, on_change=lambda what: None, push=lambda client: None)
+        self.engine = Engine(Converter(), self.settings, on_change=lambda what: None, push=lambda client: None,
+                             on_word=self._on_word)
+        self.new_word = None  # 自動ユーザー辞書登録で覚えたばかりの語 (時刻, 読み, 語)。画面に 1 回だけ知らせる
         self.server = UnixSocketServer(self.handle, path=socket_path)
         self.updates = posix_update.Updater(self.settings)  # 新しい版の確認(通信は updater.py だけ)
+
+    WORD_FRESH = 3.0  # 覚えてからこの秒数を過ぎた知らせは出さない(別のアプリへ移ったあとに出るのを防ぐ)
+
+    def _on_word(self, reading, word):
+        self.new_word = (time.monotonic(), reading, word)
+
+    def _take_new_word(self):
+        """覚えたばかりの語を {"reading", "word"} で返して忘れる。無ければ null。"""
+        item, self.new_word = self.new_word, None
+        if item is None or time.monotonic() - item[0] > self.WORD_FRESH:
+            return None
+        return {"reading": item[1], "word": item[2]}
 
     def _is_pending(self):
         e = self.engine
@@ -99,6 +114,8 @@ class HeadlessDaemon:
     def handle(self, client, line):
         if line == "VIEW":
             return json.dumps(self.engine.view(), ensure_ascii=False)
+        if line == "NEW_WORD":  # macOS の自動登録の知らせ(キーのたびに聞きに来る)
+            return json.dumps(self._take_new_word(), ensure_ascii=False)
         if line == "MODE":
             return "1" if self.engine.enabled else "0"
         if line == "PENDING":

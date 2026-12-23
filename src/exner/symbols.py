@@ -22,6 +22,9 @@ PROMOTE = 3         # かなの読みで記号を前に出す数(残りは後ろ
 PROMOTE_TYPED = 8   # 記号を打ったとき(読みがかなでない)に前に出す数
 EMOJI_POS = 5       # 絵文字を差し込む位置(0 始まり)
 EMOJI_PROMOTE = 3   # 絵文字を前に出す数
+COLOR = "\ufe0f"    # この印が後ろに付くとカラーの絵文字、無いと白黒の記号として描かれる (☀️ と ☀)
+# カラーの絵文字があっても、文章の中では記号のまま使うもの(カラーに置き換えない)
+KEEP_TEXT = set("©®™‼⁉〰〽㊗㊙ℹⓂ♀♂♠♣♥♦▶◀↔↕↖↗↘↙↩↪✔✖☑♾⚕")
 
 FULL = {chr(c): chr(c + 0xFEE0) for c in range(0x21, 0x7F)}
 FULL["~"] = "～"
@@ -147,12 +150,19 @@ class Extras:
         symbols = [tuple(x) for x in d.get("symbols", {}).get(key, ())]
         if not self.front and not symbols:
             self.front = width_candidates(reading)
+        emoji = [tuple(x) for x in d.get("emoji", {}).get(reading, ())]
+        # 同じ絵柄のカラーの絵文字がある記号(☀ と ☀️)は、カラーのほうをその場所に出し、白黒は後ろに回す
+        listed = {t for t, _ in emoji}
+        self.mono = {t[0] for t in listed if len(t) == 2 and t[1] == COLOR} - KEEP_TEXT
+        plain = [x for x in symbols if x[0] in self.mono]
+        symbols = [(t + COLOR, "絵文字") if t in self.mono else (t, note) for t, note in symbols]
         k = d.get("promote", {}).get(key, PROMOTE) if HIRAGANA.search(reading) else PROMOTE_TYPED
         self.front += symbols[:k]
         tail = symbols[k:] + [tuple(x) for x in d.get("rare", {}).get(key, ())]
-        emoji = [tuple(x) for x in d.get("emoji", {}).get(reading, ())]
+        ahead = {t for t, _ in symbols}
+        emoji = [x for x in emoji if x[0] not in ahead]
         self.emoji = emoji[:EMOJI_PROMOTE]
-        tail += emoji[EMOJI_PROMOTE:]
+        tail += emoji[EMOJI_PROMOTE:] + plain
         faces = d.get("emoticons", {}).get(reading, ())
         if reading == "かおもじ":
             self.front += [(f, "顔文字") for f in faces[:PROMOTE_TYPED]]
@@ -178,7 +188,7 @@ class Extras:
             top = main[0] if main else ""
             # 前に出す記号・絵文字が変換の候補にもあれば、記号の位置に置く。単漢字などは変換の候補の位置のまま
             ahead = {t for t, _ in self.front + self.emoji}
-            main = [c for i, c in enumerate(main) if i == 0 or c not in ahead]
+            main = [c for i, c in enumerate(main) if i == 0 or c not in ahead and c not in self.mono]
             seen = set(main)
 
             def take(items):
@@ -211,7 +221,7 @@ def extras(reading, now=None):
 @functools.lru_cache(maxsize=2000)
 def _ahead(reading):
     e = Extras(reading)
-    return frozenset(t for t, _ in e.front + e.emoji)
+    return frozenset(t for t, _ in e.front + e.emoji) | e.mono
 
 
 def is_extra(reading, candidate):

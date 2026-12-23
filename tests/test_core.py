@@ -91,6 +91,15 @@ class SymbolsTest(unittest.TestCase):
     def arrange(self, reading, main):
         return symbols.extras(reading).arrange(main)
 
+    def test_color_emoji_comes_before_its_plain_symbol(self):
+        cands = self.arrange("はれ", ["晴れ", "はれ", "ハレ", "☀"])
+        self.assertIn("☀\ufe0f", cands[:4])
+        self.assertGreater(cands.index("☀"), cands.index("ハレ"))  # 白黒は後ろに残す
+        self.assertEqual(len(cands), len(set(cands)))
+        self.assertIn("☺\ufe0f", self.arrange("えがお", ["笑顔", "えがお", "エガオ"])[:4])
+        self.assertIn("♥", self.arrange("はーと", ["ハート", "はーと"])[:5])  # 文章で記号として使うものはそのまま
+        self.assertIn("©", self.arrange("ちょさくけん", ["著作権", "ちょさくけん"])[:4])
+
     def test_arrows_come_early(self):
         cands = self.arrange("ひだり", ["左", "ひだり", "ヒダリ", "日だり"])
         self.assertEqual(cands[:2], ["左", "←"])  # 1 位の「左」が「矢印(左)」の説明にある: 2 番目
@@ -618,6 +627,31 @@ class EngineTest(unittest.TestCase):
         self.app.type("a")  # 次の入力を確定したところで、組み立てが終わったと分かる
         self.app.key(0x0D)
         self.assertEqual(self.app.doc, "胎脂があ")
+
+    def test_assembled_word_is_registered_when_the_hands_stop(self):
+        # 胎脂 まで組み立てて手を止めたら、次の入力を待たずに登録して知らせる
+        seen = []
+        self.e.on_word = lambda r, w: seen.append((r, w))
+        for how in ("key", "test"):
+            self.e.user_words.data = {}
+            seen.clear()
+            self.convert_pick("taisi", "対し")
+            self.backspace(2, how)
+            self.convert_pick("taiji", "胎児")
+            self.backspace(1, how)
+            self.convert_pick("sibou", "脂肪")
+            time.sleep(engine_mod.READY_COMMIT + 0.2)  # 胎脂肪 で考えていても、まだ登録しない
+            self.assertEqual(seen, [])
+            self.backspace(1, how)
+            self.assertEqual(seen, [])
+            time.sleep(engine_mod.READY_BS + 0.2)
+            self.assertEqual(seen, [("たいし", "胎脂")])
+            self.app.type("ga")
+            self.app.key(0x0D)
+            self.app.type("a")
+            self.app.key(0x0D)
+            self.assertEqual(seen, [("たいし", "胎脂")])  # あとからもう一度は登録しない
+            self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
 
     def test_assembled_word_is_registered(self):
         # たいし→対し を消す、胎児→胎、脂肪→脂 と組み立てると、たいし で 胎脂 が出る(1 回目は 2 番目)

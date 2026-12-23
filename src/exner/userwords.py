@@ -302,6 +302,23 @@ class Assembler:
         return {"kind": "B", "reading": reading, "word": stem, "stem": stem, "need": bs, "deleted": deleted,
                 "pieces": []}
 
+    def ready(self, client, commit, bs):
+        """いまの確定と BackSpace で組み立てがちょうど仕上がっているか(次の入力を待たずに登録してよいか)。
+        部品の読みで元の読みをちょうど作れるときだけ True。あいまいなものは今までどおり次の入力で決める。"""
+        ch = self.chain.get(client)
+        text, segs = commit.get("text") or "", commit.get("segs") or []
+        if not ch or commit.get("kind") != "convert" or not segs or bs >= len(text) \
+                or commit.get("t", self.clock()) - ch["t"] > WINDOW:
+            return False
+        kept, reading = text[:len(text) - bs], "".join(r for r, _ in segs)
+        if not is_kanji(kept) or len(ch["word"]) + len(kept) > MAX_WORD:
+            return False
+        pieces = [(p[1], p[2]) for p in ch["pieces"]] + [(reading, bs > 0)]
+        if ch["kind"] == "A":
+            return len(ch["word"]) + len(kept) <= len(ch["reading"]) and reading_fits(ch["reading"], pieces)
+        have = sum(len(p[0]) for p in ch["pieces"])
+        return have + len(kept) == ch["need"] and suffix_reading_ok(ch["reading"], pieces)
+
     def converting(self, client, reading):
         """組み立てた読みをもう一度変換しようとした(出るか試す): 組み立てはそこで終わり。"""
         ch = self.chain.get(client)
