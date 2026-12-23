@@ -51,6 +51,16 @@ def data():
         return _data
 
 
+@functools.lru_cache(maxsize=1)
+def kanji_readings():
+    """{漢字: その読みの集合}(単漢字の候補の表を逆に引く)。"""
+    out = {}
+    for reading, chars in data().get("kanji", {}).items():
+        for c in chars:
+            out.setdefault(c, set()).add(reading)
+    return out
+
+
 def normalize(reading):
     """記号の辞書を引く形に(全角の英数記号は半角、英字は小文字)。"""
     return "".join(HALF.get(c, c) for c in reading).lower()

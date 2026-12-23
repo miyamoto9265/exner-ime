@@ -7,7 +7,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from exner.converter import FUNCTION_WORDS  # noqa: E402
-from exner.userwords import Assembler, UserWords, assemble_segments, reading_fits, suffix_reading_ok  # noqa: E402
+from exner.userwords import Assembler, UserWords, assemble_segments, reading_fits, suffix_reading_ok, word_reads  # noqa: E402
 
 
 def conv(text, *segs, t=0.0):
@@ -53,20 +53,55 @@ class AssemblerTest(unittest.TestCase):
         self.a.finish("c")
         self.assertEqual(self.got, [("しよう", "視葉")])
 
+    def test_early_registers_loose_reading_once(self):
+        self.a.abandoned("c", "しよう", "使用")
+        self.a.observe("c", conv("視覚", ("しかく", "視覚")), 1, 0, "視")
+        self.assertTrue(self.a.early("c", conv("葉っぱ", ("はっぱ", "葉っぱ")), 2))
+        self.assertFalse(self.a.early("c", conv("葉っぱ", ("はっぱ", "葉っぱ")), 2))
+        self.a.observe("c", conv("葉っぱ", ("はっぱ", "葉っぱ")), 2, 0, "視葉")
+        self.a.finish("c")
+        self.assertEqual(self.got, [("しよう", "視葉")])
+
     def test_early_word_is_replaced_by_the_longer_one(self):
-        # 早めに登録した語は、組み立てが続いてもっと長い語になったら入れ替える
+        # 早めに登録した語が、組み立てが続いてもっと長い語になったら入れ替える
         dropped = []
         self.a.on_replaced = lambda r, w: dropped.append((r, w))
         self.a.abandoned("c", "しようか", "使用か")
         self.a.observe("c", conv("視覚", ("しかく", "視覚")), 1, 0, "視")
-        self.assertTrue(self.a.early("c", conv("葉っぱ", ("はっぱ", "葉っぱ")), 2))
-        self.assertFalse(self.a.early("c", conv("葉っぱ", ("はっぱ", "葉っぱ")), 2))  # 同じ語は 1 回だけ
-        self.assertEqual(self.got, [("しようか", "視葉")])
+        self.assertFalse(self.a.early("c", conv("葉っぱ", ("はっぱ", "葉っぱ")), 2))  # 読みが余っている
         self.a.observe("c", conv("葉っぱ", ("はっぱ", "葉っぱ")), 2, 0, "視葉")
+        self.a.chain["c"]["early"] = ("しようか", "視葉")
         self.a.observe("c", conv("科学", ("かがく", "科学")), 1, 0, "視葉科")
         self.a.finish("c")
         self.assertEqual(dropped, [("しようか", "視葉")])
-        self.assertEqual(self.got[-1], ("しようか", "視葉科"))
+        self.assertEqual(self.got, [("しようか", "視葉科")])
+
+    def test_mistyped_reading_is_not_used(self):
+        # 打ち間違えて消した読み(たいい)ではなく、部品の読みで作れる読み(たいし)で覚える
+        taiji, sibou = conv("胎児", ("たいじ", "胎児")), conv("脂肪", ("しぼう", "脂肪"))
+        for typed in (["たいし", "たいい"], ["たいい", "たいし"]):
+            self.got.clear()
+            for r in typed:
+                self.a.abandoned("c", r, "大意")
+            self.a.observe("c", taiji, 1, 0, "胎")
+            self.assertTrue(self.a.ready("c", sibou, 1))
+            self.a.observe("c", sibou, 1, 0, "胎脂")
+            self.a.finish("c")
+            self.assertEqual(self.got, [("たいし", "胎脂")])
+        # 消した読みが打ち間違いだけなら覚えない
+        self.got.clear()
+        self.a.abandoned("c", "たいい", "大意")
+        self.a.observe("c", taiji, 1, 0, "胎")
+        self.assertFalse(self.a.early("c", sibou, 1))
+        self.a.observe("c", sibou, 1, 0, "胎脂")
+        self.a.finish("c")
+        self.assertEqual(self.got, [])
+
+    def test_word_reads(self):
+        for w, r in (("胎脂", "たいし"), ("視葉", "しよう"), ("脆弱", "ぜいじゃく"), ("血管", "けっかん"), ("三階", "さんがい")):
+            self.assertTrue(word_reads(w, r), w)
+        self.assertFalse(word_reads("胎脂", "たいい"))
+        self.assertFalse(word_reads("視葉", "しようか"))
 
     def test_early_waits_while_the_reading_is_left_over(self):
         self.a.abandoned("c", "しんぞうけっかん", "心臓血管")
