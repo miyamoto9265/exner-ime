@@ -4,11 +4,11 @@ import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import filedialog, ttk
 
-from . import APP_NAME, __version__, dictio, exner_lm, feedback, win32
+from . import APP_NAME, __version__, color_emoji, dictio, exner_lm, feedback, win32
 from .config import resource_path
 
 FONT = "Yu Gothic UI"
-EMOJI_FONT = "Segoe UI Emoji"  # Yu Gothic UI には絵文字が無く、□ になる(tkinter は白黒で描く)
+EMOJI_FONT = "Segoe UI Emoji"  # Yu Gothic UI には絵文字が無く、□ になる(tkinter は白黒で描くので color_emoji で画像にする)
 NUM_FONT = "Segoe UI"
 INK, SUBTLE, LINE, ACCENT, SELECT_BG = "#16181d", "#8a9099", "#e4e7ea", "#3eb48e", "#e7f6ef"
 # ロゴのグラデーション(OKLCH の規則で導いた萌黄→青竹→浅葱、9 色)
@@ -149,6 +149,21 @@ class CandidateWindow:
             self.images[(key, w, h)] = tk.PhotoImage(data=make(w, h))
         return self.images[(key, w, h)]
 
+    @staticmethod
+    def is_emoji(cand):
+        return any(ord(ch) >= 0x1F000 or 0x2600 <= ord(ch) <= 0x27BF or ch == "\ufe0f" for ch in cand)
+
+    def emoji_image(self, cand):
+        """カラーの絵文字の画像(PhotoImage)。描けないときは None。"""
+        size = self.px(13)
+        key = ("emoji", cand, size)
+        if key not in self.images:
+            got = color_emoji.render(cand, size, EMOJI_FONT)
+            if len([k for k in self.images if k[0] == "emoji"]) > 400:  # 頁をめくり続けても増えすぎないように
+                self.images = {k: v for k, v in self.images.items() if k[0] != "emoji"}
+            self.images[key] = tk.PhotoImage(data=got[2]) if got else None
+        return self.images[key]
+
     def selected_row(self, w, h):
         s, sel = self.s, _rgb(SELECT_BG)
         bar_w, top, bottom = 3 * s, h * 0.1, h * 0.9
@@ -223,9 +238,11 @@ class CandidateWindow:
         small = tkfont.Font(root=self.root, font=F["small"]).measure
         x_text = self.MARGIN + self.INSET + self.NUM_W + self.GAP
         self.text_x = P(x_text)
+        # 絵文字はカラーの画像にして置く(描けなければ白黒の文字のまま)
+        pics = {cand: self.emoji_image(cand) for _, cand, _, _, _ in cands if self.is_emoji(cand)}
         # 幅は 104。長い候補や説明があるときだけ広げる
-        need = max([0] + [measure(cand) + (P(14) if ai else 0) + (small(desc) + P(12) if desc else 0)
-                          for _, cand, _, ai, desc in cands])
+        need = max([0] + [(pics[cand].width() if pics.get(cand) else measure(cand)) + (P(14) if ai else 0)
+                          + (small(desc) + P(12) if desc else 0) for _, cand, _, ai, desc in cands])
         w = max(P(self.W), P(x_text) + need + P(self.RIGHT + self.MARGIN))
         rh, y = P(self.ROW), P(self.PAD_TOP)
         for n, cand, selected, ai_pick, desc in cands:
@@ -235,8 +252,11 @@ class CandidateWindow:
                 c.create_image(P(self.MARGIN), y, anchor="nw", image=self.image("sel", rw, rh, self.selected_row))
             c.create_text(P(self.MARGIN + self.INSET + self.NUM_W / 2), mid, text=str(n), font=F["num"],
                           fill=ACCENT if selected else SUBTLE)
-            emoji = any(ord(ch) >= 0x1F000 or 0x2600 <= ord(ch) <= 0x27BF or ch == "\ufe0f" for ch in cand)
-            c.create_text(P(x_text), mid, text=cand, anchor="w", font=F["emoji" if emoji else "text"], fill=INK)
+            if pics.get(cand):
+                c.create_image(P(x_text) - 1, mid, anchor="w", image=pics[cand])  # 画像の左に 1px の余白がある
+            else:
+                c.create_text(P(x_text), mid, text=cand, anchor="w", font=F["emoji" if cand in pics else "text"],
+                              fill=INK)
             right = w - P(self.MARGIN + self.RIGHT)
             if ai_pick:  # Exner LM が上に上げた候補: 行の右端、上下のまん中に緑の小さな点
                 r = self.s * 2

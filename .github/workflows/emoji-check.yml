@@ -1,0 +1,16 @@
+name: emoji-check (temporary)
+on:
+  push:
+    branches: [claude/project-thread-yfa0bw]
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: pip install pillow numpy
+      - run: python .github/emoji-check/check.py out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: emoji-check, path: out}
