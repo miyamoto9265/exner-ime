@@ -1,5 +1,7 @@
-"""画面: 候補ウィンドウ、オン/オフの表示、設定画面。"""
+"""画面: 候補ウィンドウ、オン/オフの表示、自動登録の知らせ、設定画面。"""
+import math
 import re
+import time
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import filedialog, ttk
@@ -343,6 +345,202 @@ class ModeFlash:
         if self.timer:
             self.root.after_cancel(self.timer)
         self.timer = self.root.after(700, lambda: win32.hide(self.hwnd))
+
+
+class WordFlash:
+    """自動ユーザー辞書登録で語を覚えたとき、入力位置のそばに「胎脂（たいし）を辞書に登録しました」を出す。
+
+    白い角丸の板にロゴのグラデーションの細い縁(オン/オフの「あ」と同じ作り)、左にロゴの輪。
+    出るときに輪からロゴの色の粒が散り、板は下から少し浮き上がって現れ、約 2 秒で薄れて消える。
+    マウスは素通しで、打っている手は止めない。寸法は 100% のときの画素(画面の拡大率を掛ける)。
+    """
+
+    KEY = ModeFlash.KEY  # 透明にする色
+    H, R, PAD_L, RING, GAP, PAD_R, MARGIN = 32, 10, 8, 18, 8, 13, 16  # 板の高さ・角・余白・輪・間・右の余白・粒の余白
+    SHOW, HOLD, FADE, FRAME = 180, 2000, 320, 16  # 現れる・出しておく・薄れる時間(ミリ秒)、1 コマの間隔
+    BURST = (40, 620)  # 粒が散る始めと終わり(ミリ秒)
+    MAX_WORD = 16  # これより長い語は切って「…」
+
+    def __init__(self, root):
+        self.root = root
+        self.win = tk.Toplevel(root, bg=self.KEY)
+        self.hwnd = win32.make_floating(self.win)
+        try:
+            self.win.attributes("-transparentcolor", self.KEY)
+        except tk.TclError:
+            pass
+        self.canvas = tk.Canvas(self.win, bg=self.KEY, highlightthickness=0, bd=0)
+        self.canvas.pack()
+        self.s, self.cache, self.timer = None, {}, None
+        self.set_scale(root.winfo_fpixels("1i") / 96)
+
+    def px(self, v):
+        return max(1, int(round(v * self.s)))
+
+    def set_scale(self, s):
+        self.s = s
+        self.fonts = {"word": (FONT, -self.px(13), "bold"), "read": (FONT, -self.px(11)), "rest": (FONT, -self.px(12))}
+
+    def board(self, w, h):
+        """板の画像(粒の余白を含む窓全体)。外は透明色、外の縁はにじませない(透明色が混ざるため)。"""
+        key = (w, h, self.s)
+        if key in self.cache:
+            return self.cache[key]
+        s, m = self.s, self.px(self.MARGIN)
+        x0, y0, x1, y1 = m, m, w - m, h - m
+        bw = max(1.0, 1.5 * s)
+        outer = _in_round_rect(x0, y0, x1, y1, self.R * s)
+        inner = _in_round_rect(x0 + bw, y0 + bw, x1 - bw, y1 - bw, max(0.0, self.R * s - bw))
+        cx, cy = x0 + self.PAD_L * s + self.RING * s / 2, (y0 + y1) / 2
+        ro, ri = self.RING * s / 2, self.RING * s / 2 * 20 / 30  # ロゴの輪と同じ太さの比
+
+        def ring(x, y):
+            d = ((x - cx) ** 2 + (y - cy) ** 2) ** 0.5
+            return ri <= d <= ro
+
+        def color(x, y):
+            if not inner(x, y):
+                return _brand_at((x - x0) / max(1.0, x1 - x0))
+            if ring(x, y):
+                return _brand_at((x - cx + ro + y - cy + ro) / (4 * ro))
+            return (255, 255, 255)
+
+        def which(x, y):
+            return 0 if not inner(x, y) else (1 if ring(x, y) else 2)
+        k, keyc = 4, _rgb(self.KEY)
+        offs = [(i + 0.5) / k for i in range(k)]
+
+        def pixel(x, y):
+            if not outer(x + 0.5, y + 0.5):
+                return keyc
+            if which(x, y) == which(x + 1, y) == which(x, y + 1) == which(x + 1, y + 1) == 2:
+                return (255, 255, 255)
+            acc = [0.0, 0.0, 0.0]
+            for dy in offs:
+                for dx in offs:
+                    col = color(x + dx, y + dy)
+                    for i in range(3):
+                        acc[i] += col[i]
+            return [v / (k * k) for v in acc]
+        # 外の余白は透明色だけなので、板の上下の帯の外は 1 行で済む(_png の band は使えない: 縁の色が横に変わる)
+        img = tk.PhotoImage(data=_png(w, h, pixel))
+        if len(self.cache) > 16:
+            self.cache.pop(next(iter(self.cache)))
+        self.cache[key] = img
+        return img
+
+    def show(self, word, reading, rect=None):
+        if rect:
+            x, top, h = rect[0], rect[1], rect[3] - rect[1]
+        else:
+            x, top, h = win32.caret_rect()
+        area, scale = win32.monitor_at(x, top + h)
+        if scale and abs(scale - self.s) > 1e-3:
+            self.set_scale(scale)
+        if len(word) > self.MAX_WORD:
+            word = word[:self.MAX_WORD - 1] + "…"
+        parts = [(word, "word", INK), (f"（{reading}）", "read", SUBTLE), ("を辞書に登録しました", "rest", INK)]
+        widths = [tkfont.Font(root=self.root, font=self.fonts[f]).measure(t) for t, f, _ in parts]
+        s, m = self.s, self.px(self.MARGIN)
+        bh = self.px(self.H)
+        tx = self.px(self.PAD_L + self.RING + self.GAP)
+        bwid = tx + sum(widths) + self.px(self.PAD_R)
+        bwid += (-bwid) % self.px(4)  # 幅を 4 の倍数にそろえて、作った板を使い回しやすくする
+        w, wh = bwid + 2 * m, bh + 2 * m
+        c = self.canvas
+        c.delete("all")
+        c.config(width=w, height=wh)
+        c.create_image(0, 0, anchor="nw", image=self.board(w, wh))
+        cy = m + bh / 2
+        cx = m + self.PAD_L * s + self.RING * s / 2
+        self.center = (cx, cy)
+        # 輪から広がる波紋(ロゴの青竹色)と、まわりに散る粒 10 個(星とまるを交互に、ロゴの 9 色を順に)
+        self.pulse = c.create_oval(cx, cy, cx, cy, outline=BRAND[4], width=0)
+        self.sparks = []
+        for i in range(10):
+            a = 2 * math.pi * (i / 10) + (0.3 if i % 2 else 0.0)
+            dist = (16 if i % 2 else 24) * s * (0.55 if math.cos(a) > 0.3 else 1.0)  # 右は字に重なるので短く
+            col = "#{:02x}{:02x}{:02x}".format(*(int(v) for v in _brand_at(i / 9)))
+            item = (c.create_polygon(cx, cy, cx, cy, fill=col, outline="") if i % 2 == 0
+                    else c.create_oval(cx, cy, cx, cy, fill=col, width=0))
+            self.sparks.append((item, i % 2 == 0, math.cos(a), math.sin(a), dist))
+        tx += m
+        for (t, f, col), tw in zip(parts, widths):
+            c.create_text(tx, cy, text=t, font=self.fonts[f], fill=col, anchor="w")
+            tx += tw
+        # 置く場所: 入力中の行のすぐ下、板の左端を入力位置にそろえる。入らなければ行の上
+        self.win.update_idletasks()
+        px, py = x - m, top + h + 6 - m
+        if area:
+            px = min(max(area[0] - m, px), area[2] - w + m)
+            if py + wh - m > area[3]:
+                py = max(area[1] - m, top - wh + m - 6)
+        self.pos, self.size = (px, py), (w, wh)
+        self.lift = self.px(6)
+        self.set_alpha(0.0)
+        self.win.geometry(f"{w}x{wh}+{px}+{py + self.lift}")
+        win32.place(self.hwnd, px, py + self.lift, w, wh)
+        if self.timer:
+            self.root.after_cancel(self.timer)
+        self.t0 = time.monotonic()
+        self.step()
+
+    def set_alpha(self, a):
+        try:
+            self.win.attributes("-alpha", max(0.0, min(0.99, a)))
+        except tk.TclError:
+            pass
+
+    def step(self):
+        ms = (time.monotonic() - self.t0) * 1000
+        px, py = self.pos
+        w, wh = self.size
+        end = self.SHOW + self.HOLD + self.FADE
+        if ms >= end:
+            self.timer = None
+            win32.hide(self.hwnd)
+            return
+        if ms < self.SHOW:  # 下から浮き上がりながら現れる
+            f = 1 - (1 - ms / self.SHOW) ** 3
+            self.set_alpha(f)
+            dy = int(round(self.lift * (1 - f)))
+            win32.place(self.hwnd, px, py + dy, w, wh)
+        elif ms < self.SHOW + self.FRAME * 2:
+            self.set_alpha(1.0)
+            win32.place(self.hwnd, px, py, w, wh)
+        elif ms > self.SHOW + self.HOLD:  # 薄れて消える
+            self.set_alpha(1 - (ms - self.SHOW - self.HOLD) / self.FADE)
+        b0, b1 = self.BURST
+        cx, cy = self.center
+        ring = self.RING * self.s / 2
+        t = (ms - b0) / (b1 - b0)
+        if 0 < t < 0.75:  # 波紋: 輪の大きさから 2 倍まで広がりながら細くなる
+            u = t / 0.75
+            r = ring * (1 + 1.1 * (1 - (1 - u) ** 2))
+            self.canvas.coords(self.pulse, cx - r, cy - r, cx + r, cy + r)
+            self.canvas.itemconfigure(self.pulse, width=max(1.0, 2.6 * self.s * (1 - u)), state="normal")
+        else:
+            self.canvas.itemconfigure(self.pulse, state="hidden")
+        for item, star, dx, dy, dist in self.sparks:
+            if not 0 < t < 1:
+                self.canvas.itemconfigure(item, state="hidden")
+                continue
+            d = ring + dist * (1 - (1 - t) ** 3)
+            x, y = cx + dx * d, cy + dy * d
+            if star:  # 4 つ角の星。少し回りながら縮む
+                r = 4.6 * self.s * (1 - t) ** 0.8
+                spin = 1.2 * t
+                pts = []
+                for j in range(8):
+                    a = spin + j * math.pi / 4
+                    rr = r if j % 2 == 0 else r * 0.32
+                    pts += [x + rr * math.cos(a), y + rr * math.sin(a)]
+                self.canvas.coords(item, *pts)
+            else:
+                r = 2.2 * self.s * (1 - t) ** 0.7
+                self.canvas.coords(item, x - r, y - r, x + r, y + r)
+            self.canvas.itemconfigure(item, state="normal")
+        self.timer = self.root.after(self.FRAME, self.step)
 
 
 def engine_status():

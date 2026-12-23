@@ -211,9 +211,11 @@ class Segment:
 
 
 class Engine:
-    def __init__(self, converter, settings, on_change, push=lambda client: None):
-        """on_change(what): 画面を更新してほしいとき。push(client): 入力方式に状態を取りに来てほしいとき。"""
+    def __init__(self, converter, settings, on_change, push=lambda client: None, on_word=lambda reading, word: None):
+        """on_change(what): 画面を更新してほしいとき。push(client): 入力方式に状態を取りに来てほしいとき。
+        on_word(読み, 語): 自動ユーザー辞書登録で新しい語を覚えたとき(画面に知らせを出す)。"""
         self.converter, self.settings, self.on_change, self.push = converter, settings, on_change, push
+        self.on_word = on_word
         # trace: いまの 1 回の入力(打ち始めから確定・取り消しまで)の状態。自動ユーザー辞書登録の組み立ての
         # 判定に使う。メモリの中だけで、ファイルには書かない
         self.trace, self.last_commit = None, {}
@@ -1071,7 +1073,8 @@ class Engine:
     def on_assembled(self, reading, word):
         """分割入力で組み立てた語が見つかった。"""
         if self.settings["user_words_auto"]:
-            self.user_words.add(reading, word, "auto")
+            if self.user_words.add(reading, word, "auto"):
+                self.on_word(reading, word)
             self.on_change("dict")
 
     # ---- 1 回の入力の区切り(組み立ての判定用。メモリの中だけ)
