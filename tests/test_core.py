@@ -618,6 +618,17 @@ class EngineTest(unittest.TestCase):
         self.e.on_assembled("てすと", "手素")
         self.assertEqual(self.e.user_words.lookup("てすと"), [])
 
+    def test_assembled_word_notifies_once(self):
+        # 自動ユーザー辞書登録で新しい語を覚えたときだけ画面に知らせる(2 回目からは回数を足すだけ)
+        seen = []
+        self.e.on_word = lambda r, w: seen.append((r, w))
+        self.e.on_assembled("しよう", "視葉")
+        self.e.on_assembled("しよう", "視葉")
+        self.assertEqual(seen, [("しよう", "視葉")])
+        self.e.settings["user_words_auto"] = False
+        self.e.on_assembled("てすと", "手素")
+        self.assertEqual(seen, [("しよう", "視葉")])
+
     def test_assembled_after_partial_kana_rewrite(self):
         # たいし を変換 → かなに戻して「し」だけ消し、「たい」を残して「たいじ→胎児」にする操作でも「たいし」を覚える
         self.app.type("taisi")

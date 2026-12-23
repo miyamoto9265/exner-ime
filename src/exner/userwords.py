@@ -62,6 +62,7 @@ class UserWords:
             return ((self.data.get(reading) or {}).get(word) or {}).get("how", "auto")
 
     def add(self, reading, word, how="auto", n=1):
+        """登録する。初めて登録した語なら True(登録済みの語は回数を足して False)。"""
         with self.lock:
             today = time.strftime("%Y-%m-%d")
             e = self.data.setdefault(reading, {}).get(word)
@@ -71,6 +72,7 @@ class UserWords:
                 e["n"] += n
                 e["last"] = today
         self.save()
+        return e is None
 
     def add_many(self, entries, how="manual", n=2):
         """[(読み, 語, 品詞 か None)] をまとめて登録する(ほかの IME の辞書の読み込み)。登録済みの語は重ねない。

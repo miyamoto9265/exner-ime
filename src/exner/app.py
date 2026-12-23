@@ -13,7 +13,7 @@ from . import APP_NAME, exner_lm, feedback, local_lm, updater, win32
 from .config import Settings, resource_path, setup_logging
 from .converter import Converter
 from .engine import Engine
-from .ui import CandidateWindow, ModeFlash, SettingsWindow
+from .ui import CandidateWindow, ModeFlash, SettingsWindow, WordFlash
 
 log = logging.getLogger(__name__)
 MUTEX_NAME = "ExnerIMESingleInstance"
@@ -40,7 +40,8 @@ class App:
         self.settings = Settings()
         self.queue = WakeQueue()
         self.server = win32.PipeServer(self.handle)
-        self.engine = Engine(Converter(), self.settings, lambda what: self.queue.put((what,)), self.server.push)
+        self.engine = Engine(Converter(), self.settings, lambda what: self.queue.put((what,)), self.server.push,
+                             on_word=lambda reading, word: self.queue.put(("word", reading, word)))
         self.root = tk.Tk()
         self.root.withdraw()
         self.settings_window = None
@@ -48,6 +49,7 @@ class App:
         ctypes.windll.ole32.CoInitialize(None)  # MSAA でキャレット位置を聞くため
         self.candidates = CandidateWindow(self.root, on_settings=self.open_settings)
         self.flash = ModeFlash(self.root)
+        self.word_flash = WordFlash(self.root)  # 自動ユーザー辞書登録で語を覚えたときの知らせ
         self.tray = win32.TrayIcon(
             {"on": resource_path("assets", "app.ico"), "off": resource_path("assets", "app.ico")},  # 日本語/英字は入力の表示(あ/A)が出す
             self.tray_menu, lambda cid: self.queue.put(("cmd", cid)), lambda: self.queue.put(("cmd", CMD_SETTINGS)))
@@ -117,6 +119,11 @@ class App:
                     self.refresh_settings()
                 elif msg[0] == "dict":
                     self.refresh_settings()
+                elif msg[0] == "word":
+                    try:
+                        self.word_flash.show(msg[2], msg[1], self.engine.rect)
+                    except Exception:  # 知らせが出せなくても入力は続ける
+                        log.exception("could not show the registered word")
                 dirty = True
         except queue.Empty:
             pass
