@@ -676,6 +676,32 @@ class EngineTest(unittest.TestCase):
             self.assertEqual(seen, [("たいし", "胎脂")])
             self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
 
+    def test_assembling_again_after_giving_up_halfway(self):
+        # 胎 まで作ってやめ、同じ場所でもう一度 たいし を消すところから始めても登録する
+        for again in (0x08, 0x1B, None):  # Space で変換して BackSpace・Esc で消す / 確定してから消す
+            with self.subTest(again=again):
+                self.e.user_words.data = {}
+                self.convert_pick("taisi", "対し")
+                self.backspace(2)
+                self.convert_pick("taiji", "胎児")
+                self.backspace(1)
+                if again is None:
+                    self.convert_pick("taisi", "対し")
+                    self.backspace(2)
+                else:
+                    self.app.type("taisi")
+                    self.app.key(0x20)
+                    self.app.wait()
+                    while self.e.composing():
+                        self.app.key(again)
+                self.convert_pick("taiji", "胎児")
+                self.backspace(1)
+                self.convert_pick("sibou", "脂肪")
+                self.backspace(1)
+                self.app.type("g")
+                self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+                self.app.key(0x1B)
+
     def test_loose_reading_is_registered_early(self):
         # 部品の読みが元の読みとずれる組み立て(し＋は で しよう)も、手が止まるか次を打ち始めたところで登録する
         seen = []

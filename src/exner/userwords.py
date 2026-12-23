@@ -227,11 +227,10 @@ class Assembler:
 
     def abandoned(self, client, reading, text="", keep_chain=True, undo=()):
         """変換したが確定せずに消した(A の始まり)。組み立ての途中で候補を見て消したとき(かく→各 を消す など)は、
-        組み立てを続ける。"""
+        組み立てを続ける。ただし途中でやめて新しく始めたのかもしれないので、読みは覚えておく(次の部品で決める: restarted)。"""
         ch = self.chain.get(client)
-        if keep_chain and ch and self.clock() - ch["t"] <= WINDOW:
-            return
-        self.finish(client)
+        if not (keep_chain and ch and self.clock() - ch["t"] <= WINDOW):
+            self.finish(client)
         if len(reading) >= MIN_READING:
             now = self.clock()
             keep = [f for f in self.failed.get(client, []) if now - f[2] <= WINDOW and f[0] != reading]
@@ -269,6 +268,16 @@ class Assembler:
             ch["reading"], ch["failed"], ch["undo_n"] = c[0], c[1], len(undo)
             ch["others"] = [x for x in cands if x is not c]  # もっと長い語になったら、また選び直す
 
+    def restarted(self, client, kept):
+        """組み立ての途中で別の読みを消したあと、前の続きとしては読めない部品が来た: 新しく組み立て始めたとみなす
+        (胎 まで作ってやめ、たいし を消して 胎児→胎 から始めたら、胎胎 ではなく 胎 の 1 歩目)。"""
+        ch = self.chain.get(client)
+        if not ch or ch["kind"] != "A" or not self.failed.get(client):
+            return False
+        word = ch["word"] + kept
+        return not any(word_reads(word, r[:k]) for r in [ch["reading"]] + [c[0] for c in ch["others"]]
+                       for k in range(len(word), len(r) + 1))
+
     def _pick_failed(self, client, now, reading, trimmed, deleted):
         """A の 1 歩目に合う「直前に消した読み」を新しい順に探す。
         - 後ろを消さずに確定した 1 歩目(さい→再 など): 元の読みがその読みで始まること(さいこう は さい で始まる)。
@@ -303,7 +312,10 @@ class Assembler:
             ch = None
         if ch and not other_edits and commit.get("kind") == "convert" and segs:
             cut = len(text) - (bs if bs < len(text) else bs_first or 0)
-            if 0 < cut:
+            if 0 < cut and bs < len(text) and self.restarted(client, text[:cut]):
+                self.finish(client)
+                ch = None
+            elif 0 < cut:
                 self.choose_reading(ch, (text[:cut], reading, cut < len(text), text[cut:]))
         if ch and not other_edits and commit.get("kind") == "convert" and segs and bs >= len(text) \
                 and bs_first and bs_first < len(text):
