@@ -1,4 +1,5 @@
 """分割入力で組み立てた語の検出(userwords.Assembler)と登録した語の保存。Windows でなくても動く。"""
+import itertools
 import os
 import sys
 import tempfile
@@ -7,7 +8,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
 
 from exner.converter import FUNCTION_WORDS  # noqa: E402
-from exner.userwords import Assembler, UserWords, assemble_segments, reading_fits, suffix_reading_ok, word_reads  # noqa: E402
+from exner.userwords import Assembler, UserWords, assemble_segments, pieces_read, reading_fits, suffix_reading_ok, word_reads  # noqa: E402
 
 
 def conv(text, *segs, t=0.0):
@@ -77,25 +78,32 @@ class AssemblerTest(unittest.TestCase):
         self.assertEqual(self.got, [("しようか", "視葉科")])
 
     def test_mistyped_reading_is_not_used(self):
-        # 打ち間違えて消した読み(たいい)ではなく、部品の読みで作れる読み(たいし)で覚える
+        # 打ち間違えて消した読み(たいい・たし など)ではなく、組み立てた語の読み(たいし)で覚える。消した順によらない
         taiji, sibou = conv("胎児", ("たいじ", "胎児")), conv("脂肪", ("しぼう", "脂肪"))
-        for typed in (["たいし", "たいい"], ["たいい", "たいし"]):
+
+        def assemble(typed, whole):
             self.got.clear()
             for r in typed:
-                self.a.abandoned("c", r, "大意")
+                self.a.abandoned("c", r, "大意", keep_chain=False)
             self.a.observe("c", taiji, 1, 0, "胎")
-            self.assertTrue(self.a.ready("c", sibou, 1))
-            self.a.observe("c", sibou, 1, 0, "胎脂")
+            now = self.a.ready("c", sibou, 1) or self.a.early("c", sibou, 1)
+            self.a.observe("c", sibou, *((4, 0, "", 1) if whole else (1, 0, "胎脂")))
             self.a.finish("c")
-            self.assertEqual(self.got, [("たいし", "胎脂")])
-        # 消した読みが打ち間違いだけなら覚えない
-        self.got.clear()
-        self.a.abandoned("c", "たいい", "大意")
-        self.a.observe("c", taiji, 1, 0, "胎")
-        self.assertFalse(self.a.early("c", sibou, 1))
-        self.a.observe("c", sibou, 1, 0, "胎脂")
-        self.a.finish("c")
-        self.assertEqual(self.got, [])
+            return now
+
+        wrong = ["たいい", "たし", "たいしい", "たす"]
+        for n in range(1, 4):
+            for typed in itertools.permutations(["たいし"] + wrong, n):
+                for whole in (False, True):
+                    with self.subTest(typed=typed, whole=whole):
+                        now = assemble(typed, whole)
+                        self.assertEqual(set(self.got), {("たいし", "胎脂")} if "たいし" in typed else set())
+                        self.assertEqual(now, "たいし" in typed)
+
+    def test_reading_missing_from_the_kanji_table(self):
+        # 残した字の読みが表に無くても、消した字の読みから切れ目が分かれば覚える(心臓→心 は しん)
+        self.assertTrue(pieces_read("しんう", [("心", "しんぞう", True, "臓"), ("雨", "う", False, "")]))
+        self.assertFalse(pieces_read("たし", [("胎", "たいじ", True, "児"), ("脂", "しぼう", True, "肪")]))
 
     def test_word_reads(self):
         for w, r in (("胎脂", "たいし"), ("視葉", "しよう"), ("脆弱", "ぜいじゃく"), ("血管", "けっかん"), ("三階", "さんがい")):
