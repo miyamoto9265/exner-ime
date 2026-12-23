@@ -17,7 +17,7 @@ from .ui import CandidateWindow, ModeFlash, SettingsWindow
 
 log = logging.getLogger(__name__)
 MUTEX_NAME = "ExnerIMESingleInstance"
-CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_UPDATE, CMD_LIVE, CMD_FEEDBACK, CMD_QUIT = 1, 2, 3, 4, 5, 6, 9
+CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_UPDATE, CMD_LIVE, CMD_FEEDBACK, CMD_DICT, CMD_QUIT = 1, 2, 3, 4, 5, 6, 7, 9
 UPDATE_EVERY = 20 * 3600  # 新しい版を確かめる間隔(秒)。起動のたびではなく 1 日 1 回くらい
 POLL_MS = 1000  # 念のための見回りの間隔。ふだんは WakeQueue が知らせた時だけ動く
 
@@ -132,6 +132,8 @@ class App:
             self.set_setting("live_conversion", not self.engine.live_enabled)
         elif cid == CMD_SETTINGS:
             self.open_settings()
+        elif cid == CMD_DICT:
+            self.open_settings(page="dict")
         elif cid == CMD_UPDATE:
             self.install_update()
         elif cid == CMD_FEEDBACK:
@@ -145,6 +147,7 @@ class App:
                 (CMD_LIVE, "ライブ変換", self.engine.live_enabled),
                 None,
                 (CMD_SETTINGS, "設定…", False),
+                (CMD_DICT, "ユーザー辞書…", False),
                 (CMD_FEEDBACK, "ご意見・不具合の報告…", False),
                 *([(CMD_UPDATE, f"{APP_NAME} {self.update_info['version']} に更新", False)] if self.update_info else []),
                 None,
@@ -158,12 +161,14 @@ class App:
         self.settings[key] = value
         self.update_tray()
 
-    def open_settings(self, welcome=False):
+    def open_settings(self, welcome=False, page="general"):
         if self.settings_window and self.settings_window.win.winfo_exists():
+            if page != "general" and self.settings_window.page != page:
+                self.settings_window.go(page)
             self.settings_window.win.lift()
             self.settings_window.win.focus_force()
             return
-        self.settings_window = SettingsWindow(self.root, self, welcome)
+        self.settings_window = SettingsWindow(self.root, self, welcome, page)
 
     # ---- 更新(通信は updater.py だけ)
     def maybe_check_update(self, force=False):

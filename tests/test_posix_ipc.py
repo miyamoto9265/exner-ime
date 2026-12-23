@@ -98,6 +98,41 @@ class PosixIPCTest(unittest.TestCase):
         self.assertTrue(info2["ai_enabled"])
         self.assertTrue(info2["live_conversion"])
 
+    def test_user_dictionary_commands(self):
+        """ユーザー辞書の窓(macOS の入力メニュー・Linux の dict_window)が使う WORDS_* 命令。"""
+        from exner.userwords import UserWords
+        self.daemon.engine.user_words = UserWords(os.path.join(self.tmp.name, "user_words.json"))
+        cid = "dict-window"
+
+        def ask(*parts):
+            return json.loads(_req_ephemeral(self.sock_path, cid, "\t".join(parts)))
+
+        self.assertEqual(ask("WORDS"), {"auto": True, "items": []})
+        self.assertFalse(ask("WORDS_ADD", "abc", "語")["ok"])          # 読みはひらがなだけ
+        self.assertFalse(ask("WORDS_ADD", "", "語")["ok"])
+        self.assertTrue(ask("WORDS_ADD", "サイコウ", "再校")["ok"])     # カタカナの読みはひらがなにする
+        self.assertTrue(ask("WORDS_ADD", "しよう", "視葉")["ok"])
+        items = ask("WORDS")["items"]
+        self.assertEqual({(r, w, how) for r, w, _, how in items}, {("さいこう", "再校", "manual"), ("しよう", "視葉", "manual")})
+        self.assertEqual(self.daemon.engine.user_words.lookup("さいこう")[0][0], "再校")
+
+        self.assertEqual(ask("WORDS_DEL", "さいこう", "再校", "しよう", "視葉")["removed"], 2)
+        self.assertEqual(ask("WORDS")["items"], [])
+
+        self.assertEqual(ask("WORDS_AUTO", "0"), {"ok": True, "auto": False})
+        self.assertFalse(self.daemon.settings["user_words_auto"])
+        self.assertFalse(ask("WORDS")["auto"])
+
+        src = os.path.join(self.tmp.name, "in.txt")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write("たいし\t胎脂\t名詞\nしよう\t視葉\t名詞\n")
+        res = ask("WORDS_IMPORT", src)
+        self.assertTrue(res["ok"])
+        self.assertIn("2 語を読み込みました", res["message"])
+        out = os.path.join(self.tmp.name, "out.txt")
+        self.assertEqual(ask("WORDS_EXPORT", out), {"ok": True, "message": "2 語を書き出しました。"})
+        self.assertFalse(ask("WORDS_IMPORT", os.path.join(self.tmp.name, "none.txt"))["ok"])
+
 
 if __name__ == "__main__":
     unittest.main()

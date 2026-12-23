@@ -86,7 +86,7 @@ Exner が通信するのは、新しい版があるかを確かめるときだ�
 | ファイル | 中身 | 消し方 |
 |---|---|---|
 | `%APPDATA%\Exner IME\user_dict.json` | 自分で選び直した変換（読みと選んだ語、選んだ回数） | 設定の「覚えた変換を消去」 |
-| `%APPDATA%\Exner IME\user_words.json` | ユーザー辞書（自分で登録した語と、分割入力で組み立てて自動登録した語） | 設定の「ユーザー辞書」、自動登録は設定で切れる |
+| `%APPDATA%\Exner IME\user_words.json` | ユーザー辞書（自分で登録した語と、分割入力で組み立てて自動登録した語） | 「ユーザー辞書」の窓（Windows は通知領域の Exner のメニュー、macOS・Linux は入力メニューの「ユーザー辞書…」）。自動登録もそこで切れる |
 | `%APPDATA%\Exner IME\settings.json` | 設定 | — |
 | `%LOCALAPPDATA%\Exner IME\exner.log` | 動作のエラーだけ（入力した文章は書かない） | 消してかまわない |
 | `%TEMP%\exner-ime-<版>-setup.exe`（小さい更新では `-update.exe`） | 「更新する」を押したときに取ってきたインストーラー | 消してかまわない |
@@ -98,7 +98,7 @@ Exner が通信するのは、新しい版があるかを確かめるときだ�
 | 場所 | 中身 |
 |---|---|
 | `tip/` | Windows TSF の DLL（C++） |
-| `src/exner/` | IME の本体（Python）。変換、Exner LM の実行部（`exner_lm.py`、numpy ＋ ONNX Runtime）、自動ユーザー辞書登録（`userwords.py`）、UNIX ソケットデーモン（`posix_ipc.py`）、Linux IBus エンジン（`ibus_main.py`）、Windows UI・設定 |
+| `src/exner/` | IME の本体（Python）。変換、Exner LM の実行部（`exner_lm.py`、numpy ＋ ONNX Runtime）、自動ユーザー辞書登録（`userwords.py`）、UNIX ソケットデーモン（`posix_ipc.py`）、Linux IBus エンジン（`ibus_main.py`）と Linux のユーザー辞書の窓（`dict_window.py`）、Windows UI・設定 |
 | `packaging/macos/` | macOS（Apple Silicon）InputMethodKit フロントエンド（Swift）とビルド・導入スクリプト |
 | `packaging/linux/` | Linux IBus コンポーネント定義と導入・パッケージ作成スクリプト |
 | `packaging/`、`build.ps1` | Windows 用 PyInstaller・Inno Setup インストーラー作成。インストーラーの画面は `packaging/installer-ui/`（C# WPF、.NET Framework 4.8） |

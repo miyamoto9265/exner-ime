@@ -5,6 +5,7 @@
 #   /usr/lib/exner-ime/python/         同梱の Python (python-build-standalone、uv で取得) と依存パッケージ
 #   /usr/lib/exner-ime/app/            Exner IME 本体 (src・assets・同梱の並べ替えモデル models/lm)
 #   /usr/lib/exner-ime/exner-daemon    変換の常駐プロセス (同梱の Python で exner.posix_ipc)
+#   /usr/lib/exner-ime/exner-dict      ユーザー辞書の窓 (システムの python3 + GTK 3 で exner.dict_window。入力メニューから開く)
 #   /usr/lib/exner-ime/ibus-engine-exner  IBus の窓口 (システムの python3 + python3-gi で exner.ibus_main)
 #   /usr/share/ibus/component/exner.xml
 #
@@ -85,13 +86,20 @@ cat > "$LIB/exner-daemon" <<'SH'
 export PYTHONPATH=/usr/lib/exner-ime/app/src
 exec /usr/lib/exner-ime/python/bin/python3 -s -m exner.posix_ipc "$@"
 SH
+cat > "$LIB/exner-dict" <<'SH'
+#!/bin/sh
+# ユーザー辞書の窓。IBus の入力メニューの「ユーザー辞書…」から開く (読み書きは常駐プロセスに頼む)。
+# IBus の窓口と同じくシステムの python3 + GTK 3 で動く (同梱の Python の Tk は日本語の字形を出せない)。
+export PYTHONPATH=/usr/lib/exner-ime/app/src
+exec /usr/bin/python3 -s -m exner.dict_window "$@"
+SH
 cat > "$LIB/ibus-engine-exner" <<'SH'
 #!/bin/sh
 # IBus から起動される Exner IME の窓口。キーは常駐プロセス (exner-daemon) に渡す。
 export PYTHONPATH=/usr/lib/exner-ime/app/src
 exec /usr/bin/python3 -s -m exner.ibus_main --ibus --daemon /usr/lib/exner-ime/exner-daemon "$@"
 SH
-chmod 755 "$LIB/exner-daemon" "$LIB/ibus-engine-exner"
+chmod 755 "$LIB/exner-daemon" "$LIB/exner-dict" "$LIB/ibus-engine-exner"
 cp "$REPO_ROOT/assets/app.png" "$ROOT/usr/share/icons/hicolor/256x256/apps/exner-ime.png" 2>/dev/null || true
 sed -e "s|__EXNER_LIBEXEC__/exner-ibus-launcher --ibus|/usr/lib/exner-ime/ibus-engine-exner|" \
     -e "s|__EXNER_ICON__|/usr/share/icons/hicolor/256x256/apps/exner-ime.png|" \

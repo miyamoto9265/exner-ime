@@ -259,6 +259,18 @@ def open_feedback():
         logging.exception("feedback page")
 
 
+def open_dictionary(daemon_launcher=None):
+    """ユーザー辞書の窓(exner.dict_window、GTK 3)を別のプロセスで開く。配布版は常駐プロセスを起こすスクリプトの
+    隣の exner-dict、無ければ(開発用の導入)この Python で。"""
+    side = os.path.join(os.path.dirname(daemon_launcher), "exner-dict") if daemon_launcher else ""
+    cmd = [side] if side and os.access(side, os.X_OK) else [sys.executable, "-m", "exner.dict_window"]
+    try:
+        subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except OSError:
+        logging.exception("dictionary window")
+
+
 class ExnerIBusEngine(IBus.Engine):
     __gtype_name__ = "ExnerIBusEngine"
     daemon_launcher = None  # main() で --daemon が渡されたら、常駐プロセスに頼む
@@ -310,6 +322,12 @@ class ExnerIBusEngine(IBus.Engine):
             True, True,
             IBus.PropState.CHECKED if info.get("live_conversion") else IBus.PropState.UNCHECKED, None,
         )
+        self.prop_dict = IBus.Property.new(
+            "exner.dict", IBus.PropType.NORMAL,
+            IBus.Text.new_from_string("ユーザー辞書…"), None,
+            IBus.Text.new_from_string("登録した語の一覧・追加・削除、ほかの IME の辞書の読み込み"),
+            True, True, IBus.PropState.UNCHECKED, None,
+        )
         self.prop_feedback = IBus.Property.new(
             "exner.feedback", IBus.PropType.NORMAL,
             IBus.Text.new_from_string("ご意見・不具合の報告…"), None,
@@ -332,6 +350,7 @@ class ExnerIBusEngine(IBus.Engine):
         )
         self.props.append(self.prop_ai)
         self.props.append(self.prop_live)
+        self.props.append(self.prop_dict)
         self.props.append(self.prop_feedback)
         self.props.append(self.prop_update)
         self.props.append(self.prop_update_auto)
@@ -386,6 +405,9 @@ class ExnerIBusEngine(IBus.Engine):
             self._ask(f"SET_AI\t{on}")
         elif prop_name == "exner.live":
             self._ask(f"SET_LIVE\t{on}")
+        elif prop_name == "exner.dict":
+            open_dictionary(self.daemon_launcher)
+            return
         elif prop_name == "exner.feedback":
             open_feedback()
             return

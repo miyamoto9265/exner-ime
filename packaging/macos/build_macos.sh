@@ -31,6 +31,8 @@ else
     -framework Cocoa -framework InputMethodKit \
     "$REPO_ROOT/packaging/macos/ExnerIMK.swift" \
     -o "$APP_BUNDLE/Contents/MacOS/ExnerIME"
+  "$REPO_ROOT/packaging/macos/build_dictionary_app.sh" "$APP_BUNDLE/Contents/Resources" "$VERSION"
+  codesign --force --sign - "$APP_BUNDLE/Contents/Resources/ExnerDictionary.app"
 
   codesign --force --deep --sign - "$APP_BUNDLE"
 fi
