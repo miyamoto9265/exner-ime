@@ -286,6 +286,7 @@ class ExnerIBusEngine(IBus.Engine):
         else:
             self.core = LocalCore(push=self._on_async_push)
         self._poll_gen = 0
+        self.password = False  # いまの入力欄がパスワードや暗証番号の欄か
         self.lookup = IBus.LookupTable.new(PAGE_SIZE, 0, True, True)
         self.props = IBus.PropList()
         self._init_props()
@@ -424,6 +425,12 @@ class ExnerIBusEngine(IBus.Engine):
             return
         self._refresh_props()
 
+    def do_set_content_type(self, purpose, hints):
+        """入力欄の種類。パスワードや暗証番号の欄ではキーに手を出さない(変換せず、覚えもしない)。"""
+        was, self.password = self.password, int(purpose) in (int(IBus.InputPurpose.PASSWORD), int(IBus.InputPurpose.PIN))
+        if self.password and not was:
+            self.do_reset()
+
     def do_focus_out(self):
         self._poll_gen += 1
         self._ask("FOCUS")
@@ -449,7 +456,7 @@ class ExnerIBusEngine(IBus.Engine):
 
     # ---- キー
     def do_process_key_event(self, keyval, keycode, state):
-        if state & IBus.ModifierType.RELEASE_MASK:
+        if self.password or state & IBus.ModifierType.RELEASE_MASK:
             return False
         vk, mods, ch = _map_key(keyval, state)
         if vk == 0 and not ch:

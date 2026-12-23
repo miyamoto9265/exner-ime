@@ -43,6 +43,21 @@ class IBusEngineTest(unittest.TestCase):
             kv = getattr(IBus, "KEY_" + ch)
             self.assertTrue(eng.do_process_key_event(kv, 0, IBus.ModifierType.SHIFT_MASK if shift else 0))
 
+    def test_password_field_is_left_alone(self):
+        eng = self.im.ExnerIBusEngine()
+        got = _capture(eng)
+        asked = []
+        real = eng.core.request
+        eng.core.request = lambda client, line: asked.append(line) or real(client, line)
+        for purpose in (IBus.InputPurpose.PASSWORD, IBus.InputPurpose.PIN):
+            eng.do_set_content_type(purpose, 0)
+            asked.clear()
+            for ch in "a1":
+                self.assertFalse(eng.do_process_key_event(getattr(IBus, "KEY_" + ch), 0, 0))
+            self.assertEqual((asked, got["commit"]), ([], []))
+            eng.do_set_content_type(IBus.InputPurpose.FREE_FORM, 0)
+        self.assertTrue(eng.do_process_key_event(IBus.KEY_a, 0, 0))
+
     def test_constants_match_engine(self):
         from exner import engine
         im = self.im
