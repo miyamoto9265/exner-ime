@@ -797,15 +797,29 @@ final class ExnerInputController: IMKInputController {
 
     /// OS のパスワードの窓。下線つきの入力中の文字を扱えず、置くと同じ文字が 2 回入った(1234 → 11223344)ので、
     /// 日本語入力がオンでもキーに手を出さず、そのまま渡す。
-    /// IsSecureEventInputEnabled() では決めない: ターミナルなどがずっとオンにしていることがあり、日本語が打てなくなる
     private static let passwordClients: Set<String> = [
         "com.apple.SecurityAgent", "com.apple.loginwindow", "com.apple.LocalAuthentication.UIAgent",
     ]
+    /// パスワード欄でなくても secure input をオンにするアプリ(「セキュアキーボード入力」)。ふつうに日本語を打てるようにしておく
+    private static let terminals: Set<String> = [
+        "com.apple.Terminal", "com.googlecode.iterm2", "com.mitchellh.ghostty", "net.kovidgoyal.kitty",
+        "com.github.wez.wezterm", "org.alacritty", "dev.warp.Warp-Stable",
+    ]
+
+    /// 打っている先がパスワード欄か。アプリの中や Web のパスワード欄では、そのアプリ自身が secure input をオンにする。
+    /// ほかのアプリがオンにしたままのこともあるので、オンにしているのが打っている相手のときだけパスワード欄とみなす
+    private static func isPasswordField(_ sender: Any!) -> Bool {
+        guard let id = (sender as? IMKTextInput)?.bundleIdentifier() else { return false }
+        if passwordClients.contains(id) { return true }
+        guard IsSecureEventInputEnabled(), !terminals.contains(id),
+              let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+              let pid = (session["kCGSSessionSecureInputPID"] as? NSNumber)?.int32Value,
+              let owner = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier else { return false }
+        return owner == id
+    }
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
-        if let id = (sender as? IMKTextInput)?.bundleIdentifier(), Self.passwordClients.contains(id) {
-            return false
-        }
+        if Self.isPasswordField(sender) { return false }
         if let event = event, event.type == .flagsChanged {
             // 左右の Shift(56・60)が押されたときだけ知らせる。表示は変わらないので返事は使わず、アプリにも渡す
             if (event.keyCode == 56 || event.keyCode == 60) && event.modifierFlags.contains(.shift) {
@@ -841,9 +855,9 @@ final class ExnerInputController: IMKInputController {
         }
         let eat = applyResponse(resp, client: client, gen: gen)
         showNewWord()
-        // 組み立てた語は、確定や BackSpace のあと手が止まったところ(0.6〜1.2 秒)で登録されるので、そのころにもう一度聞く
+        // 組み立てた語は、確定や BackSpace のあと手が止まったところ(0.25〜0.5 秒)で登録されるので、そのころにもう一度聞く
         if !composing && (eat || mapped.vk == 0x08) {
-            for wait in [0.65, 0.85, 1.3] {
+            for wait in [0.3, 0.4, 0.55, 0.8] {
                 DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
                     guard let self = self, self.pollGen == gen else { return }
                     self.showNewWord()

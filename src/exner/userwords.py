@@ -163,9 +163,11 @@ class Assembler:
     """クライアント(アプリの入力欄)ごとに、確定とその後の BackSpace の流れを見て、組み立てた語を見つける。
     on_word(読み, 語) を呼んで知らせる。"""
 
-    def __init__(self, on_word, clock=time.monotonic, on_pieces=None):
-        """on_pieces(覚えた変換の元の形のリスト): 組み立ての部品にした確定で覚えた変換を戻す(engine)。"""
+    def __init__(self, on_word, clock=time.monotonic, on_pieces=None, on_replaced=None):
+        """on_pieces(覚えた変換の元の形のリスト): 組み立ての部品にした確定で覚えた変換を戻す(engine)。
+        on_replaced(読み, 語): 早めに登録した語が途中の形だったので取り消す。"""
         self.on_word, self.clock, self.on_pieces = on_word, clock, on_pieces
+        self.on_replaced = on_replaced or (lambda reading, word: None)
         self.failed = {}  # client → [(読み, 変換した表記, 時刻, undo)]。新しいものを後ろに、MAX_FAILED 個まで
         self.chain = {}   # client → 組み立て中の状態
 
@@ -319,6 +321,34 @@ class Assembler:
         have = sum(len(p[0]) for p in ch["pieces"])
         return have + len(kept) == ch["need"] and suffix_reading_ok(ch["reading"], pieces)
 
+    def early(self, client, commit, bs):
+        """ready ほど確かではないが、いま組み立てが終わったとすれば登録する語を、早めに登録して知らせる(視覚→視、葉っぱ→葉 で
+        しよう=視葉 など、部品の読みが元の読みとずれるもの)。組み立ては終わりにせず、もっと長い語になったら finish で入れ替える。"""
+        ch = self.chain.get(client)
+        text, segs = commit.get("text") or "", commit.get("segs") or []
+        if not ch or ch["kind"] != "A" or commit.get("kind") != "convert" or not segs or bs >= len(text) \
+                or commit.get("t", self.clock()) - ch["t"] > WINDOW:
+            return False
+        trial = dict(ch, pieces=list(ch["pieces"]))
+        kept = text[:len(text) - bs]
+        if not self.extend(trial, kept, "".join(r for r, _ in segs), bs > 0, text[len(text) - bs:]):
+            return False
+        found = self.result(trial)
+        # 漢字 1 字は 2 拍まで。読みがまだ余るなら、続きの部品がある(再＋校 で さいこうさい など)
+        if not found or found == ch.get("early") \
+                or len([c for c in found[0] if c not in "ぁぃぅぇぉゃゅょゎ"]) > 2 * len(found[1]):
+            return False
+        self.replace_early(ch, found)
+        ch["early"] = found
+        self.on_word(*found)
+        return True
+
+    def replace_early(self, ch, found):
+        """早めに登録した語と、いま分かった語の一方が他方の途中の形なら、前のほうを取り消す。"""
+        old = ch.get("early")
+        if old and old != found and (found[1].startswith(old[1]) or old[1].startswith(found[1])):
+            self.on_replaced(*old)
+
     def converting(self, client, reading):
         """組み立てた読みをもう一度変換しようとした(出るか試す): 組み立てはそこで終わり。"""
         ch = self.chain.get(client)
@@ -364,25 +394,32 @@ class Assembler:
     def finish(self, client):
         """組み立てが終わった: 条件に合えば知らせる。"""
         ch = self.chain.pop(client, None)
-        if not ch:
+        found = self.result(ch) if ch else None
+        if not found:
             return
+        if found != ch.get("early"):  # 早めに登録した語なら、もう一度は数えない
+            self.replace_early(ch, found)
+            self.on_word(*found)
+        if self.on_pieces and ch.get("undo"):
+            self.on_pieces(ch["undo"])
+
+    def result(self, ch):
+        """この組み立てで登録する (読み, 語)。条件に合わなければ None。"""
         word, reading = ch["word"], ch["reading"]
         if not (2 <= len(word) <= MAX_WORD) or len(reading) < MIN_READING:
-            return
+            return None
         if ch["kind"] == "A":
             if len(ch["pieces"]) < 2 or word == ch["failed"] or len(word) > len(reading):
-                return
+                return None
             if not self._a_fits(reading, ch["pieces"]):
-                return
+                return None
         else:
             added = "".join(p for p, _, _ in ch["pieces"])
             if len(added) != ch["need"] or added == ch["deleted"]:
-                return
+                return None
             if not suffix_reading_ok(reading, [(r, t) for _, r, t in ch["pieces"]]):
-                return
-        self.on_word(reading, word)
-        if self.on_pieces and ch.get("undo"):
-            self.on_pieces(ch["undo"])
+                return None
+        return reading, word
 
 
 def assemble_segments(segs, resized=False, function_words=()):

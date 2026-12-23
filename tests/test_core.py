@@ -653,6 +653,59 @@ class EngineTest(unittest.TestCase):
             self.assertEqual(seen, [("たいし", "胎脂")])  # あとからもう一度は登録しない
             self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
 
+    def test_assembled_word_is_registered_when_the_next_input_starts(self):
+        # 手を止めずに次を打ち始めたら、その最初のキーで登録して知らせる(次の確定まで待たない)
+        seen = []
+        self.e.on_word = lambda r, w: seen.append((r, w))
+        for how in ("key", "test"):
+            self.e.user_words.data = {}
+            seen.clear()
+            self.convert_pick("taisi", "対し")
+            self.backspace(2, how)
+            self.convert_pick("taiji", "胎児")
+            self.backspace(1, how)
+            self.convert_pick("sibou", "脂肪")
+            self.backspace(1, how)
+            self.assertEqual(seen, [])
+            self.app.type("g")
+            self.assertEqual(seen, [("たいし", "胎脂")])
+            self.app.type("a")
+            self.app.key(0x0D)
+            self.app.type("a")
+            self.app.key(0x0D)
+            self.assertEqual(seen, [("たいし", "胎脂")])
+            self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
+    def test_loose_reading_is_registered_early(self):
+        # 部品の読みが元の読みとずれる組み立て(し＋は で しよう)も、手が止まるか次を打ち始めたところで登録する
+        seen = []
+        self.e.on_word = lambda r, w: seen.append((r, w))
+        for paused in (True, False):
+            self.e.user_words.data = {}
+            seen.clear()
+            self.convert_pick("siyou", "使用")
+            self.backspace(2)
+            self.convert_pick("sikaku", "視覚")
+            self.backspace(1)
+            self.convert_pick("happa", "葉っぱ")
+            self.backspace(2)
+            self.assertEqual(seen, [])
+            if paused:
+                time.sleep(engine_mod.READY_BS + 0.2)
+                self.assertEqual(seen, [("しよう", "視葉")])
+                self.backspace(2)  # 組み立てた語を消して、出るか試す
+                self.app.type("siyou")
+            else:
+                self.app.type("s")
+                self.assertEqual(seen, [("しよう", "視葉")])
+                self.app.type("iyou")
+            self.app.key(0x20)
+            self.app.wait()
+            self.assertIn("視葉", self.e.segments[0].cands)
+            self.assertEqual(seen, [("しよう", "視葉")])
+            self.assertEqual(self.e.user_words.lookup("しよう"), [("視葉", 1)])  # 二重には数えない
+            self.app.key(0x0D)
+
     def test_assembled_word_is_registered(self):
         # たいし→対し を消す、胎児→胎、脂肪→脂 と組み立てると、たいし で 胎脂 が出る(1 回目は 2 番目)
         self.convert_pick("taisi", "対し")
