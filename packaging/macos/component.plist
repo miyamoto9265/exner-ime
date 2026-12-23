@@ -14,5 +14,17 @@
     <key>BundleOverwriteAction</key>
     <string>upgrade</string>
   </dict>
+  <dict>
+    <key>RootRelativeBundlePath</key>
+    <string>ExnerIME.app/Contents/Resources/ExnerDictionary.app</string>
+    <key>BundleIsRelocatable</key>
+    <false/>
+    <key>BundleIsVersionChecked</key>
+    <false/>
+    <key>BundleHasStrictIdentifier</key>
+    <true/>
+    <key>BundleOverwriteAction</key>
+    <string>upgrade</string>
+  </dict>
 </array>
 </plist>

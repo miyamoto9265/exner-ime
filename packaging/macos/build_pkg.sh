@@ -6,6 +6,7 @@
 #   Contents/Resources/python/       同梱の Python (python-build-standalone、uv で取得) と依存
 #   Contents/Resources/app/          Exner IME 本体 (src・assets・同梱の並べ替えモデル models/lm)
 #   Contents/Resources/exner-daemon  変換の常駐プロセスを起こすスクリプト
+#   Contents/Resources/ExnerDictionary.app  ユーザー辞書の窓 (入力メニューの「ユーザー辞書…」)
 # 利用者の Mac に Python・Homebrew・Xcode は要らない。
 #
 # 使い方 (Mac で): packaging/macos/build_pkg.sh [--exner-lm DIR]
@@ -48,6 +49,8 @@ tiffutil -cathidpicheck "$REPO_ROOT/assets/macos/list.png" "$REPO_ROOT/assets/ma
 cp -R "$REPO_ROOT/packaging/macos/ja.lproj" "$REPO_ROOT/packaging/macos/en.lproj" "$RES/"
 swiftc -O -target arm64-apple-macos13.0 -framework Cocoa -framework InputMethodKit -framework Carbon \
   "$REPO_ROOT/packaging/macos/ExnerIMK.swift" -o "$APP/Contents/MacOS/ExnerIME"
+# ユーザー辞書の窓 (入力メニューの「ユーザー辞書…」で開く別のアプリ)
+"$REPO_ROOT/packaging/macos/build_dictionary_app.sh" "$RES" "$VERSION"
 
 echo "==> 2. 同梱する Python $PY_VERSION と依存 (requirements.txt)"
 command -v uv >/dev/null || { echo "エラー: uv が見つかりません (https://docs.astral.sh/uv/)" >&2; exit 1; }
@@ -99,6 +102,7 @@ SIGN_OPTS=(--force --sign "$APP_SIGN")
 [[ "$APP_SIGN" != "-" ]] && SIGN_OPTS+=(--options runtime --timestamp)
 find "$RES" -type f \( -name "*.so" -o -name "*.dylib" \) -print0 | xargs -0 codesign "${SIGN_OPTS[@]}"
 codesign "${SIGN_OPTS[@]}" "$RES/python/bin/python$PY_VERSION"
+codesign "${SIGN_OPTS[@]}" "$RES/ExnerDictionary.app"
 codesign "${SIGN_OPTS[@]}" "$APP"
 codesign --verify --deep --strict "$APP"
 

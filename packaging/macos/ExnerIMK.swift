@@ -444,7 +444,7 @@ final class ExnerInputController: IMKInputController {
         super.commitComposition(sender)
     }
 
-    // メニューバーの入力メニュー項目(モデル確認・AI 切り替え・ライブ変換切り替え・設定フォルダー)
+    // メニューバーの入力メニュー項目(AI 切り替え・ライブ変換切り替え・ユーザー辞書・設定フォルダー)
     override func menu() -> NSMenu! {
         let m = NSMenu(title: "Exner IME")
         var aiOn = true
@@ -467,6 +467,9 @@ final class ExnerInputController: IMKInputController {
         m.addItem(liveItem)
 
         m.addItem(.separator())
+        let dictItem = NSMenuItem(title: "ユーザー辞書…", action: #selector(openDictionary(_:)), keyEquivalent: "")
+        dictItem.target = self
+        m.addItem(dictItem)
         let openItem = NSMenuItem(title: "モデル・設定フォルダーを開く…", action: #selector(openSupportDir(_:)), keyEquivalent: "")
         openItem.target = self
         m.addItem(openItem)
@@ -532,6 +535,16 @@ final class ExnerInputController: IMKInputController {
         var c = URLComponents(string: "https://exner.jp/feedback")!
         c.queryItems = [URLQueryItem(name: "v", value: ver), URLQueryItem(name: "os", value: "mac")]
         if let url = c.url { NSWorkspace.shared.open(url) }
+    }
+
+    /// ユーザー辞書の窓 (同梱の ExnerDictionary.app)。入力方式のプロセスの窓では日本語を打てないので別のアプリで開く。
+    /// もう開いていれば前に出るだけ
+    @objc func openDictionary(_ sender: Any?) {
+        guard let url = Bundle.main.resourceURL?.appendingPathComponent("ExnerDictionary.app"),
+              FileManager.default.fileExists(atPath: url.path) else { return }
+        let conf = NSWorkspace.OpenConfiguration()
+        conf.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: conf, completionHandler: nil)
     }
 
     @objc func openSupportDir(_ sender: Any?) {

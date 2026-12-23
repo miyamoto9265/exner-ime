@@ -172,6 +172,24 @@ class IBusDaemonFrontendTest(unittest.TestCase):
         self.assertEqual(args[0], "xdg-open")
         self.assertEqual(args[1], f"https://exner.jp/feedback?v={self.im.__version__}&os=linux")
 
+    def test_dictionary_menu_opens_window(self):
+        """入力メニューの「ユーザー辞書…」: 配布版は常駐プロセスのスクリプトの隣の exner-dict を、無ければこの Python で開く。"""
+        from unittest import mock
+        eng = self.im.ExnerIBusEngine()
+        _capture(eng)
+        self.assertEqual(eng.prop_dict.get_label().get_text(), "ユーザー辞書…")
+        with mock.patch.object(self.im.subprocess, "Popen") as popen:
+            eng.do_property_activate("exner.dict", IBus.PropState.UNCHECKED)
+        self.assertEqual(popen.call_args[0][0], [sys.executable, "-m", "exner.dict_window"])
+        with tempfile.TemporaryDirectory() as d:
+            side = os.path.join(d, "exner-dict")
+            with open(side, "w") as f:
+                f.write("#!/bin/sh\n")
+            os.chmod(side, 0o755)
+            with mock.patch.object(self.im.subprocess, "Popen") as popen:
+                self.im.open_dictionary(os.path.join(d, "exner-daemon"))
+            self.assertEqual(popen.call_args[0][0], [side])
+
     def test_update_menu_talks_to_daemon(self):
         calls = []
         up = self.daemon.updates
