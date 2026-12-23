@@ -53,6 +53,27 @@ class AssemblerTest(unittest.TestCase):
         self.a.finish("c")
         self.assertEqual(self.got, [("しよう", "視葉")])
 
+    def test_early_word_is_replaced_by_the_longer_one(self):
+        # 早めに登録した語は、組み立てが続いてもっと長い語になったら入れ替える
+        dropped = []
+        self.a.on_replaced = lambda r, w: dropped.append((r, w))
+        self.a.abandoned("c", "しようか", "使用か")
+        self.a.observe("c", conv("視覚", ("しかく", "視覚")), 1, 0, "視")
+        self.assertTrue(self.a.early("c", conv("葉っぱ", ("はっぱ", "葉っぱ")), 2))
+        self.assertFalse(self.a.early("c", conv("葉っぱ", ("はっぱ", "葉っぱ")), 2))  # 同じ語は 1 回だけ
+        self.assertEqual(self.got, [("しようか", "視葉")])
+        self.a.observe("c", conv("葉っぱ", ("はっぱ", "葉っぱ")), 2, 0, "視葉")
+        self.a.observe("c", conv("科学", ("かがく", "科学")), 1, 0, "視葉科")
+        self.a.finish("c")
+        self.assertEqual(dropped, [("しようか", "視葉")])
+        self.assertEqual(self.got[-1], ("しようか", "視葉科"))
+
+    def test_early_waits_while_the_reading_is_left_over(self):
+        self.a.abandoned("c", "しんぞうけっかん", "心臓血管")
+        self.a.observe("c", conv("新聞", ("しんぶん", "新聞")), 1, 0, "新")
+        self.assertFalse(self.a.early("c", conv("造花", ("ぞうか", "造花")), 1))
+        self.assertEqual(self.got, [])
+
     def test_converting_the_reading_finishes(self):
         self.a.abandoned("c", "たいし", "対し")
         self.a.observe("c", conv("胎児", ("たいじ", "胎児")), 1, 0, "胎")

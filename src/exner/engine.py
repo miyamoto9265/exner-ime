@@ -243,7 +243,8 @@ class Engine:
         self.learned = raw if isinstance(raw, dict) else {}
         self.forced = {r: dict(cs) for r, cs in force.items() if isinstance(cs, dict)} if isinstance(force, dict) else {}
         self.user_words = UserWords(USER_WORDS_PATH)
-        self.assembler = Assembler(self.on_assembled, on_pieces=self.forget_pieces)
+        self.assembler = Assembler(self.on_assembled, on_pieces=self.forget_pieces,
+                                   on_replaced=self.drop_early)
         self.commit_info = {}  # client → 最後の確定 {"text", "kind", "segs", "t"}(組み立ての検出用)
         self.last_segs = None
         self.last_undo = []
@@ -1100,6 +1101,11 @@ class Engine:
         bs, other, bs_first = counts or (after["bs"], after["del"] + after["undo"], after.get("bs_first"))
         self.assembler.observe(client, info, bs, other, doc, bs_first)
 
+    def drop_early(self, reading, word):
+        """組み立ての途中で早めに登録した語を取り消す。前から登録してあった語(回数が 2 以上)や手で足した語は残す。"""
+        if self.user_words.how(reading, word) == "auto" and (word, 1) in self.user_words.lookup(reading):
+            self.user_words.remove(reading, word)
+
     def wait_ready(self, client, delay):
         """手が止まったら、組み立てが仕上がっているかを見る(知らせを早く出すため)。"""
         if self.ready_timer:
@@ -1117,15 +1123,18 @@ class Engine:
             wait = READY_BS if after["bs"] else READY_COMMIT
             if time.monotonic() - after.get("bs_t", info["t"]) < wait * 0.9:
                 return  # 待っている間にまた BackSpace が押された(新しい待ちが見る)
-            self.register_if_ready(client)
+            self.register_if_ready(client, paused=True)
 
-    def register_if_ready(self, client):
+    def register_if_ready(self, client, paused=False):
         """組み立てが仕上がっていれば登録して知らせる。手が止まったときと、次の入力を打ち始めたとき(after_key)に呼ぶ。"""
         info, after = self.commit_info.get(client), self.after.get(client)
-        if info and after and not after["del"] and not after["undo"] \
-                and self.assembler.ready(client, info, after["bs"]):
+        if not info or not after or after["del"] or after["undo"]:
+            return
+        if self.assembler.ready(client, info, after["bs"]):
             self.observe_commit(client, None)
             self.assembler.finish(client)
+        elif after["bs"] or not paused:  # 確定のあと手が止まっただけなら、これから後ろを消すかもしれないので待つ
+            self.assembler.early(client, info, after["bs"])
 
     def after_key(self, client, vk, mods):
         if self.trace is None:  # このキーで確定した
