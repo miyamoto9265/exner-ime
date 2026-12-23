@@ -100,6 +100,7 @@ PINNED_FORCE_PICKS = 2   # 2 位に控えた漢字をあえて選び直した純
 USER_HOLD_PROB = 0.5     # 文脈があるとき、AI が別の一般語をこの確率以上・登録語の USER_HOLD_RATIO 倍以上で
 USER_HOLD_RATIO = 1.5    # 推す場面(「大使が帰国した」「友人の村田健」など)では AI の順を尊重する
 
+READY_BS, READY_COMMIT = 0.6, 1.2  # 組み立てた語が仕上がったとみて登録するまでの、手が止まった時間(秒)。後ろを消したあと / 確定のあと
 BS_PAUSE = 0.4  # 確定のあとの BackSpace の間がこれ以上あいたら、そこで手を止めたとみなす(秒)
 
 PAGE_SIZE = 9  # 候補ウィンドウの 1 ページの候補の数(数字キーで選ぶ)
@@ -230,6 +231,7 @@ class Engine:
         self.context, self.client = "", None
         self.cache = OrderedDict()  # (読みのタプル, 文脈, 自動で区切るか) → 変換と AI の結果
         self.prefetch_timer = None
+        self.ready_timer = None  # 組み立てた語を、次の入力を待たずに登録するための待ち
         self.rect = None  # 入力中の文字の画面上の位置 (左, 上, 右, 下)
         self.shift_seen = False  # Shift だけが押された。次のキーが Shift なしならタップとみなす
         try:
@@ -1017,6 +1019,8 @@ class Engine:
                                              "learned": undo if kind == "convert" else [], "t": time.monotonic()}
             if len(self.commit_info) > 100:
                 self.commit_info.pop(next(iter(self.commit_info)))
+            if kind == "convert" and self.client in self.assembler.chain:
+                self.wait_ready(self.client, READY_COMMIT)
         self.reset()
         self.pending_commit = text
         if text:
@@ -1096,6 +1100,27 @@ class Engine:
         bs, other, bs_first = counts or (after["bs"], after["del"] + after["undo"], after.get("bs_first"))
         self.assembler.observe(client, info, bs, other, doc, bs_first)
 
+    def wait_ready(self, client, delay):
+        """手が止まったら、組み立てが仕上がっているかを見る(知らせを早く出すため)。"""
+        if self.ready_timer:
+            self.ready_timer.cancel()
+        self.ready_timer = threading.Timer(delay, self.finish_ready, (client, self.commit_info.get(client)))
+        self.ready_timer.daemon = True
+        self.ready_timer.start()
+
+    def finish_ready(self, client, info):
+        with self.lock:
+            after = self.after.get(client)
+            if info is None or self.commit_info.get(client) is not info or after is None \
+                    or client != self.client or self.composing() or after["del"] or after["undo"]:
+                return
+            wait = READY_BS if after["bs"] else READY_COMMIT
+            if time.monotonic() - after.get("bs_t", info["t"]) < wait * 0.9:
+                return  # 待っている間にまた BackSpace が押された(新しい待ちが見る)
+            if self.assembler.ready(client, info, after["bs"]):
+                self.observe_commit(client, None)
+                self.assembler.finish(client)
+
     def after_key(self, client, vk, mods):
         if self.trace is None:  # このキーで確定した
             if self.composing():  # 変換中に次の文字を打った: 続けて次の入力が始まった
@@ -1147,6 +1172,8 @@ class Engine:
                 a["bs_first"] = a["bs"]
             a["bs_t"] = now
             a["bs"] += 1
+            if client in self.assembler.chain:
+                self.wait_ready(client, READY_BS)
         elif vk == 0x2E:  # Delete
             a["del"] += 1
         elif vk == 0x5A and mods & CTRL:  # Ctrl+Z

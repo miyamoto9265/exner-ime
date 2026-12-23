@@ -619,6 +619,31 @@ class EngineTest(unittest.TestCase):
         self.app.key(0x0D)
         self.assertEqual(self.app.doc, "胎脂があ")
 
+    def test_assembled_word_is_registered_when_the_hands_stop(self):
+        # 胎脂 まで組み立てて手を止めたら、次の入力を待たずに登録して知らせる
+        seen = []
+        self.e.on_word = lambda r, w: seen.append((r, w))
+        for how in ("key", "test"):
+            self.e.user_words.data = {}
+            seen.clear()
+            self.convert_pick("taisi", "対し")
+            self.backspace(2, how)
+            self.convert_pick("taiji", "胎児")
+            self.backspace(1, how)
+            self.convert_pick("sibou", "脂肪")
+            time.sleep(engine_mod.READY_COMMIT + 0.2)  # 胎脂肪 で考えていても、まだ登録しない
+            self.assertEqual(seen, [])
+            self.backspace(1, how)
+            self.assertEqual(seen, [])
+            time.sleep(engine_mod.READY_BS + 0.2)
+            self.assertEqual(seen, [("たいし", "胎脂")])
+            self.app.type("ga")
+            self.app.key(0x0D)
+            self.app.type("a")
+            self.app.key(0x0D)
+            self.assertEqual(seen, [("たいし", "胎脂")])  # あとからもう一度は登録しない
+            self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
     def test_assembled_word_is_registered(self):
         # たいし→対し を消す、胎児→胎、脂肪→脂 と組み立てると、たいし で 胎脂 が出る(1 回目は 2 番目)
         self.convert_pick("taisi", "対し")

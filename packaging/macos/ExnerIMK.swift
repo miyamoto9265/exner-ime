@@ -830,6 +830,15 @@ final class ExnerInputController: IMKInputController {
         }
         let eat = applyResponse(resp, client: client, gen: gen)
         showNewWord()
+        // 組み立てた語は、確定や BackSpace のあと手が止まったところ(0.6〜1.2 秒)で登録されるので、そのころにもう一度聞く
+        if !composing && (eat || mapped.vk == 0x08) {
+            for wait in [0.65, 0.85, 1.3] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+                    guard let self = self, self.pollGen == gen else { return }
+                    self.showNewWord()
+                }
+            }
+        }
         return eat
     }
 
