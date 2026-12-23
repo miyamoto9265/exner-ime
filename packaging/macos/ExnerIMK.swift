@@ -515,8 +515,8 @@ final class WordFlashPanel: NSPanel {
         let view = WordFlashView(word: word, reading: reading)
         let calm = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion  // 「視差効果を減らす」なら粒と動きを出さない
         view.sparkles = !calm
+        let m = WordFlashView.margin, size = view.frame.size  // contentView に入れると窓の大きさ(200×68)に縮むので先に取る
         contentView = view
-        let m = WordFlashView.margin, size = view.frame.size
         // 入力中の行のすぐ下、板の左端を入力位置にそろえる。入らないとき・候補の窓が出ているときは行の上
         var x = caretRect.minX - m
         var y = caretRect.minY - 6 - size.height + m
@@ -603,6 +603,7 @@ final class ExnerInputController: IMKInputController {
         _ = EngineSocket.shared.request(clientID: clientID, line: "FOCUS")
         composing = false
         CandidatePanel.shared.hidePanel()
+        showNewWord()  // 別の入力欄・アプリへ移ったところで組み立てが終わり、語を覚えることがある
         super.deactivateServer(sender)
     }
 
@@ -611,6 +612,7 @@ final class ExnerInputController: IMKInputController {
         _ = EngineSocket.shared.request(clientID: clientID, line: "ENDED")
         composing = false
         CandidatePanel.shared.hidePanel()
+        showNewWord()  // クリックなどで入力が打ち切られたところで組み立てが終わり、語を覚えることがある
         super.commitComposition(sender)
     }
 
@@ -835,8 +837,10 @@ final class ExnerInputController: IMKInputController {
     private func showNewWord() {
         guard let raw = EngineSocket.shared.request(clientID: clientID, line: "NEW_WORD"), raw != "null",
               let data = raw.data(using: .utf8),
-              let w = try? JSONDecoder().decode(NewWordPayload.self, from: data),
-              let rect = lastCaretRect else { return }
+              let w = try? JSONDecoder().decode(NewWordPayload.self, from: data) else { return }
+        // 出たかどうかをあとで調べられるように、場所だけをシステムのログに残す(語は書かない)
+        NSLog("ExnerIME: word notice at %@", lastCaretRect.map { NSStringFromRect($0) } ?? "none")
+        guard let rect = lastCaretRect else { return }
         WordFlashPanel.shared.show(word: w.word, reading: w.reading, caretRect: rect)
     }
 
