@@ -314,6 +314,8 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
         addRow.edgeInsets = NSEdgeInsets(top: 6, left: 14, bottom: 6, right: 6)
         reading.widthAnchor.constraint(equalTo: word.widthAnchor).isActive = true
         pin(addRow, in: addCard)
+        // 高さを決めておく。決めないと NSStackView の上下の余白がつぶれて、「追加」(高さ 32) が枠いっぱいに出てしまう
+        addCard.heightAnchor.constraint(equalToConstant: 46).isActive = true
 
         // 一覧: 白いカードに自前の見出しと、見出しを隠した表
         let listCard = Ex.card(line: Ex.cardLine)

@@ -40,6 +40,21 @@ class PosixIPCTest(unittest.TestCase):
         self.daemon.settings["live_conversion"] = False
         self.daemon.server.start()
 
+    def test_new_word_is_told_once_while_fresh(self):
+        ask = lambda: json.loads(_req_ephemeral(self.sock_path, "mac:1", "NEW_WORD"))  # noqa: E731
+        self.daemon.engine.user_words.path = os.path.join(self.tmp.name, "user_words.json")
+        self.daemon.engine.user_words.data = {}
+        self.assertIsNone(ask())
+        self.daemon.engine.on_assembled("しよう", "視葉")
+        self.assertEqual(ask(), {"reading": "しよう", "word": "視葉"})
+        self.assertIsNone(ask())
+        self.daemon.engine.on_assembled("しよう", "視葉")  # 2 回目は回数を足すだけで知らせない
+        self.assertIsNone(ask())
+        self.daemon.engine.on_assembled("たいし", "胎脂")
+        t, r, w = self.daemon.new_word
+        self.daemon.new_word = (t - posix_ipc.HeadlessDaemon.WORD_FRESH - 1, r, w)
+        self.assertIsNone(ask())
+
     def tearDown(self):
         if self.daemon.server.sock:
             self.daemon.server.sock.close()
