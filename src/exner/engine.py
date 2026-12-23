@@ -1019,12 +1019,14 @@ class Engine:
 
     def commit_text(self, text, kind="kana"):
         """kind: 確定のしかた(convert: 変換して確定、kana: かなのまま、katakana: F7)。"""
+        doc = self.trace["doc"] if self.trace else None
         self.end_trace(kind if text else "cancel", text)
         segs, self.last_segs = self.last_segs, None
         undo, self.last_undo = self.last_undo, []
         if text and self.client is not None:
             self.commit_info[self.client] = {"text": text, "kind": kind, "segs": segs if kind == "convert" else [],
-                                             "learned": undo if kind == "convert" else [], "t": time.monotonic()}
+                                             "learned": undo if kind == "convert" else [], "t": time.monotonic(),
+                                             "doc": doc}  # この入力を始めたときのカーソルの前の文章
             if len(self.commit_info) > 100:
                 self.commit_info.pop(next(iter(self.commit_info)))
             if kind == "convert" and self.client in self.assembler.chain:

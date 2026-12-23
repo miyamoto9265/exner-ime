@@ -702,6 +702,52 @@ class EngineTest(unittest.TestCase):
                 self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
                 self.app.key(0x1B)
 
+    def test_assembled_word_when_the_app_reports_text_late(self):
+        # カーソルの前の文章を何打鍵か遅れて渡してくるアプリ(macOS の Chrome など)でも登録する
+        for late in range(5):
+            for before in ("", "本文"):
+                with self.subTest(late=late, before=before):
+                    self.e.user_words.data = {}
+                    self.app.doc, docs = before, [before] * (late + 1)
+                    handle = self.e.handle
+
+                    def send(client, line):
+                        p = line.split("\t")
+                        if p[0] == "KEY":
+                            docs.append(self.app.doc)
+                            p[3] = engine_mod.escape(docs[-1 - late])
+                        return handle(client, "\t".join(p))
+                    self.e.handle = send
+                    try:
+                        self.assemble_tai_shi_only()
+                    finally:
+                        self.e.handle = handle
+                    self.assertEqual(self.e.user_words.lookup("たいし"), [("胎脂", 1)])
+
+    def test_moving_the_cursor_ends_the_assembly(self):
+        # 児 を消したあと、別の行へカーソルを動かして打った: 組み立てとはみなさない
+        self.app.doc = "一行目の文章です"
+        self.convert_pick("taisi", "対し")
+        self.backspace(2, "key")
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, "key")
+        self.app.doc = "まったく別の行に書いた文"
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        self.app.type("g")
+        self.app.key(0x1B)
+        self.assertEqual(self.e.user_words.lookup("たいし"), [])
+
+    def assemble_tai_shi_only(self):
+        self.convert_pick("taisi", "対し")
+        self.backspace(2, "key")
+        self.convert_pick("taiji", "胎児")
+        self.backspace(1, "key")
+        self.convert_pick("sibou", "脂肪")
+        self.backspace(1, "key")
+        self.app.type("g")
+        self.app.key(0x1B)
+
     def test_loose_reading_is_registered_early(self):
         # 部品の読みが元の読みとずれる組み立て(し＋は で しよう)も、手が止まるか次を打ち始めたところで登録する
         seen = []
