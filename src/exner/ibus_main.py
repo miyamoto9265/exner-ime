@@ -76,7 +76,7 @@ _KEYVAL_TO_VK = {
     IBus.KEY_Muhenkan: 0xF3,
     IBus.KEY_Eisu_toggle: 0xF3,
     IBus.KEY_Delete: 0x2E,
-    IBus.KEY_Shift_L: 0x10,  # Shift のタップ(英字の語の終わり・切り替え)を見るため。アプリには渡す
+    IBus.KEY_Shift_L: 0x10,  # Shift のタップ(英字の語の終わり)を見るため。アプリには渡す
     IBus.KEY_Shift_R: 0x10,
 }
 

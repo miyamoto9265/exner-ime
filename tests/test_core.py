@@ -372,13 +372,35 @@ class EngineTest(unittest.TestCase):
         self.app.type("ka")  # 確定したら次はかなから
         self.assertEqual(self.app.comp, "か")
 
-    def test_shift_tap_in_kana_starts_english(self):
+    def test_shift_tap_in_kana_does_nothing(self):
         self.app.type("kinou")
         self.shift_tap()
-        self.app.type("push")
-        self.shift_tap()
-        self.app.type("shita")
-        self.assertEqual(self.app.comp, "きのうpushした")
+        self.app.type("no")
+        self.assertEqual(self.app.comp, "きのうの")
+
+    def test_lowercase_after_capitals_is_kana(self):
+        # 大文字を 2 つ以上続けたあとの小文字はかな(IMEの)。Google 日本語入力と同じ
+        for before in ("", "kinou"):
+            self.app.type(before)
+            for c in "IME":
+                self.app.key(ord(c), engine_mod.SHIFT)
+            self.app.type("no")
+            self.assertEqual(self.app.comp, "きのうIMEの" if before else "の")
+            self.app.key(0x1B)
+
+    def test_capital_seen_by_test_and_key_counts_once(self):
+        # TEST と KEY の両方が来るアプリでも、P は 1 回(続く ush は英字)
+        self.assertFalse(self.app.key(ord("P"), engine_mod.SHIFT))
+        self.e.run_last = (ord("P"), self.e.run_last[1] - 0.5, "TEST")
+        self.assertTrue(self.e.handle("1:1", f"KEY\t{ord('P')}\t{engine_mod.SHIFT}\t").startswith("0"))
+        self.app.type("ush")
+        self.assertEqual(self.app.comp, "")
+
+    def test_inner_capital_keeps_english(self):
+        self.app.type("kinou")
+        for c in "GitHub":
+            self.app.key(ord(c.upper()), engine_mod.SHIFT if c.isupper() else 0)
+        self.assertEqual(self.app.comp, "きのうGitHub")
 
     def test_shift_with_letter_is_not_a_tap(self):
         self.app.type("kinou")
