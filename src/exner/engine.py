@@ -296,6 +296,7 @@ class Engine:
                     self.last_test = (client, vk, mods, time.monotonic())
                 return "1" if want else "0"
             if cmd == "KEY":
+                lt, self.last_test = self.last_test, None  # 比べるのは、すぐ前に来た TEST だけ
                 exner_lm.touch()  # しばらく打たずに手放していたら、裏で読み直し始める
                 if client != self.client:  # 別のアプリ・入力欄から来た: 前の入力は打ち切る
                     self.end_trace("abandon", "")
@@ -309,7 +310,6 @@ class Engine:
                 if not self.composing() and not self.wants(vk, mods, ch):
                     # アプリにそのまま渡すキー。TEST を通らずに KEY だけ来るアプリ(Chrome など)があるので
                     # ここでも数える。直前の TEST で数えた同じキーは数えない
-                    lt, self.last_test = self.last_test, None
                     if not (lt and lt[:3] == (client, vk, mods) and time.monotonic() - lt[3] < 1.0):
                         self.note_after(client, vk, mods)
                 if self.trace is None:
@@ -476,16 +476,12 @@ class Engine:
             self.type_char(ch)
             self.schedule_prefetch()
         elif vk == VK_BACK:
-            if self.live_enabled and self.live is not None and self.live[0] == self.romaji.kana \
-                    and len(self.romaji.kana) >= LEARN_MIN_READING and self.trace is not None:
-                self.trace["convs"].append([self.romaji.kana])
+            self.note_live_erased()
             self.romaji.backspace()
             self.live_heads = []
             self.schedule_prefetch()
         elif vk == VK_ESCAPE:
-            if self.live_enabled and self.live is not None and self.live[0] == self.romaji.kana \
-                    and len(self.romaji.kana) >= LEARN_MIN_READING and self.trace is not None:
-                self.trace["convs"].append([self.romaji.kana])
+            self.note_live_erased()
             self.reset()
         elif vk == VK_SPACE:
             self.start_conversion([self.romaji.flush()])
@@ -501,6 +497,17 @@ class Engine:
             if self.prefetch_timer:
                 self.prefetch_timer.cancel()
         return True
+
+    def note_live_erased(self):
+        """ライブ変換の表示を見て消し始めた: その読みを、変換して消した読みとして覚える。
+        後ろから消していく途中の短い読み(たいし を消す間の たい)は、続けて届く変換があっても足さない。"""
+        kana = self.romaji.kana
+        if not (self.live_enabled and self.live is not None and self.live[0] == kana
+                and len(kana) >= LEARN_MIN_READING and self.trace is not None):
+            return
+        convs = self.trace["convs"]
+        if not (convs and "".join(convs[-1]).startswith(kana)):
+            convs.append([kana])
 
     def on_key_kana_view(self, vk, mods, explicit_ch=None):
         """F6〜F10 でかな・カタカナ・英数にして見せている間のキー。同じキーをもう一度押すと次の形(英数の大小)。"""
@@ -1162,7 +1169,8 @@ class Engine:
         if kind != "cancel" or t["convs"] or t["client"] in self.assembler.chain:
             self.observe_commit(t["client"], t["doc"], counts)
         if kind == "cancel" and t["convs"]:  # 変換したが確定せずに消した: 組み立ての始まりかもしれない
-            self.assembler.abandoned(t["client"], "".join(t["convs"][-1]))
+            for conv in t["convs"]:  # 打ち直しがあれば全部渡す(どれが元の読みかは、組み立てた語を見て決める)
+                self.assembler.abandoned(t["client"], "".join(conv))
         elif kind == "convert" and len(t["convs"]) >= 2 and self.last_segs:
             # 変換してからかなに戻し、後ろだけ消して別の読みに打ち直して確定した(さいこう → さい+ど → 再度 など)
             final_r = "".join(r for r, _ in self.last_segs)

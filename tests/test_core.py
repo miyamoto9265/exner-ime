@@ -1096,6 +1096,60 @@ class LiveTest(unittest.TestCase):
         self.assertEqual((self.app.doc, self.app.comp), ("テスト", ""))
         self.assertEqual(self.e.context, "テスト")
 
+    def erase(self, slow, vk=0x08):
+        """入力中の文字を全部消す。slow なら、1 字消すたびに次の変換が届くまで待つ。"""
+        for _ in range(20):
+            if not self.app.comp:
+                return
+            converting = self.e.segments is not None  # Space の変換からかなに戻っただけなら、次の変換は届かない
+            self.app.key(vk)
+            if slow and not converting and len(self.e.romaji.kana) >= engine_mod.LIVE_MIN_KANA:  # これより短いと変換は届かない
+                self.wait_live()
+        self.assertEqual(self.app.comp, "")
+
+    def assemble(self, how):
+        EngineTest.convert_pick(self, "taiji", "胎児")
+        EngineTest.backspace(self, 1, how)
+        EngineTest.convert_pick(self, "sibou", "脂肪")
+        EngineTest.backspace(self, 1, how)
+        self.app.type("g")  # 次を打ち始めたところで登録する
+        got = {r: self.e.user_words.lookup(r) for r in ("たいし", "たい", "たし", "たいい")}
+        self.app.key(0x1B)
+        return got
+
+    def test_assembled_word_after_erasing_live_text(self):
+        # 表示を見て消す速さ、Space で変換してから消すか、キーの届き方によらず、たいし で登録する
+        want = {"たいし": [("胎脂", 1)], "たい": [], "たし": [], "たいい": []}
+        for how in ("test", "key", "both"):
+            for slow in (False, True):
+                for start in ("live", "live-esc", "space", "space-esc"):
+                    with self.subTest(how=how, slow=slow, start=start):
+                        self.e.user_words.data = {}
+                        self.app.type("taisi")
+                        self.wait_live()
+                        if start.startswith("space"):
+                            self.app.key(0x20)
+                            self.app.wait()
+                        self.erase(slow, 0x1B if start.endswith("esc") else 0x08)
+                        self.assertEqual(self.assemble(how), want)
+
+    def test_assembled_word_after_retyping_in_one_input(self):
+        # 1 回の入力の中で打ち間違えて打ち直しても、組み立てた語に合う読みで登録する
+        want = {"たいし": [("胎脂", 1)], "たい": [], "たし": [], "たいい": []}
+        for first, second in (("tasi", "isi"), ("taii", "isi"), ("taisi", "si"), ("taisi", "ii")):
+            with self.subTest(first=first, second=second):
+                self.e.user_words.data = {}
+                self.app.type(first)
+                self.wait_live()
+                while self.e.romaji.kana != "た":
+                    self.app.key(0x08)
+                    if len(self.e.romaji.kana) >= engine_mod.LIVE_MIN_KANA:
+                        self.wait_live()
+                self.app.type(second)
+                self.wait_live()
+                self.erase(True)
+                self.assertEqual(self.assemble("key"), want)
+
     def test_enter_before_result_commits_converted(self):
         self.e.settings["live_delay_ms"] = 10_000  # ライブ変換が間に合わない
         self.app.type("tesuto")
