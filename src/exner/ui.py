@@ -348,7 +348,8 @@ class ModeFlash:
 
 
 class WordFlash:
-    """自動ユーザー辞書登録で語を覚えたとき、入力位置のそばに「胎脂（たいし）を辞書に登録しました」を出す。
+    """自動ユーザー辞書登録で語を覚えたとき、入力位置のそばに「胎脂(たいし)   自動登録」を出す。
+    語は太字、読みと「自動登録」は小さい灰色(2026-12-23 ユーザー決定、macOS の知らせと同じ文と見た目)。
 
     白い角丸の板にロゴのグラデーションの細い縁(オン/オフの「あ」と同じ作り)、左にロゴの輪。
     出るときに輪からロゴの色の粒が散り、板は下から少し浮き上がって現れ、約 2 秒で薄れて消える。
@@ -379,7 +380,7 @@ class WordFlash:
 
     def set_scale(self, s):
         self.s = s
-        self.fonts = {"word": (FONT, -self.px(13), "bold"), "read": (FONT, -self.px(11)), "rest": (FONT, -self.px(12))}
+        self.fonts = {"word": (FONT, -self.px(13), "bold"), "read": (FONT, -self.px(11))}
 
     def board(self, w, h):
         """板の画像(粒の余白を含む窓全体)。外は透明色、外の縁はにじませない(透明色が混ざるため)。"""
@@ -439,7 +440,9 @@ class WordFlash:
             self.set_scale(scale)
         if len(word) > self.MAX_WORD:
             word = word[:self.MAX_WORD - 1] + "…"
-        parts = [(word, "word", INK), (f"（{reading}）", "read", SUBTLE), ("を辞書に登録しました", "rest", INK)]
+        if len(reading) > self.MAX_WORD:
+            reading = reading[:self.MAX_WORD - 1] + "…"
+        parts = [(word, "word", INK), (f"({reading})", "read", SUBTLE), ("   自動登録", "read", SUBTLE)]  # macOS と同じ
         widths = [tkfont.Font(root=self.root, font=self.fonts[f]).measure(t) for t, f, _ in parts]
         s, m = self.s, self.px(self.MARGIN)
         bh = self.px(self.H)
