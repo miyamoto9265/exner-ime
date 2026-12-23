@@ -1112,22 +1112,31 @@ class Engine:
         with self.lock:
             after = self.after.get(client)
             if info is None or self.commit_info.get(client) is not info or after is None \
-                    or client != self.client or self.composing() or after["del"] or after["undo"]:
+                    or client != self.client or self.composing():
                 return
             wait = READY_BS if after["bs"] else READY_COMMIT
             if time.monotonic() - after.get("bs_t", info["t"]) < wait * 0.9:
                 return  # 待っている間にまた BackSpace が押された(新しい待ちが見る)
-            if self.assembler.ready(client, info, after["bs"]):
-                self.observe_commit(client, None)
-                self.assembler.finish(client)
+            self.register_if_ready(client)
+
+    def register_if_ready(self, client):
+        """組み立てが仕上がっていれば登録して知らせる。手が止まったときと、次の入力を打ち始めたとき(after_key)に呼ぶ。"""
+        info, after = self.commit_info.get(client), self.after.get(client)
+        if info and after and not after["del"] and not after["undo"] \
+                and self.assembler.ready(client, info, after["bs"]):
+            self.observe_commit(client, None)
+            self.assembler.finish(client)
 
     def after_key(self, client, vk, mods):
         if self.trace is None:  # このキーで確定した
             if self.composing():  # 変換中に次の文字を打った: 続けて次の入力が始まった
                 self.start_trace(client, None)
                 self.trace["started"] = True
+                self.register_if_ready(client)
         elif self.composing():
-            self.trace["started"] = True
+            if not self.trace["started"]:
+                self.trace["started"] = True
+                self.register_if_ready(client)  # 次の入力を打ち始めた: 手が止まるのを待たない
         elif not self.waiting:
             if self.trace["started"]:
                 self.end_trace("cancel", "")  # Esc や BackSpace で全部消した
