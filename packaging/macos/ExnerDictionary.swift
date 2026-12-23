@@ -54,8 +54,112 @@ enum Daemon {
     }
 }
 
-// MARK: - 一覧 (Delete キーで選んだ語を消す)
+// MARK: - 色と部品 (Windows の設定の窓 ui.SettingsWindow と同じ色・形)
 
+enum Ex {
+    static func rgb(_ hex: UInt32, _ a: CGFloat = 1) -> NSColor {
+        NSColor(srgbRed: CGFloat((hex >> 16) & 0xff) / 255, green: CGFloat((hex >> 8) & 0xff) / 255,
+                blue: CGFloat(hex & 0xff) / 255, alpha: a)
+    }
+    static let bg = rgb(0xF4F5F7)
+    static let ink = rgb(0x16181D)
+    static let cardLine = rgb(0xE4E7EA)
+    static let fieldLine = rgb(0xD5D9DE)
+    static let rowLine = rgb(0xEEF0F2)
+    static let accent = rgb(0x3EB48E)
+    static let auto = rgb(0x1F7E62)
+    static let select = rgb(0xEAF7F2)
+    static let off = rgb(0xC9CED4)
+    /// ロゴのグラデーション (ui.BRAND と同じ)
+    static let brand: [CGColor] = [0x90BC3D, 0x69C13C, 0x40C05B, 0x3FBA7C, 0x3EB48E, 0x3CAE99, 0x3AA8A0, 0x38A3A7, 0x379DAD]
+        .map { rgb($0).cgColor }
+
+    static func label(_ s: String, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor = ink) -> NSTextField {
+        let l = NSTextField(labelWithString: s)
+        l.font = .systemFont(ofSize: size, weight: weight)
+        l.textColor = color
+        return l
+    }
+
+    static func card(line: NSColor) -> NSView {
+        let v = NSView()
+        v.wantsLayer = true
+        v.layer?.backgroundColor = NSColor.white.cgColor
+        v.layer?.borderColor = line.cgColor
+        v.layer?.borderWidth = 1
+        v.layer?.cornerRadius = 8
+        return v
+    }
+}
+
+/// 丸いボタン。primary はロゴのグラデーションに白い太字、ほかは白地に灰の縁
+final class PillButton: NSButton {
+    private let gradient = CAGradientLayer()
+    private let primary: Bool
+
+    init(_ title: String, primary: Bool = false, target: AnyObject?, action: Selector) {
+        self.primary = primary
+        super.init(frame: .zero)
+        self.target = target
+        self.action = action
+        isBordered = false
+        wantsLayer = true
+        let f = NSFont.systemFont(ofSize: 14, weight: primary ? .bold : .regular)
+        attributedTitle = NSAttributedString(string: title, attributes: [
+            .font: f, .foregroundColor: primary ? NSColor.white : Ex.ink])
+        if primary {
+            gradient.colors = Ex.brand
+            gradient.startPoint = CGPoint(x: 0, y: 1)
+            gradient.endPoint = CGPoint(x: 1, y: 0)
+            layer?.insertSublayer(gradient, at: 0)
+        } else {
+            layer?.backgroundColor = NSColor.white.cgColor
+            layer?.borderColor = Ex.fieldLine.cgColor
+            layer?.borderWidth = 1
+        }
+        translatesAutoresizingMaskIntoConstraints = false
+        heightAnchor.constraint(equalToConstant: 32).isActive = true
+        widthAnchor.constraint(equalToConstant: ceil((title as NSString).size(withAttributes: [.font: f]).width) + 36).isActive = true
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layout() {
+        super.layout()
+        layer?.cornerRadius = bounds.height / 2
+        layer?.masksToBounds = true
+        gradient.frame = bounds
+    }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+}
+
+/// 緑のスイッチ (38×22、Windows の toggle と同じ形)
+final class ExSwitch: NSControl {
+    var isOn = true { didSet { needsDisplay = true } }
+    override var intrinsicContentSize: NSSize { NSSize(width: 38, height: 22) }
+    override func draw(_ dirtyRect: NSRect) {
+        (isOn ? Ex.accent : Ex.off).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+        NSColor.white.setFill()
+        let x = isOn ? bounds.maxX - 19 : bounds.minX + 3
+        NSBezierPath(ovalIn: NSRect(x: x, y: bounds.midY - 8, width: 16, height: 16)).fill()
+    }
+    override func mouseDown(with event: NSEvent) {
+        isOn.toggle()
+        sendAction(action, to: target)
+    }
+    override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
+}
+
+/// 選んだ行は薄い緑 (Windows と同じ)
+final class ExRowView: NSTableRowView {
+    override func drawSelection(in dirtyRect: NSRect) {
+        Ex.select.setFill()
+        bounds.fill()
+    }
+    override var isEmphasized: Bool { get { false } set {} }
+}
+
+/// 一覧 (Delete キーで選んだ語を消す)
 final class WordTable: NSTableView {
     var onDelete: (() -> Void)?
     override func keyDown(with event: NSEvent) {
@@ -67,120 +171,282 @@ final class WordTable: NSTableView {
     }
 }
 
+/// 窓を暗くしてまん中に白いカードを出す確認 (Windows の ask と同じ)。Return で決定、Esc でやめる。後ろはさわれない
+final class ConfirmOverlay: NSView {
+    private var done: ((Bool) -> Void)?
+    private var okButton: PillButton!
+
+    init(question: String, sub: String, ok: String, done: @escaping (Bool) -> Void) {
+        self.done = done
+        super.init(frame: .zero)
+        wantsLayer = true
+        layer?.backgroundColor = Ex.rgb(0x16181D, 0.35).cgColor
+        translatesAutoresizingMaskIntoConstraints = false
+        let card = NSView()
+        card.wantsLayer = true
+        card.layer?.backgroundColor = NSColor.white.cgColor
+        card.layer?.cornerRadius = 12
+        let q = Ex.label(question, size: 17, weight: .bold)
+        let s = Ex.label(sub, size: 14)
+        let cancel = PillButton("やめる", target: self, action: #selector(no(_:)))
+        okButton = PillButton(ok, primary: true, target: self, action: #selector(yes(_:)))
+        let buttons = NSStackView(views: [NSView(), cancel, okButton!])
+        buttons.spacing = 8
+        let stack = NSStackView(views: [q, s, buttons])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 6
+        stack.setCustomSpacing(18, after: s)
+        stack.edgeInsets = NSEdgeInsets(top: 22, left: 24, bottom: 18, right: 24)
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.translatesAutoresizingMaskIntoConstraints = false
+        buttons.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -48).isActive = true
+        card.addSubview(stack)
+        addSubview(card)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor),
+            stack.topAnchor.constraint(equalTo: card.topAnchor),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor),
+            card.centerXAnchor.constraint(equalTo: centerXAnchor),
+            card.centerYAnchor.constraint(equalTo: centerYAnchor),
+            card.widthAnchor.constraint(greaterThanOrEqualToConstant: 300),
+        ])
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func mouseDown(with event: NSEvent) {}  // 後ろの一覧や入力欄を押させない
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 53 { finish(false) }                        // Esc
+        else if event.keyCode == 36 || event.keyCode == 76 { finish(true) }  // Return / Enter
+    }
+    @objc func yes(_ sender: Any?) { finish(true) }
+    @objc func no(_ sender: Any?) { finish(false) }
+    private func finish(_ ok: Bool) {
+        let d = done
+        done = nil
+        removeFromSuperview()
+        d?(ok)
+    }
+}
+
 // MARK: - 窓
 
 final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
     let window: NSWindow
     private let reading = NSTextField()
     private let word = NSTextField()
-    private let autoSwitch = NSSwitch()
+    private let autoSwitch = ExSwitch()
     private let table = WordTable()
-    private let empty = NSTextField(labelWithString: "まだ登録した語はありません")
-    private let count = NSTextField(labelWithString: "")
-    private let status = NSTextField(wrappingLabelWithString: "")
+    private let empty = Ex.label("まだ登録した語はありません", size: 14)
+    private let count = Ex.label("", size: 13)
+    private let toast = NSView()
+    private let toastLabel = Ex.label("", size: 13, color: .white)
+    private var toastGen = 0
     private var rows: [[String]] = []  // [読み, 語, 登録日, auto|manual]
+    private let columns: [(String, String, CGFloat)] = [("r", "読み", 0.33), ("w", "語", 0.33), ("d", "登録日", 0.22), ("h", "", 0.12)]
 
     override init() {
-        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 620, height: 520),
-                          styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 580),
+                          styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                          backing: .buffered, defer: false)
         super.init()
         window.title = "Exner IME のユーザー辞書"
-        window.minSize = NSSize(width: 480, height: 360)
+        window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.appearance = NSAppearance(named: .aqua)  // Windows と同じ明るい見た目に固定する
+        window.backgroundColor = Ex.bg
+        window.minSize = NSSize(width: 560, height: 420)
         window.delegate = self
         window.isReleasedWhenClosed = false
         build()
         window.center()
+        window.layoutIfNeeded()
+        fitColumns()
         refresh()
     }
 
-    private func button(_ title: String, _ action: Selector) -> NSButton {
-        let b = NSButton(title: title, target: self, action: action)
-        b.bezelStyle = .rounded
-        return b
+    private func field(_ f: NSTextField, _ hint: String) {
+        f.isBordered = false
+        f.drawsBackground = false
+        f.focusRingType = .none
+        f.font = .systemFont(ofSize: 15)
+        f.textColor = Ex.ink
+        f.placeholderString = hint
+        f.target = self
+        f.cell?.usesSingleLineMode = true
+        f.cell?.isScrollable = true
     }
 
     private func build() {
-        let title = NSTextField(labelWithString: "ユーザー辞書")
-        title.font = .boldSystemFont(ofSize: 20)
+        let content = NSView()
+        window.contentView = content
+
+        // 左上の「○ Exner 日本語入力」(Windows の設定の窓と同じ画像)
+        var top: [NSView] = []
+        if let path = Bundle.main.path(forResource: "lockup_200", ofType: "png"), let img = NSImage(contentsOfFile: path) {
+            img.size = NSSize(width: img.size.width / 2, height: img.size.height / 2)
+            top.append(NSImageView(image: img))
+        }
+
+        let title = Ex.label("ユーザー辞書", size: 28, weight: .heavy)
         autoSwitch.target = self
         autoSwitch.action = #selector(toggleAuto(_:))
-        let head = NSStackView(views: [title, NSView(), NSTextField(labelWithString: "自動で登録"), autoSwitch])
-        head.orientation = .horizontal
-        head.spacing = 8
+        let head = NSStackView(views: [title, NSView(), autoSwitch, Ex.label("自動で登録", size: 13)])
+        head.spacing = 10
 
-        reading.placeholderString = "読み（ひらがな）"
-        word.placeholderString = "語"
-        reading.target = self
+        // 追加の欄: 白いカードに 読み｜語 と グラデーションの「追加」
+        let addCard = Ex.card(line: Ex.fieldLine)
+        field(reading, "読み")
+        field(word, "語")
         reading.action = #selector(readingEntered(_:))
-        word.target = self
         word.action = #selector(addWord(_:))
-        let add = button("追加", #selector(addWord(_:)))  // Return は入力欄の動き(読み→語→追加)に任せる
-        let addRow = NSStackView(views: [reading, word, add])
-        addRow.orientation = .horizontal
-        addRow.spacing = 8
-        addRow.distribution = .fill
+        let bar = NSBox()
+        bar.boxType = .custom
+        bar.titlePosition = .noTitle
+        bar.fillColor = Ex.rowLine
+        bar.borderWidth = 0
+        bar.widthAnchor.constraint(equalToConstant: 1).isActive = true
+        bar.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        let addRow = NSStackView(views: [reading, bar, word, PillButton("追加", primary: true, target: self, action: #selector(addWord(_:)))])
+        addRow.spacing = 10
+        addRow.edgeInsets = NSEdgeInsets(top: 6, left: 14, bottom: 6, right: 6)
         reading.widthAnchor.constraint(equalTo: word.widthAnchor).isActive = true
+        pin(addRow, in: addCard)
 
-        for (id, name, width) in [("r", "読み", 180.0), ("w", "語", 200.0), ("d", "登録日", 70.0), ("h", "登録", 50.0)] {
+        // 一覧: 白いカードに自前の見出しと、見出しを隠した表
+        let listCard = Ex.card(line: Ex.cardLine)
+        for (id, name, _) in columns {
             let col = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
             col.title = name
-            col.width = CGFloat(width)
-            col.resizingMask = (id == "r" || id == "w") ? .autoresizingMask : []
+            col.resizingMask = .autoresizingMask
             table.addTableColumn(col)
         }
-        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
+        table.headerView = nil
+        table.columnAutoresizingStyle = .noColumnAutoresizing  // 幅は fitColumns で割合に合わせる
         table.allowsMultipleSelection = true
-        table.usesAlternatingRowBackgroundColors = true
-        table.rowHeight = 24
+        table.backgroundColor = .white
+        table.gridStyleMask = .solidHorizontalGridLineMask
+        table.gridColor = Ex.rowLine
+        table.intercellSpacing = NSSize(width: 0, height: 0)
+        table.rowHeight = 40
+        table.selectionHighlightStyle = .regular
+        table.focusRingType = .none
         table.dataSource = self
         table.delegate = self
         table.onDelete = { [weak self] in self?.removeWords(nil) }
         let scroll = NSScrollView()
         scroll.documentView = table
         scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
-        empty.textColor = .secondaryLabelColor
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        // 見出しは表の列と同じ割合の幅で並べる (表の見出しは隠している)
+        let headLabels = columns.map { Ex.label($0.1, size: 13) }
+        let heads = NSStackView(views: headLabels)
+        heads.spacing = 0
+        heads.edgeInsets = NSEdgeInsets(top: 10, left: 14, bottom: 8, right: 0)
+        for (l, c) in zip(headLabels, columns) {
+            l.widthAnchor.constraint(equalTo: heads.widthAnchor, multiplier: c.2, constant: -14 * c.2).isActive = true
+        }
+        let line = NSBox()
+        line.boxType = .custom
+        line.titlePosition = .noTitle
+        line.fillColor = Ex.rowLine
+        line.borderWidth = 0
+        line.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        let listStack = NSStackView(views: [heads, line, scroll])
+        listStack.orientation = .vertical
+        listStack.spacing = 0
+        for v in [heads, line, scroll] { v.widthAnchor.constraint(equalTo: listStack.widthAnchor).isActive = true }
+        pin(listStack, in: listCard, inset: 1)
         empty.translatesAutoresizingMaskIntoConstraints = false
-        scroll.addSubview(empty)
+        listCard.addSubview(empty)
         NSLayoutConstraint.activate([
-            empty.centerXAnchor.constraint(equalTo: scroll.centerXAnchor),
-            empty.topAnchor.constraint(equalTo: scroll.topAnchor, constant: 60),
+            empty.centerXAnchor.constraint(equalTo: listCard.centerXAnchor),
+            empty.topAnchor.constraint(equalTo: listCard.topAnchor, constant: 90),
         ])
 
         let bottom = NSStackView(views: [count, NSView(),
-                                         button("ほかの IME の辞書を読み込む…", #selector(importWords(_:))),
-                                         button("書き出す…", #selector(exportWords(_:))),
-                                         button("選んだ語を消す", #selector(removeWords(_:)))])
-        bottom.orientation = .horizontal
-        bottom.spacing = 6
-        status.textColor = .secondaryLabelColor
+                                         PillButton("読み込み・書き出し", target: self, action: #selector(ioMenu(_:))),
+                                         PillButton("選んだ語を消す", target: self, action: #selector(removeWords(_:)))])
+        bottom.spacing = 8
 
-        let main = NSStackView(views: [head, addRow, scroll, bottom, status])
+        let main = NSStackView(views: top + [head, addCard, listCard, bottom])
         main.orientation = .vertical
         main.alignment = .leading
-        main.spacing = 12
-        main.edgeInsets = NSEdgeInsets(top: 18, left: 20, bottom: 16, right: 20)
-        main.translatesAutoresizingMaskIntoConstraints = false
-        for v in [head, addRow, scroll, bottom, status] {
-            v.widthAnchor.constraint(equalTo: main.widthAnchor, constant: -40).isActive = true
+        main.spacing = 14
+        if let logo = top.first { main.setCustomSpacing(16, after: logo) }
+        main.setCustomSpacing(18, after: head)
+        main.edgeInsets = NSEdgeInsets(top: 40, left: 28, bottom: 22, right: 28)
+        for v in [head, addCard, listCard, bottom] {
+            v.widthAnchor.constraint(equalTo: main.widthAnchor, constant: -56).isActive = true
         }
-        scroll.setContentHuggingPriority(.defaultLow, for: .vertical)
-        scroll.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
-        let content = NSView()
-        content.addSubview(main)
+        listCard.setContentHuggingPriority(.defaultLow, for: .vertical)
+        listCard.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        pin(main, in: content, inset: 0)
+
+        // 右下に数秒出す黒い帯 (Windows の notify と同じ)
+        toast.wantsLayer = true
+        toast.layer?.backgroundColor = Ex.rgb(0x16181D, 0.92).cgColor
+        toast.layer?.cornerRadius = 8
+        toast.isHidden = true
+        toastLabel.maximumNumberOfLines = 0
+        toastLabel.preferredMaxLayoutWidth = 360
+        pin(toastLabel, in: toast, inset: 0, edges: NSEdgeInsets(top: 10, left: 16, bottom: 10, right: 16))
+        toast.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(toast)
         NSLayoutConstraint.activate([
-            main.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            main.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            main.topAnchor.constraint(equalTo: content.topAnchor),
-            main.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            toast.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -18),
+            toast.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -18),
         ])
-        window.contentView = content
         window.initialFirstResponder = reading
+    }
+
+    private func pin(_ v: NSView, in parent: NSView, inset: CGFloat = 0, edges: NSEdgeInsets? = nil) {
+        let e = edges ?? NSEdgeInsets(top: inset, left: inset, bottom: inset, right: inset)
+        v.translatesAutoresizingMaskIntoConstraints = false
+        parent.addSubview(v)
+        NSLayoutConstraint.activate([
+            v.leadingAnchor.constraint(equalTo: parent.leadingAnchor, constant: e.left),
+            v.trailingAnchor.constraint(equalTo: parent.trailingAnchor, constant: -e.right),
+            v.topAnchor.constraint(equalTo: parent.topAnchor, constant: e.top),
+            v.bottomAnchor.constraint(equalTo: parent.bottomAnchor, constant: -e.bottom),
+        ])
     }
 
     // MARK: 中身
 
-    private func say(_ s: String) { status.stringValue = s }
+    private func say(_ s: String) {
+        guard !s.isEmpty else { return }
+        toastLabel.stringValue = s
+        toast.isHidden = false
+        toast.alphaValue = 1
+        toastGen += 1
+        let gen = toastGen
+        let wait = 3.5 + 1.5 * Double(s.filter { $0 == "\n" }.count)
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self = self, self.toastGen == gen else { return }
+            NSAnimationContext.runAnimationGroup({ $0.duration = 0.25; self.toast.animator().alphaValue = 0 },
+                                                 completionHandler: { if self.toastGen == gen { self.toast.isHidden = true } })
+        }
+    }
+
+    private func confirm(_ q: String, _ sub: String, ok: String, then: @escaping () -> Void) {
+        guard let content = window.contentView else { return }
+        let o = ConfirmOverlay(question: q, sub: sub, ok: ok) { [weak self] yes in
+            self?.window.makeFirstResponder(self?.table)
+            if yes { then() }
+        }
+        content.addSubview(o)
+        NSLayoutConstraint.activate([
+            o.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            o.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+            o.topAnchor.constraint(equalTo: content.topAnchor),
+            o.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+        ])
+        window.makeFirstResponder(o)
+    }
 
     private func ask(_ parts: [String]) -> [String: Any]? {
         let res = Daemon.ask(parts)
@@ -193,7 +459,7 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
     func refresh() {
         guard let res = ask(["WORDS"]) else { return }
         let keep = Set(selectedKeys().map { $0.joined(separator: "\t") })
-        autoSwitch.state = (res["auto"] as? Bool ?? true) ? .on : .off
+        autoSwitch.isOn = res["auto"] as? Bool ?? true
         rows = (res["items"] as? [[String]]) ?? []
         table.reloadData()
         let again = IndexSet(rows.indices.filter { keep.contains(rows[$0][0] + "\t" + rows[$0][1]) })
@@ -212,7 +478,7 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
     }
 
     @objc func toggleAuto(_ sender: Any?) {
-        _ = ask(["WORDS_AUTO", autoSwitch.state == .on ? "1" : "0"])
+        _ = ask(["WORDS_AUTO", autoSwitch.isOn ? "1" : "0"])
     }
 
     @objc func readingEntered(_ sender: Any?) {
@@ -222,37 +488,34 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
     @objc func addWord(_ sender: Any?) {
         let r = reading.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let w = word.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if r.isEmpty || w.isEmpty {
-            say("読みと語を入れてください。")
-            return
-        }
+        if r.isEmpty || w.isEmpty { return }
         if (r + w).contains(where: { $0 == "\t" || $0 == "\n" || $0 == "\r" }) { return }
         guard let res = ask(["WORDS_ADD", r, w]) else { return }
-        say(res["message"] as? String ?? "")
-        if res["ok"] as? Bool == true {
-            reading.stringValue = ""
-            word.stringValue = ""
-            window.makeFirstResponder(reading)
-            refresh()
+        if res["ok"] as? Bool != true {
+            say(res["message"] as? String ?? "")
+            return
         }
+        reading.stringValue = ""
+        word.stringValue = ""
+        window.makeFirstResponder(reading)
+        refresh()
     }
 
     @objc func removeWords(_ sender: Any?) {
         let picked = selectedKeys()
-        if picked.isEmpty {
-            say("消す語を一覧で選んでください（⌘ や Shift を押しながらで複数選べます）。")
-            return
+        if picked.isEmpty { return }
+        confirm("選んだ \(picked.count) 語を消しますか？", "消すと元に戻せません。", ok: "消す") { [weak self] in
+            if self?.ask(["WORDS_DEL"] + picked.flatMap { $0 }) != nil { self?.refresh() }
         }
-        let alert = NSAlert()
-        alert.messageText = "選んだ \(picked.count) 語を消しますか？"
-        alert.informativeText = "消すと元に戻せません。"
-        alert.addButton(withTitle: "消す").hasDestructiveAction = true
-        alert.addButton(withTitle: "やめる")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
-        if ask(["WORDS_DEL"] + picked.flatMap { $0 }) != nil {
-            say("\(picked.count) 語を消しました。")
-            refresh()
-        }
+    }
+
+    /// ほかの IME の辞書の読み込みと、書き出しを選ぶ小さなメニュー (Windows と同じ)
+    @objc func ioMenu(_ sender: Any?) {
+        guard let b = sender as? NSView else { return }
+        let m = NSMenu()
+        m.addItem(withTitle: "ほかの IME の辞書を読み込む…", action: #selector(importWords(_:)), keyEquivalent: "").target = self
+        m.addItem(withTitle: "テキストファイルに書き出す…", action: #selector(exportWords(_:)), keyEquivalent: "").target = self
+        _ = m.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
     }
 
     @objc func importWords(_ sender: Any?) {
@@ -262,7 +525,7 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         guard let res = ask(["WORDS_IMPORT", url.path]) else { return }
-        say((res["message"] as? String ?? "").replacingOccurrences(of: "\n", with: " "))
+        say(res["message"] as? String ?? "")
         refresh()
     }
 
@@ -275,25 +538,56 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
         say(res["message"] as? String ?? "")
     }
 
-    // MARK: NSTableView
+    // MARK: NSTableView (読み・太字の語・登録日・自動は緑/手動は墨)
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
-    func tableView(_ tableView: NSTableView, objectValueFor tableColumn: NSTableColumn?, row: Int) -> Any? {
-        guard row < rows.count, rows[row].count >= 4 else { return nil }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { ExRowView() }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard row < rows.count, rows[row].count >= 4, let id = tableColumn?.identifier.rawValue else { return nil }
         let r = rows[row]
-        switch tableColumn?.identifier.rawValue {
-        case "r": return r[0]
-        case "w": return r[1]
-        case "d": return r[2].count >= 10 ? String(r[2].dropFirst(5)).replacingOccurrences(of: "-", with: "/") : r[2]
-        default:  return r[3] == "manual" ? "手動" : "自動"
+        let text: String
+        var weight = NSFont.Weight.regular
+        var color = Ex.ink
+        var align = NSTextAlignment.left
+        switch id {
+        case "r": text = r[0]
+        case "w": text = r[1]; weight = .bold
+        case "d": text = r[2].count >= 10 ? String(r[2].dropFirst(5)).replacingOccurrences(of: "-", with: "/") : r[2]
+        default:
+            text = r[3] == "manual" ? "手動" : "自動"
+            color = r[3] == "manual" ? Ex.ink : Ex.auto
+            align = .right
         }
+        let cell = NSView()
+        let l = Ex.label(text, size: id == "d" || id == "h" ? 13.5 : 15, weight: weight, color: color)
+        l.alignment = align
+        l.lineBreakMode = .byTruncatingTail
+        l.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(l)
+        NSLayoutConstraint.activate([
+            l.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 14),
+            l.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -16),
+            l.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
     }
 
     func tableViewSelectionDidChange(_ notification: Notification) { showCount() }
 
+    // 列の幅を割合で保つ (見出しを表の列にそろえるため)
+    func windowDidResize(_ notification: Notification) { fitColumns() }
+
+    func fitColumns() {
+        let w = table.enclosingScrollView?.contentSize.width ?? table.bounds.width
+        for (i, c) in columns.enumerated() where i < table.tableColumns.count {
+            table.tableColumns[i].width = floor(w * c.2)
+        }
+    }
+
     // 自動で登録された語を、窓に戻ったときにすぐ見せる
-    func windowDidBecomeKey(_ notification: Notification) { refresh() }
+    func windowDidBecomeKey(_ notification: Notification) { fitColumns(); refresh() }
 }
 
 // MARK: - アプリ

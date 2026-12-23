@@ -11,6 +11,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 sed -e "s|__VERSION__|$VERSION|g" "$REPO_ROOT/packaging/macos/ExnerDictionary-Info.plist" > "$APP/Contents/Info.plist"
 swiftc -O -target arm64-apple-macos13.0 -framework Cocoa \
   "$REPO_ROOT/packaging/macos/ExnerDictionary.swift" -o "$APP/Contents/MacOS/ExnerDictionary"
+# 左上の「○ Exner 日本語入力」(Windows の設定の窓と同じ画像)
+cp "$REPO_ROOT/assets/lockup/lockup_200.png" "$APP/Contents/Resources/"
 # Dock に出るアイコン (assets/app.png から .icns を作る)
 ICONSET="$(mktemp -d)/app.iconset"
 mkdir -p "$ICONSET"
