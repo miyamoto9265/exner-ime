@@ -382,6 +382,11 @@ def monitor_at(x, y):
     return (r.left, r.top, r.right, r.bottom), scale
 
 
+def mouse_down():
+    """マウスのボタンが押されているか(窓をつかんで動かしている間かを見る。左右を入れ替えた設定もあるので両方)。"""
+    return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in (0x01, 0x02))
+
+
 def cursor_monitor():
     """マウスのあるモニターの作業領域と拡大率(monitor_at と同じ形)。タスクバーのアイコンから開く窓に使う。"""
     pt = wintypes.POINT()
