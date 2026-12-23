@@ -317,8 +317,9 @@ WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST = 0x08000000, 0x80, 0x8
 WS_EX_LAYERED, WS_EX_TRANSPARENT = 0x80000, 0x20
 
 
-def make_floating(win, click_through=True):
-    """Tk の窓を、フォーカスを奪わない最前面の窓にする。click_through ならマウスも素通しする。"""
+def make_floating(win, click_through=True, rounded=True):
+    """Tk の窓を、フォーカスを奪わない最前面の窓にする。click_through ならマウスも素通しする。
+    rounded=False: Windows 11 の角丸と細い縁を付けない(透明な余白のある窓では、縁が宙に浮いた枠に見える)。"""
     before = user32.GetForegroundWindow()
     win.overrideredirect(True)
     win.attributes("-topmost", True)
@@ -331,10 +332,13 @@ def make_floating(win, click_through=True):
     if click_through:
         extra |= WS_EX_LAYERED | WS_EX_TRANSPARENT
     user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | extra)
-    try:  # Windows 11 では角を丸める(DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUNDSMALL)
-        pref = ctypes.c_int(3)
+    try:  # Windows 11 では角を丸める(DWMWA_WINDOW_CORNER_PREFERENCE = DWMWCP_ROUNDSMALL)、または丸めない(DONOTROUND)
+        pref = ctypes.c_int(3 if rounded else 1)
         ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(pref), ctypes.sizeof(pref))
-    except (AttributeError, OSError):
+        if not rounded:  # 縁の線も消す(DWMWA_BORDER_COLOR = DWMWA_COLOR_NONE)
+            color = ctypes.c_uint(0xFFFFFFFE)
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(color), ctypes.sizeof(color))
+    except (AttributeError, OSError):  # Windows 10 には無い
         pass
     user32.ShowWindow(hwnd, SW_HIDE)
     # Tk は作った窓を一度前面に出すので、打っている最中のアプリに前面を返す

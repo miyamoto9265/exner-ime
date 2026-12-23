@@ -385,7 +385,7 @@ class WordFlash:
     def __init__(self, root):
         self.root = root
         self.win = tk.Toplevel(root, bg=self.KEY)
-        self.hwnd = win32.make_floating(self.win)
+        self.hwnd = win32.make_floating(self.win, rounded=False)  # 透明な余白の縁に Windows 11 の枠が出ていた
         try:
             self.win.attributes("-transparentcolor", self.KEY)
         except tk.TclError:
