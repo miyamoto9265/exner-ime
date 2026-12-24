@@ -10,7 +10,7 @@ import time
 import tkinter as tk
 
 from . import APP_NAME, exner_lm, feedback, local_lm, updater, win32
-from .config import Settings, resource_path, setup_logging
+from .config import Settings, candidate_zoom, resource_path, setup_logging
 from .converter import Converter
 from .engine import Engine
 from .ui import CandidateWindow, ModeFlash, SettingsWindow, WordFlash
@@ -47,7 +47,8 @@ class App:
         self.settings_window = None
         self.update_info, self.update_state = None, ""  # 新しい版、更新の進み具合(設定の画面に出す)
         ctypes.windll.ole32.CoInitialize(None)  # MSAA でキャレット位置を聞くため
-        self.candidates = CandidateWindow(self.root, on_settings=self.open_settings)
+        self.candidates = CandidateWindow(self.root, on_settings=self.open_settings,
+                                          size=lambda: candidate_zoom(self.settings["candidate_size"]))
         self.flash = ModeFlash(self.root)
         self.word_flash = WordFlash(self.root)  # 自動ユーザー辞書登録で語を覚えたときの知らせ
         self.tray = win32.TrayIcon(

@@ -43,7 +43,18 @@ DEFAULTS = {
     # 1 日 1 回、exner.jp に新しい版があるかを聞く(updater.py。送るものはそこに書いてある)
     "update_check": True,
     "update_checked_at": 0,
+    # 候補ウィンドウの大きさ(CANDIDATE_SIZES のキー)。文字・行の高さ・幅をまとめて何倍にするか
+    "candidate_size": "medium",
 }
+
+# 候補ウィンドウの大きさの選択肢: (キー, 画面に出す名前, 標準に掛ける倍率)。
+# 標準(1.0)は今までの大きさ(Windows は幅 104・行 22 に 1.15 を掛けたもの、mac は文字 13.5pt)
+CANDIDATE_SIZES = (("small", "小", 0.85), ("medium", "標準", 1.0), ("large", "大", 1.2), ("xlarge", "特大", 1.4))
+
+
+def candidate_zoom(key):
+    """候補ウィンドウの大きさのキーを倍率にする。知らないキーは標準(1.0)。"""
+    return next((z for k, _, z in CANDIDATE_SIZES if k == key), 1.0)
 
 
 def resource_path(*parts):
