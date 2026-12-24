@@ -618,7 +618,7 @@ class Engine:
         else:
             self.romaji.feed(ch)
             if "a" <= ch <= "z":
-                self.typo_model.count_keys()
+                self.typo_model.count_keys(ch=ch)
                 if self.typo_model.keys % TYPO_SAVE_EVERY == 0:
                     self.pool.submit(self.typo_model.save)
 

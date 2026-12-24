@@ -34,23 +34,76 @@ POS = {c: (i + off, y) for y, (row, off) in enumerate(_ROWS) for i, c in enumera
 LETTERS = set(POS)
 
 
-def _near(a, b):
+def _near(a, b, reach=1.0):
     (xa, ya), (xb, yb) = POS[a], POS[b]
-    return a != b and abs(ya - yb) <= 1 and abs(xa - xb) <= 1.0
+    return a != b and abs(ya - yb) <= reach and abs(xa - xb) <= reach
 
 
 NEIGHBORS = {c: sorted(d for d in POS if _near(c, d)) for c in POS}
 VOWELS = "aiueo"
 
-# 打ち間違いの事前確率(打ちたいキー 1 回あたり)。一般的な打ち間違いの率(打鍵の 1〜3%、
-# 内訳は 隣のキー 4 割・抜け 2〜3 割・余分 2 割・入れ替え 1〜2 割)を目安に、キー 1 つあたりに割った値(Claude の見積もり)
-PRIOR = {"sub": 0.0012, "dbl": 0.0015, "ins": 0.0006, "del": 0.0015, "swp": 0.0015,
+# ---- 打ち間違いの起こりやすさのモデル(Claude の見積もりの事前分布。値は研究用リポジトリの評価で見直す)
+#
+# 隣のキー(sub)は、キーの座標から出す: 打ちたいキー j の中心 + その人のずれ μ に、ばらつき σ の 2 次元正規分布で
+# 指が落ち、いちばん近いキーが打たれるとみなして P(k を打つ | j) を決める(キーの中心での正規分布の値を、全部のキーで
+# 割って近似する)。推定する変数は
+#   キーボードの形: 行ごとの横のずれ(一般的な形・ずれが大きい形・小さい形・格子状)
+#   打ち方の癖:     ずれ μ(横・縦、キーの幅を 1 とする)、ばらつき σ
+# で、格子の上の仮説(4 × 9 × 5 × 8 = 1,440 通り)に重みを付けた事後分布として持つ。直すときは、事後分布で平均した
+# 予測分布を使う。そのほかの打ち間違い(重なり・余分・抜け・入れ替え・nn)は、種類ごとの率をベータ分布で持つ。
+STAGGERS = ((0.25, 0.75), (0.5, 1.0), (0.0, 0.5), (0.0, 0.0))  # (2 行目, 3 行目) の右へのずれ
+STAGGER_PRIOR = (0.7, 0.1, 0.1, 0.1)
+MU_X = (-0.4, -0.3, -0.2, -0.1, 0.0, 0.1, 0.2, 0.3, 0.4)
+MU_Y = (-0.2, -0.1, 0.0, 0.1, 0.2)
+MU_SD = (0.1, 0.07)     # ずれの事前分布(正規分布)の幅。横・縦
+SIGMAS = (0.16, 0.18, 0.20, 0.22, 0.24, 0.27, 0.30, 0.34)
+SIGMA_PRIOR = (0.08, 0.15, 0.2, 0.2, 0.17, 0.12, 0.06, 0.02)  # 予測分布で、横の隣のキー 1 つあたり約 0.14%、キー 1 回で約 0.3%
+DETECT = 0.3            # 隣のキーの打ち間違いのうち、BackSpace の打ち直しとして見える割合の見込み(推測)
+
+RATES = {"dbl": 0.0015, "ins": 0.0006, "del": 0.0015, "swp": 0.0015,
          # nn の打ち落とし: konnichiha は n が 1 つ足りず「こんいちは」になる(nn で ん になるため)。よくあるので高めに
          "nn": 0.02}
-PRIOR_STRENGTH = 300   # 事前分布の重さ(打つ機会の数に換算)。小さいほど、その人の打ち間違いにすぐ合わせる
-OPPORTUNITY = 1 / 20   # 1 回の打鍵が、ある 1 つの打ち間違い(o→i など)の機会になる割合の目安
+PRIOR = dict(RATES, sub=0.0012)  # 互換のため(sub は使わない)
+PRIOR_STRENGTH = 300   # 率の事前分布(ベータ分布)の重さ(打つ機会の数に換算)。小さいほど、その人にすぐ合わせる
+OPPORTUNITY = 1 / 20   # 1 回の打鍵が、ある 1 つの打ち間違い(o の重なり など)の機会になる割合の目安
 PAIR_PRIOR = 2.0       # 覚えた組(shigtoo → shigoto)の確率 = 回数 / (回数 + PAIR_PRIOR + 3 × 戻された回数)
 PAIR_CONTEXT = 2       # 覚えた組に残す、違うところの前後のキーの数
+SUB_MIN = 1e-6         # これより起こりにくい隣のキーの打ち間違いは候補にしない
+KEYS = "qwertyuiopasdfghjklzxcvbnm"
+KEY_INDEX = {c: i for i, c in enumerate(KEYS)}
+
+
+def _hypotheses():
+    """仮説ごとの log P(k | j)(形 [仮説, j, k])と、事前分布の log の重み、仮説の値。"""
+    import numpy as np
+    rows = [(i, r) for r, row in enumerate(("qwertyuiop", "asdfghjkl", "zxcvbnm")) for i, _ in enumerate(row)]
+    tables, prior, values = [], [], []
+    for si, stag in enumerate(STAGGERS):
+        off = (0.0,) + stag
+        xy = np.array([(i + off[r], r) for i, r in rows], np.float64)
+        d = xy[None, :, :] - xy[:, None, :]  # d[j, k] = 中心 k - 中心 j
+        for mx in MU_X:
+            for my in MU_Y:
+                for gi, sg in enumerate(SIGMAS):
+                    e = -((d[..., 0] - mx) ** 2 + (d[..., 1] - my) ** 2) / (2 * sg * sg)
+                    e -= e.max(axis=1, keepdims=True)
+                    lp = e - np.log(np.exp(e).sum(axis=1, keepdims=True))
+                    tables.append(lp)
+                    prior.append(math.log(STAGGER_PRIOR[si]) + math.log(SIGMA_PRIOR[gi])
+                                 - mx * mx / (2 * MU_SD[0] ** 2) - my * my / (2 * MU_SD[1] ** 2))
+                    values.append((si, mx, my, sg))
+    return np.array(tables), np.array(prior), values
+
+
+_HYP = None
+
+
+def hypotheses():
+    global _HYP
+    if _HYP is None:
+        _HYP = _hypotheses()
+    return _HYP
+
 
 # 直すかどうかの判定(研究用リポジトリの評価で決める。値は試作の初期値)
 MARGIN = 3.0          # 点数がこれを超えたら直す(Exner LM のとき)
@@ -100,7 +153,7 @@ def diff_one(typed, intended):
     if lt == li:
         if typed[p + 1:] == intended[p + 1:]:
             a, b = typed[p], intended[p]
-            if a in LETTERS and b in LETTERS and _near(a, b):
+            if a in LETTERS and b in LETTERS and _near(a, b, 2.0):  # 2 キーより離れたものは別の語に打ち直したとみる
                 return f"sub:{a}>{b}", p
             return None
         if p + 1 < lt and typed[p] == intended[p + 1] and typed[p + 1] == intended[p] and typed[p + 2:] == intended[p + 2:]:
@@ -125,29 +178,79 @@ def diff_one(typed, intended):
 
 
 class TypoModel:
-    """打ち間違いの確率(事前分布 + その人の回数)。path に回数を保存する。"""
+    """打ち間違いの確率(キーボードの形と打ち方の癖の事後分布 + 種類ごとの率)。path に十分統計量(回数)を保存する。"""
 
     def __init__(self, path=None):
         self.path = path
         self.lock = threading.Lock()
-        self.keys = 0     # 数えた打鍵の数(確率の分母に使う)
-        self.ops = {}     # 種類のキー → 回数
-        self.pairs = {}   # "打った形\t直した形" → [回数, 戻された回数]
+        self.keys = 0       # 数えた打鍵の数(率の分母に使う)
+        self.letters = {}   # 打った英字 → 回数(打ち間違いが見えなかった打鍵として、事後分布の更新に使う)
+        self.ops = {}       # 種類のキー(sub:i>o、dbl:o など) → 回数
+        self.pairs = {}     # "打った形\t直した形" → [回数, 戻された回数]
         self.dirty = False
+        self._post = None   # (重み, 予測分布 P[j, k]) のキャッシュ。回数が変わったら作り直す
         if path:
             try:
                 with open(path, encoding="utf-8") as f:
                     data = json.load(f)
                 self.keys = int(data.get("keys", 0))
+                self.letters = {k: int(v) for k, v in data.get("letters", {}).items() if k in KEY_INDEX}
                 self.ops = {k: int(v) for k, v in data.get("ops", {}).items()}
                 self.pairs = {k: [int(v[0]), int(v[1])] for k, v in data.get("pairs", {}).items()}
             except (OSError, ValueError, TypeError, IndexError, AttributeError):
                 pass
 
+    # ---- 事後分布
+    def posterior(self):
+        """(仮説ごとの重み, 予測分布 P[j, k] = 打ちたいキー j のとき k を打つ確率)。"""
+        post = self._post
+        if post is not None:
+            return post
+        import numpy as np
+        table, prior, _ = hypotheses()
+        logw = prior.copy()
+        p_hit = np.exp(table[:, np.arange(len(KEYS)), np.arange(len(KEYS))])  # [仮説, j] 正しく打つ確率
+        # 打ち間違いが見えなかった打鍵: 1 - DETECT × P(打ち間違い)
+        for c, n in self.letters.items():
+            j = KEY_INDEX[c]
+            logw += n * np.log1p(-DETECT * (1 - p_hit[:, j]))
+        # 見えた打ち間違い(BackSpace の打ち直し): 打った k は「見えなかった打鍵」として数えたので、その分を戻す
+        for op, n in self.ops.items():
+            if op.startswith("sub:"):
+                a, b = op[4:].split(">")
+                if a in KEY_INDEX and b in KEY_INDEX:
+                    j, k = KEY_INDEX[b], KEY_INDEX[a]
+                    logw += n * (table[:, j, k] - np.log1p(-DETECT * (1 - p_hit[:, k])))
+        w = np.exp(logw - logw.max())
+        w /= w.sum()
+        pred = np.einsum("h,hjk->jk", w, np.exp(table))
+        self._post = (w, pred)
+        return self._post
+
+    def describe(self):
+        """事後分布の要約(確かめ用): 形ごとの確率、ずれ μ とばらつき σ の平均。"""
+        w, _ = self.posterior()
+        _, _, values = hypotheses()
+        shape = [0.0] * len(STAGGERS)
+        mx = my = sg = 0.0
+        for wi, (si, x, y, g) in zip(w, values):
+            shape[si] += wi
+            mx, my, sg = mx + wi * x, my + wi * y, sg + wi * g
+        return {"shape": [round(float(v), 3) for v in shape], "mu": (round(float(mx), 3), round(float(my), 3)),
+                "sigma": round(float(sg), 3)}
+
     # ---- 確率
+    def sub_logp(self, typed, intended):
+        """打ちたいキー intended のとき、typed を打つ確率の log(予測分布)。"""
+        _, pred = self.posterior()
+        return math.log(max(float(pred[KEY_INDEX[intended], KEY_INDEX[typed]]), 1e-12))
+
     def logp(self, op):
-        kind = op.split(":", 1)[0]
-        p0 = PRIOR[kind]
+        kind, arg = op.split(":", 1)
+        if kind == "sub":
+            a, b = arg.split(">")
+            return self.sub_logp(a, b)
+        p0 = RATES[kind]
         m = self.keys * OPPORTUNITY
         return math.log((self.ops.get(op, 0) + PRIOR_STRENGTH * p0) / (m + PRIOR_STRENGTH))
 
@@ -160,10 +263,10 @@ class TypoModel:
     # ---- 候補
     def candidates(self, raw):
         """打ったキー列 raw から、本当に打ちたかったキー列の候補 {キー列: (log 確率, 種類のキー)}。"""
+        _, pred = self.posterior()
         out = {}
 
-        def add(cand, op):
-            lp = self.logp(op)
+        def add(cand, lp, op):
             if cand != raw and (cand not in out or lp > out[cand][0]):
                 out[cand] = (lp, op)
 
@@ -171,15 +274,22 @@ class TypoModel:
         for i, a in enumerate(raw):
             if a not in LETTERS:
                 continue
-            for b in NEIGHBORS[a]:  # 隣のキーを打った: 本当は b
-                add(raw[:i] + b + raw[i + 1:], f"sub:{a}>{b}")
+            ka = KEY_INDEX[a]
+            for b in KEYS:  # 本当は b を打ちたかった(キーの座標と癖から、起こりうるものだけ)
+                p = float(pred[KEY_INDEX[b], ka])
+                if b != a and p >= SUB_MIN:
+                    add(raw[:i] + b + raw[i + 1:], math.log(p), f"sub:{a}>{b}")
             around = raw[i - 1:i] + raw[i + 1:i + 2]
             if a in around:  # 同じキーを 2 回打った
-                add(raw[:i] + raw[i + 1:], f"dbl:{a}")
-            elif any(c in LETTERS and _near(a, c) for c in around):  # 隣のキーを余分に打った
-                add(raw[:i] + raw[i + 1:], f"ins:{a}")
+                add(raw[:i] + raw[i + 1:], self.logp(f"dbl:{a}"), f"dbl:{a}")
+            else:  # 隣のキーを余分に打った: 率 × 前後のキーからその位置に指が落ちる確率
+                near = [float(pred[KEY_INDEX[c], ka]) / max(1e-9, 1 - float(pred[KEY_INDEX[c], KEY_INDEX[c]]))
+                        for c in around if c in KEY_INDEX]
+                if near and max(near) >= 0.01:
+                    add(raw[:i] + raw[i + 1:], self.logp(f"ins:{a}") + math.log(max(near)), f"ins:{a}")
             if i + 1 < n and raw[i + 1] in LETTERS and raw[i + 1] != a:  # 順を入れ替えた
-                add(raw[:i] + raw[i + 1] + a + raw[i + 2:], f"swp:{a}{raw[i + 1]}")
+                op = f"swp:{a}{raw[i + 1]}"
+                add(raw[:i] + raw[i + 1] + a + raw[i + 2:], self.logp(op), op)
         # 1 つ打ち落とした: 母音・n・y・h と、前後のキーの重ね(っ)。末尾に足すのは「打ちかけ」と区別できないのでしない
         for i in range(1, n):
             prev, nxt = raw[i - 1], raw[i]
@@ -189,23 +299,27 @@ class TypoModel:
                 if y == "i" and raw[max(0, i - 2):i] in ("te", "de"):
                     continue  # 思ってました・してる の い抜きは話し言葉の書き方なので、い を足さない
                 kind = "nn" if y == "n" and raw[i - 2:i] == "nn" and nxt in VOWELS + "y" else "del"
-                add(raw[:i] + y + raw[i:], f"{kind}:{y}")
+                op = f"{kind}:{y}"
+                add(raw[:i] + y + raw[i:], self.logp(op), op)
         # 覚えた組(その人がよくする打ち間違い)
         for key in self.pairs:
             wrong, right = key.split("\t")
             at = raw.find(wrong)
             while at >= 0:
                 lp = self.pair_logp(wrong, right)
-                cand = raw[:at] + right + raw[at + len(wrong):]
-                if lp is not None and cand != raw and (cand not in out or lp > out[cand][0]):
-                    out[cand] = (lp, "pair:" + key)
+                if lp is not None:
+                    add(raw[:at] + right + raw[at + len(wrong):], lp, "pair:" + key)
                 at = raw.find(wrong, at + 1)
         return out
 
     # ---- 学習
-    def count_keys(self, n=1):
+    def count_keys(self, n=1, ch=None):
+        """打鍵を数える。ch(打った英字)を渡すと、打ち間違いが見えなかった打鍵として事後分布の更新に使う。"""
         with self.lock:
             self.keys += n
+            if ch in KEY_INDEX:
+                self.letters[ch] = self.letters.get(ch, 0) + n
+                self._post = None
             self.dirty = True
 
     def learn(self, typed, intended):
@@ -222,6 +336,7 @@ class TypoModel:
             if len(wrong) >= 3 and wrong != right:
                 c = self.pairs.setdefault(f"{wrong}\t{right}", [0, 0])
                 c[0] += 1
+            self._post = None
             self.dirty = True
         log.info("typo learned: %s", op)
         return True
@@ -243,7 +358,8 @@ class TypoModel:
         with self.lock:
             if not self.dirty:
                 return
-            data = {"keys": self.keys, "ops": dict(self.ops), "pairs": {k: list(v) for k, v in self.pairs.items()}}
+            data = {"keys": self.keys, "letters": dict(self.letters), "ops": dict(self.ops),
+                    "pairs": {k: list(v) for k, v in self.pairs.items()}}
             self.dirty = False
         try:
             os.makedirs(os.path.dirname(self.path), exist_ok=True)

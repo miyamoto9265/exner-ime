@@ -78,6 +78,19 @@ class ModelTest(unittest.TestCase):
         again.reject(op=again.candidates("shigito")["shigoto"][1])
         self.assertLess(again.candidates("shigito")["shigoto"][0], lp)
 
+    def test_learning_generalizes_over_the_keyboard(self):
+        # 右隣のキーを打つ癖(o のつもりで p、a のつもりで s …)を覚えると、まだ打ち間違えていないキー(e→r)でも
+        # 右隣を打ちやすいとみる(キーの座標を共有しているので、覚えたことがキーボード全体に効く)
+        m = typo.TypoModel()
+        before = m.sub_logp("r", "e") - m.sub_logp("w", "e")
+        for ch in "aiueoknstmrhg" * 300:
+            m.count_keys(ch=ch)
+        for typed, intended in [("p", "o"), ("s", "a"), ("o", "i"), ("i", "u"), ("l", "k"), ("m", "n")] * 3:
+            m.ops[f"sub:{typed}>{intended}"] = m.ops.get(f"sub:{typed}>{intended}", 0) + 1
+        m._post = None
+        self.assertGreater(m.describe()["mu"][0], 0.1)
+        self.assertGreater(m.sub_logp("r", "e") - m.sub_logp("w", "e"), before + 1.0)
+
     def test_learn_ignores_other_edits(self):
         m = typo.TypoModel()
         self.assertFalse(m.learn("kaisha", "gakkou"))  # 別の語に打ち直した
