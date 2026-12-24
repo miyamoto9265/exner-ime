@@ -40,6 +40,9 @@ DEFAULTS = {
     "live_conversion": False,
     # ライブ変換で、最後のキーからこれだけ待って変換する(ミリ秒)。遅い PC で打鍵中の変換を減らすなら大きく
     "live_delay_ms": 30,
+    # 日本語入力のまま打った英単語を英字のまま残す(english.py。kinoupushshita → きのうpushした)。
+    # ローマ字で読めない字を含む英単語だけが対象で、F6 でかなに戻せる(試作、2026-12-24)
+    "auto_english": True,
     # 1 日 1 回、exner.jp に新しい版があるかを聞く(updater.py。送るものはそこに書いてある)
     "update_check": True,
     "update_checked_at": 0,
