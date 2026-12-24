@@ -15,12 +15,12 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from . import exner_lm, local_lm, splits, symbols, userwords
+from . import exner_lm, local_lm, splits, symbols, typo, userwords
 if sys.platform == "win32":
     from . import win32
 else:
     win32 = None
-from .config import DICT_PATH, USER_WORDS_PATH
+from .config import DICT_PATH, TYPO_PATH, USER_WORDS_PATH
 from .converter import FUNCTION_WORDS, is_kana, same_word
 from .romaji import Romaji, to_full, to_half, to_hiragana, to_katakana
 from .userwords import TOP_AT, Assembler, UserWords, is_kanji
@@ -113,6 +113,9 @@ LIVE_SETTLE = 0.3
 # (長い入力で変換が遅くなるのを防ぐ。azooKey は 6〜16 回、既定 13 回。こちらは結果が届いた回で数える)
 LIVE_HEAD_STABLE = 6
 
+TYPO_NOTE, TYPED_NOTE = "打ち間違いを直した", "打ったまま"  # 打ち間違いを直した文節の候補の説明
+TYPO_SAVE_EVERY = 200  # 打鍵の数はこれだけ数えるごとに保存する(打ち間違いを覚えたときはすぐ保存する)
+
 
 class Segment:
     """1 つの文節。main は変換の候補(Mozc とモデルの順)、extras は差し込む記号・絵文字など(symbols.Extras)。
@@ -128,6 +131,7 @@ class Segment:
         self.initial_top = self.cands[0]  # 人が候補を動かす前の 1 位(変換中の組み立て判定用)
         self.learned = False  # 選び直して覚えた変換がある
         self.forced = False   # AI のかな確信文脈でも繰り返し選び直されたので先頭に出す
+        self.typed = None     # 打ち間違いを直した文節: 打ったままの読み(候補に入れて選べるようにする)
         self.held_back = False  # AI のかな確信により、覚えた漢字をこの変換で 2 番目に控えた
         self.ai_saw_user = False  # AI が登録した語も網に入れて採点したか(Exner LM のとき。GPT-2 の並べ替えは見ていない)
         self.has_context = False  # 前文脈または複数文節の文入力か(単語単体の変換では登録語を優先する)
@@ -143,6 +147,8 @@ class Segment:
             note = ""
         if not note and self.user and cand == self.user[0]:
             note = self.user[4]  # 自動登録・手動登録
+        if not note and self.typed is not None:
+            note = TYPED_NOTE if cand == self.typed else TYPO_NOTE if cand == self.cands[0] else ""
         return note
 
     def pinned_fits(self):
@@ -248,6 +254,11 @@ class Engine:
         self.commit_info = {}  # client → 最後の確定 {"text", "kind", "segs", "t"}(組み立ての検出用)
         self.last_segs = None
         self.last_undo = []
+        # 打ち間違いを直す(typo.py)。Mozc のコストは自分の Tagger で測る(変換と同時に使うので)
+        self.typo_model = typo.TypoModel(TYPO_PATH)
+        self.corrector = typo.Corrector(self.typo_model, self.mozc_cost, self.lm_total)
+        self.typo_lock = threading.Lock()
+        self.typo_tagger = None
         self.reset()
 
     @property
@@ -257,6 +268,10 @@ class Engine:
     @property
     def live_enabled(self):
         return bool(self.settings["live_conversion"])
+
+    @property
+    def typo_enabled(self):
+        return bool(self.settings["typo_correction"])
 
     def reset(self):
         self.romaji = Romaji()
@@ -277,6 +292,11 @@ class Engine:
         # Shift のタップか、大文字を 2 つ以上続けたあとの小文字でかなに戻る。確定・変換でも終わる
         self.english = False
         self.caps = 0  # 入力中に続けて打った大文字の数
+        # 打ち間違い: BackSpace で消した形 {"before": 消す前のキー列, "cut": 消したあとの長さ, "retyped": 打ち直したか}
+        self.typo_bs = None
+        self.typo_off = False  # 直した変換を Esc で戻した: この入力では打ったまま変換する
+        self.typo_fix = None   # いまの変換で直した打ち間違い(typo.Corrector の結果 + "from")
+        self.live_fixed = False  # ライブ変換で、打ち間違いを直した変換を見せている
 
     def composing(self):
         return self.segments is not None or self.waiting or not self.romaji.empty()
@@ -375,6 +395,8 @@ class Engine:
         if self.live is None:
             return kana + pending
         reading, segs = self.live
+        if self.live_fixed and reading == kana:  # 打ち間違いを直した変換(手が止まってから出すので、最後の文節まで見せる)
+            return "".join(s.text for s in segs) + pending
         done, at = [], 0
         for s in segs:
             if not kana.startswith(s.reading, at):
@@ -476,8 +498,11 @@ class Engine:
             self.type_char(ch)
             self.schedule_prefetch()
         elif vk == VK_BACK:
+            self.typo_before_bs()
             self.note_live_erased()
             self.romaji.backspace()
+            if self.typo_bs is not None:
+                self.typo_bs["cut"] = len(self.romaji.raw())
             self.live_heads = []
             self.schedule_prefetch()
         elif vk == VK_ESCAPE:
@@ -550,10 +575,14 @@ class Engine:
         elif vk == VK_RIGHT:
             self.focus = min(len(segs) - 1, self.focus + 1)
         elif vk in (VK_ESCAPE, VK_BACK):
-            kana, romaji = "".join(s.reading for s in segs), self.romaji
+            kana, romaji, fix = "".join(s.reading for s in segs), self.romaji, self.typo_fix
             self.reset()
             if romaji.kana == kana:
                 self.romaji = romaji  # 打ったキー列も残す(F9・F10 で使う)
+            elif fix and romaji.kana == fix["from"]:
+                # 打ち間違いを直した変換を戻した: 打ったままに戻し、この入力ではもう直さない
+                self.romaji, self.typo_off = romaji, True
+                self.typo_rejected(fix)
             else:
                 self.romaji.kana = kana
         elif vk in FKEYS:
@@ -582,10 +611,16 @@ class Engine:
             if ch.isalpha() and self.caps > 1:
                 self.english = False  # IME のあとの no は の
             self.caps = 0
+        if self.typo_bs is not None:
+            self.typo_bs["retyped"] = True
         if self.english:
             self.romaji.add_letter(ch)
         else:
             self.romaji.feed(ch)
+            if "a" <= ch <= "z":
+                self.typo_model.count_keys()
+                if self.typo_model.keys % TYPO_SAVE_EVERY == 0:
+                    self.pool.submit(self.typo_model.save)
 
     @staticmethod
     def char_of(vk, mods, explicit_ch=None):
@@ -640,10 +675,12 @@ class Engine:
 
     def show_live(self, entry):
         """変換の結果を、ライブ変換の表示にする(Space の変換と同じ候補の順・覚えた変換・AI の順)。"""
-        reading = "".join(r for r, _ in entry["cands"])
+        fix = entry.get("typo")
+        reading = fix["from"] if fix else "".join(r for r, _ in entry["cands"])
         if reading != self.romaji.kana:
             return
         self.live = (reading, self.make_segments(entry))
+        self.live_fixed = bool(fix)
         segs = self.live[1]
         if len(segs) >= 2:
             self.live_heads.append((segs[0].reading, segs[0].text))
@@ -664,11 +701,25 @@ class Engine:
             client = self.client
         if changed and client:
             self.push(client)
+        self.pool.submit(self.live_typo_job, kana)
+
+    def live_typo_job(self, kana):
+        """ライブ変換で手が止まった: 打ち間違いを直せるか調べ、直せたら直した変換を見せる。
+        打っている最中は直さない(打ちかけの語を打ち間違いとみなさないため、また毎キーの計算を増やさないため)。"""
+        with self.lock:
+            if not self.typo_enabled or self.typo_off or self.segments is not None or self.waiting \
+                    or self.kana_view or self.romaji.kana != kana or self.romaji.pending:
+                return
+            key, entry = self.ensure([kana], self.context, True, self.romaji.raw())
+            self.live_key = key
+            ready = bool(entry["cands"])
+        if ready:
+            self.on_result(key)
 
     def commit_live_head(self):
         """長く打ち続けている: 先頭の文節の変換が何度も変わらず、後ろに文節が 2 つ以上あれば、先頭だけ確定する
         (前の部分を固めて、変換し直す読みを短く保つ)。確定は Space→Enter と同じ道(覚えた変換・記録・組み立ての判定)。"""
-        if self.live is None or self.romaji.pending or len(self.live_heads) < LIVE_HEAD_STABLE:
+        if self.live is None or self.live_fixed or self.romaji.pending or len(self.live_heads) < LIVE_HEAD_STABLE:
             return
         reading, segs = self.live
         if reading != self.romaji.kana or len(segs) < 3:
@@ -694,17 +745,20 @@ class Engine:
         """ライブ変換中の Enter: 見えている変換で確定する。Space の変換と同じ道を通す(覚えた変換・
         自動ユーザー辞書登録の組み立て判定が同じに働く)。結果がまだなら届いてから確定する。"""
         shown = self.display_text()
-        self.start_conversion([self.romaji.flush()])
+        # 打ち間違いは、直した変換を見せているときだけ直して確定する(見えているとおりに確定する)
+        fixed = self.live_fixed and self.live is not None and self.live[0] == self.romaji.kana and not self.romaji.pending
+        self.start_conversion([self.romaji.flush()], typo=fixed)
         if self.segments is not None:
             self.commit()
         else:
             self.hold_text = shown
             self.commit_when_ready = True
 
-    def ensure(self, readings, context, auto=True):
-        """auto: 読みを自動で文節に区切る(Space での変換)。False なら readings の区切りのまま。"""
+    def ensure(self, readings, context, auto=True, typo_raw=None):
+        """auto: 読みを自動で文節に区切る(Space での変換)。False なら readings の区切りのまま。
+        typo_raw: 打ったキー列。渡すと、打ち間違いを直せるか調べてから変換する(typo.py)。"""
         # 日付や時刻の候補が古くならないように、分が変わったら作り直す
-        key = (tuple(readings), context, auto, int(time.time() // 60), self.user_words.version)
+        key = (tuple(readings), context, auto, int(time.time() // 60), self.user_words.version, typo_raw)
         has_ctx = bool(context and context.strip())
         with self.lock:
             entry = self.cache.get(key)
@@ -713,20 +767,31 @@ class Engine:
                 self.cache[key] = entry
                 while len(self.cache) > 300:
                     self.cache.popitem(last=False)
-                self.pool.submit(self.fetch_job, key, entry, readings, context, auto)
+                self.pool.submit(self.fetch_job, key, entry, readings, context, auto, typo_raw)
             elif self.ai_enabled and entry["cands"] and entry.get("engine") != "exner-lm" and exner_lm.ready() \
                     and entry.get("error") != "exner-lm":
                 # AI を切っている間や Exner LM の読み込み中に作った結果: Exner LM で変換し直す
                 entry = {"cands": None, "ai": None, "ai_on": True, "has_ctx": has_ctx, "t0": time.monotonic()}
                 self.cache[key] = entry
-                self.pool.submit(self.fetch_job, key, entry, readings, context, auto)
+                self.pool.submit(self.fetch_job, key, entry, readings, context, auto, typo_raw)
             elif self.ai_enabled and not entry["ai_on"] and entry["cands"]:
                 entry["ai_on"] = True
                 self.pool.submit(self.ai_job, key, entry, context)
         return key, entry
 
-    def fetch_job(self, key, entry, readings, context, auto):
+    def fetch_job(self, key, entry, readings, context, auto, typo_raw=None):
         model = exner_lm.ready() if entry["ai_on"] else None  # 読み直している間は Mozc で返す
+        if typo_raw and len(readings) == 1:
+            try:
+                fix = self.corrector.correct(typo_raw, readings[0], context, use_lm=model is not None)
+            except Exception:
+                log.exception("typo correction failed")
+                fix = None
+            if fix:
+                fix["from"] = readings[0]
+                entry["typo"] = fix
+                readings = [fix["to"]]
+                log.info("typo fixed: %s (%.1f)", fix["op"].split(":")[0], fix["score"])
         if model:  # Exner LM: 区切りと候補の順をまとめて決める(並べ替えを後から足さない)
             try:
                 # 登録した語も網に足して、文脈で採点させる(自動ユーザー辞書登録)
@@ -764,16 +829,22 @@ class Engine:
         entry["ai_ms"] = round((time.monotonic() - t) * 1000, 1)
         self.on_result(key)
 
-    def start_conversion(self, readings, auto=True):
+    def start_conversion(self, readings, auto=True, typo=True):
+        """typo: 打ち間違いを直せるか調べる(自動で区切る変換で、打ったキー列が分かるときだけ)。"""
         if not "".join(readings):
             return
+        self.typo_resolve()
+        typo_raw = None
+        if typo and auto and len(readings) == 1 and self.typo_enabled and not self.typo_off \
+                and readings[0] == self.romaji.kana:
+            typo_raw = self.romaji.raw()
         if self.client is not None and self.client in self.assembler.chain:
             # 組み立ての途中: 前の確定(最後の 1 歩)をここで見る。組み立てた語の読みを変換したなら(出るか試す)、
             # 組み立てを終えて登録してから候補を出す
             if self.trace is not None:
                 self.observe_commit(self.client, self.trace["doc"], self.trace.get("counts"))
             self.assembler.converting(self.client, "".join(readings))
-        key, entry = self.ensure(readings, self.context, auto)
+        key, entry = self.ensure(readings, self.context, auto, typo_raw)
         if self.trace is not None:
             self.trace["convs"].append(list(readings))
         self.key = key
@@ -820,8 +891,11 @@ class Engine:
                 for seg, w in zip(self.segments, want):
                     if w in seg.cands and seg.cands.index(w) != seg.idx:
                         seg.idx, seg.touched = seg.cands.index(w), True
+            self.typo_fix = entry.get("typo")
         self.waiting = False
         self.apply_ai_all(self.segments, entry)
+        if entry.get("typo"):
+            self.mark_typo(self.segments, entry["typo"])
 
     def apply_ai_all(self, segments, entry):
         """AI の順を文節に反映する。AI が並べ替えた文節があれば True。"""
@@ -842,7 +916,82 @@ class Engine:
             seg.has_context = has_ctx
             self.apply_learning(seg)
         self.apply_ai_all(segs, entry)
+        if entry.get("typo"):
+            self.mark_typo(segs, entry["typo"])
         return segs
+
+    # ---- 打ち間違い(typo.py)
+    def mozc_cost(self, reading):
+        """読み全体の Mozc の 1 位の道筋のコスト。"""
+        with self.typo_lock:
+            if self.typo_tagger is None:
+                from .converter import tagger
+                self.typo_tagger = tagger()
+            node, cost = self.typo_tagger.parseToNode(reading), 0
+            while node:
+                cost = node.cost
+                node = node.next
+        return cost
+
+    def lm_total(self, context, reading):
+        """Exner LM の 1 位の道筋の点数の合計。変換と同じ引数で解析するので、元の読みの解析はキャッシュを使う。"""
+        model = exner_lm.ready()
+        if model is None:
+            raise RuntimeError("Exner LM is not ready")
+        return model.analyze(context, reading, self.user_words.within(reading)).total
+
+    @staticmethod
+    def mark_typo(segs, fix):
+        """打ち間違いを直した文節に、打ったままの読みを候補として足す(選べば打ったまま確定できる)。"""
+        orig, corr = fix["from"], fix["to"]
+        p = 0
+        while p < min(len(orig), len(corr)) and orig[p] == corr[p]:
+            p += 1
+        q = 0
+        while q < min(len(orig), len(corr)) - p and orig[-1 - q] == corr[-1 - q]:
+            q += 1
+        at = 0
+        for seg in segs:
+            a, b = at, at + len(seg.reading)
+            at = b
+            if a <= p and b >= len(corr) - q:
+                typed = orig[a:len(orig) - (len(corr) - b)]
+                if typed and seg.typed is None:
+                    seg.typed = typed
+                    if typed not in seg.main:
+                        seg.main.append(typed)
+                    seg.layout()
+                return
+
+    def typo_before_bs(self):
+        """BackSpace の前: 消す前のキー列を覚える(打ち直したあとに比べて、打ち間違いを覚える)。"""
+        if self.typo_bs is not None and self.typo_bs["retyped"]:
+            self.typo_resolve()
+        if self.typo_bs is None:
+            self.typo_bs = {"before": self.romaji.raw(), "cut": None, "retyped": False}
+
+    def typo_resolve(self):
+        """BackSpace で消して打ち直した形が、消した形と打ち間違い 1 つ違いなら覚える。"""
+        bs, self.typo_bs = self.typo_bs, None
+        if not bs or not bs["retyped"] or bs["cut"] is None or not self.typo_enabled:
+            return
+        before, cut, after = bs["before"], bs["cut"], self.romaji.raw()
+        wrong = before[cut:]
+        if not wrong or after[:cut] != before[:cut]:
+            return
+        lo = max(0, cut - 3)
+        for d in (0, 1, -1):  # 隣のキー・入れ替え、抜け、余分 の順に試す
+            end = cut + len(wrong) + d
+            if end > len(after) or end <= cut:
+                continue
+            if self.typo_model.learn(before[lo:], after[lo:end]):
+                self.pool.submit(self.typo_model.save)
+                return
+
+    def typo_rejected(self, fix):
+        """直した変換を戻された・打ったままを選ばれた。"""
+        self.typo_model.reject(op=fix.get("op"))
+        self.pool.submit(self.typo_model.save)
 
     def apply_learning(self, seg):
         counts = self.learned.get(seg.reading) if len(seg.reading) >= LEARN_MIN_READING else None
@@ -976,6 +1125,11 @@ class Engine:
         learned = False
         undo = []  # この確定で覚えた変換の元の形(組み立ての部品だったら戻す)
         for i, s in enumerate(self.segments):
+            if s.typed is not None and s.text == s.typed:
+                # 打ち間違いを直した文節で、打ったままを選んだ: 直し違い。直した読みの変換としては覚えない
+                if self.typo_fix:
+                    self.typo_rejected(self.typo_fix)
+                continue
             # 自分で選び直したものを覚える。組み立てた語の部品にした文節(小脳|核 の 核 など)はふだんの変換として覚えない
             if len(s.reading) < LEARN_MIN_READING or i in piece_idxs:
                 if s.user and s.text == s.user[0] and (s.touched or s.idx == 0):
@@ -1019,6 +1173,7 @@ class Engine:
 
     def commit_text(self, text, kind="kana"):
         """kind: 確定のしかた(convert: 変換して確定、kana: かなのまま、katakana: F7)。"""
+        self.typo_resolve()
         doc = self.trace["doc"] if self.trace else None
         self.end_trace(kind if text else "cancel", text)
         segs, self.last_segs = self.last_segs, None
