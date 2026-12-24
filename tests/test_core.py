@@ -9,6 +9,7 @@ import unittest
 from ctypes import wintypes
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+os.environ.setdefault("EXNER_HOME", tempfile.mkdtemp())  # 打ち間違いの回数などを本物の場所に書かない
 
 from exner import engine as engine_mod, exner_lm, local_lm  # noqa: E402
 win32 = __import__("exner.win32", fromlist=["win32"]) if sys.platform == "win32" else None

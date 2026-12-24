@@ -69,6 +69,7 @@ class Analysis:
                 v = best[self.edges[k][0]] + self.scores[k]
                 if v > best[e]:
                     best[e], back[e] = v, k
+        self.total = best[n] if best[n] > -1e17 else 0.0  # 1 位の道筋の点数の合計(打ち間違いの判定で比べる)
         out, p = [], n
         while p > 0 and back[p] is not None:
             k = back[p]

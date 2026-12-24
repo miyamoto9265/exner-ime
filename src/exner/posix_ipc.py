@@ -125,6 +125,7 @@ class HeadlessDaemon:
                 "model": exner_lm.describe(),
                 "ai_enabled": bool(self.engine.ai_enabled),
                 "live_conversion": bool(self.engine.live_enabled),
+                "typo_correction": bool(self.engine.typo_enabled),
                 "support_dir": LOCAL,
             }, ensure_ascii=False)
         if line == "TOGGLE_AI":
@@ -134,6 +135,10 @@ class HeadlessDaemon:
         if line == "TOGGLE_LIVE":
             val = not bool(self.settings["live_conversion"])
             self.settings["live_conversion"] = val
+            return "1" if val else "0"
+        if line == "TOGGLE_TYPO":  # 打ち間違いを直す(試作)
+            val = not bool(self.settings["typo_correction"])
+            self.settings["typo_correction"] = val
             return "1" if val else "0"
         if line.startswith("SET_AI\t") or line.startswith("SET_LIVE\t"):  # Linux の IBus の窓口から
             key = "ai_enabled" if line.startswith("SET_AI") else "live_conversion"

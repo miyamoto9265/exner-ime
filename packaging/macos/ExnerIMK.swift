@@ -147,6 +147,7 @@ struct InfoPayload: Decodable {
     let model: String
     let ai_enabled: Bool
     let live_conversion: Bool
+    let typo_correction: Bool?  // 古い常駐プロセスには無い
     let support_dir: String
 }
 
@@ -622,11 +623,13 @@ final class ExnerInputController: IMKInputController {
         let m = NSMenu(title: "Exner IME")
         var aiOn = true
         var liveOn = false
+        var typoOn = false
         if let raw = EngineSocket.shared.request(clientID: clientID, line: "INFO"),
            let data = raw.data(using: .utf8),
            let info = try? JSONDecoder().decode(InfoPayload.self, from: data) {
             aiOn = info.ai_enabled
             liveOn = info.live_conversion
+            typoOn = info.typo_correction ?? false
         }
 
         let aiItem = NSMenuItem(title: "AI 変換 (F9)", action: #selector(toggleAI(_:)), keyEquivalent: "")
@@ -638,6 +641,11 @@ final class ExnerInputController: IMKInputController {
         liveItem.target = self
         liveItem.state = liveOn ? .on : .off
         m.addItem(liveItem)
+
+        let typoItem = NSMenuItem(title: "打ち間違いを直す（試作）", action: #selector(toggleTypo(_:)), keyEquivalent: "")
+        typoItem.target = self
+        typoItem.state = typoOn ? .on : .off
+        m.addItem(typoItem)
 
         m.addItem(.separator())
         let dictItem = NSMenuItem(title: "ユーザー辞書…", action: #selector(openDictionary(_:)), keyEquivalent: "")
@@ -700,6 +708,10 @@ final class ExnerInputController: IMKInputController {
 
     @objc func toggleLive(_ sender: Any?) {
         _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_LIVE")
+    }
+
+    @objc func toggleTypo(_ sender: Any?) {
+        _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_TYPO")
     }
 
     /// ご意見のページを既定のブラウザーで開くだけ (IME 自身は通信しない)。付けるのは版と OS だけで、入力した内容は付けない

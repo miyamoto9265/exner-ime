@@ -22,6 +22,7 @@ else:
 SETTINGS_PATH = os.path.join(ROAMING, "settings.json")
 DICT_PATH = os.path.join(ROAMING, "user_dict.json")
 USER_WORDS_PATH = os.path.join(ROAMING, "user_words.json")  # 登録した語(userwords.py)
+TYPO_PATH = os.path.join(ROAMING, "typo_model.json")  # 打ち間違いの回数(typo.py。打った文章は入れない)
 LOG_PATH = os.path.join(LOCAL, "exner.log")
 
 DEFAULTS = {
@@ -40,6 +41,8 @@ DEFAULTS = {
     "live_conversion": False,
     # ライブ変換で、最後のキーからこれだけ待って変換する(ミリ秒)。遅い PC で打鍵中の変換を減らすなら大きく
     "live_delay_ms": 30,
+    # 打ち間違い(隣のキー・入れ替え・抜け・重なり)を直して変換する(typo.py、試作)。BackSpace で打ち直した形から、その人の打ち間違いを覚える
+    "typo_correction": True,
     # 1 日 1 回、exner.jp に新しい版があるかを聞く(updater.py。送るものはそこに書いてある)
     "update_check": True,
     "update_checked_at": 0,
