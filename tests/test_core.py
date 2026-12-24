@@ -211,6 +211,8 @@ class FakeApp:
 
 
 class EngineTest(unittest.TestCase):
+    AUTO_ENGLISH = False  # 英単語の自動判定は EnglishEngineTest で見る
+
     @classmethod
     def setUpClass(cls):
         cls.converter = Converter()
@@ -224,6 +226,7 @@ class EngineTest(unittest.TestCase):
         engine_mod.USER_WORDS_PATH = os.path.join(tempfile.mkdtemp(), "user_words.json")
         settings = FakeSettings()
         settings["ai_enabled"] = False
+        settings["auto_english"] = getattr(self, "AUTO_ENGLISH", False)
         self.pushed = []
         self.e = engine_mod.Engine(self.converter, settings, lambda what: None, self.pushed.append)
         self.app = FakeApp(self.e)
@@ -1762,3 +1765,106 @@ class FeedbackTest(unittest.TestCase):
         url = feedback.feedback_url()
         self.assertTrue(url.startswith("https://exner.jp/feedback?"))
         self.assertEqual(url, f"https://exner.jp/feedback?v={__version__}&os={feedback.os_name()}")
+
+
+def kana_en(s):
+    r = Romaji(auto_english=True)
+    for c in s:
+        r.feed(c)
+    return r.flush()
+
+
+class EnglishRomajiTest(unittest.TestCase):
+    """日本語入力のまま打った英単語を英字のまま残す(english.py)。"""
+
+    def test_english_words(self):
+        for src, want in [("kinoupushshitacommit", "きのうpushしたcommit"), ("mergesuru", "mergeする"),
+                          ("prwomergeshita", "prをmergeした"), ("meetingnojikan", "meetingのじかん"),
+                          ("jsonwoyomu", "jsonをよむ"), ("resetshita", "resetした"), ("google", "google"),
+                          ("taskwofuyasu", "taskをふやす"), ("filewohiraku", "fileをひらく"), ("okdesu", "okです")]:
+            self.assertEqual(kana_en(src), want, src)
+
+    def test_japanese_stays(self):
+        # ローマ字で読める所は、英単語の綴りでも日本語のまま(made・sushi・site)。打ちかけの っ も英字にしない
+        for src in ["madetakeda", "sushitabetai", "sitekudasai", "hassannshita", "wa-kushoppu", "tappuri",
+                    "shimatta", "kinou", "shinkansen", "1.5kiro", "/sore", "z/"]:
+            self.assertEqual(kana_en(src), kana(src), src)
+
+    def test_short_words_only_at_start(self):
+        # 2 文字の語は続けて打った所の頭だけ(打ち間違いの masu → mas・ml などとまぎれないように)
+        self.assertEqual(kana_en("prdesu"), "prです")
+        self.assertEqual(kana_en("korehaprdesu"), kana("korehaprdesu"))
+
+    def test_word_changes_as_typed(self):
+        r = Romaji(auto_english=True)
+        for c in "jso":
+            r.feed(c)
+        self.assertEqual(r.text(), "ｊそ")  # js は そ の途中で終わるので英字にしない
+        for c in "nwo":
+            r.feed(c)
+        self.assertEqual(r.text(), "jsonを")  # 打ち足して js → json に決め直す
+        for c in "commi":
+            r.feed(c)
+        self.assertEqual(r.text(), "jsonをこっみ")
+        r.feed("t")
+        self.assertEqual(r.text(), "jsonをcommit")  # 打ちかけの t で語が終わるなら英字で見せる
+        self.assertEqual(r.flush(), "jsonをcommit")
+        self.assertEqual(r.raw(), "jsonwocommit")
+        self.assertEqual(r.japanese(), "ｊそんをこっみｔ")
+
+    def test_backspace_in_english_word(self):
+        r = Romaji(auto_english=True)
+        for c in "pushshita":
+            r.feed(c)
+        for _ in range(2):
+            r.backspace()
+        self.assertEqual(r.text(), "push")
+        r.backspace()
+        self.assertEqual(r.text(), "ぷｓ")  # 英字の語の字を消すと、残りはローマ字で読み直す
+
+    def test_off_by_default(self):
+        self.assertEqual(kana("pushshita"), "ぷｓｈした")
+
+
+class EnglishEngineTest(unittest.TestCase):
+    AUTO_ENGLISH = True
+
+    @classmethod
+    def setUpClass(cls):
+        cls.converter = Converter()
+
+    def setUp(self):
+        EngineTest.setUp(self)
+
+    def tearDown(self):
+        EngineTest.tearDown(self)
+
+    def test_typing_and_converting(self):
+        self.app.type("kinoupushshitacommit")
+        self.assertEqual(self.app.comp, "きのうpushしたcommit")
+        self.app.key(0x75)  # F6: ローマ字だけで読んだひらがな
+        self.assertEqual(self.app.comp, "きのうぷｓｈしたこっみｔ")
+        self.app.key(0x1B)
+        self.assertEqual(self.app.comp, "きのうpushしたcommit")
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertIn("push", self.app.comp)
+        self.assertIn("commit", self.app.comp)
+        self.app.key(0x0D)
+        self.assertIn("push", self.app.doc)
+
+    def test_english_segment_candidates(self):
+        self.app.type("pushshita")
+        self.app.key(0x20)
+        self.app.wait()
+        seg = self.e.segments[0]
+        self.assertEqual(seg.reading, "push")
+        for c in ("push", "Push", "PUSH", "ｐｕｓｈ"):
+            self.assertIn(c, seg.cands)
+        self.app.key(0x75)  # 変換中の F6 も、英字の語をローマ字で読んだかなにする
+        self.assertEqual(seg.text, "ぷｓｈ")
+
+    def test_capital_word_unchanged(self):
+        self.app.key(ord("P"), engine_mod.SHIFT)
+        self.app.type("ush")
+        self.assertEqual(self.app.comp, "Push")

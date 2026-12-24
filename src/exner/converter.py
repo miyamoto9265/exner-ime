@@ -11,7 +11,7 @@ import MeCab
 
 from . import dictfix
 from .config import LOCAL
-from .romaji import is_alnum_run, to_katakana
+from .romaji import is_alnum_run, to_full, to_katakana
 # 辞書の外から足す候補(記号・絵文字・単漢字・数字・日付)は symbols.py。変換の候補とは別に、engine が差し込む
 from .symbols import is_extra  # noqa: F401  (exner_lm・local_lm が使う)
 
@@ -161,7 +161,11 @@ class Converter:
         with self.lock:
             out = self.surface.parseNBest(n, reading).replace(" \n", "\n").splitlines()
         seen = []
-        for c in out + [reading, to_katakana(reading)]:
+        extra = [reading, to_katakana(reading)]
+        if reading.isascii() and reading.isalpha() and reading.islower():
+            # 英字のまま残した英単語(english.py): 先頭だけ大文字・大文字・全角も選べるように
+            extra += [reading.capitalize(), reading.upper(), to_full(reading)]
+        for c in out + extra:
             c = c.strip()
             if c and c not in seen:
                 seen.append(c)

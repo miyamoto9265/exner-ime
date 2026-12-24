@@ -38,6 +38,7 @@ a = Analysis(
            (os.path.join(ROOT, "assets", "tray_off.ico"), "assets"),
            (os.path.join(ROOT, "assets", "symbols.json"), "assets"),
            (os.path.join(ROOT, "assets", "dict_fixes.json"), "assets"),
+           (os.path.join(ROOT, "assets", "english_words.txt"), "assets"),
            (os.path.join(ROOT, "assets", "lockup"), os.path.join("assets", "lockup")),
            (os.path.join(ROOT, "models", "lm"), os.path.join("models", "lm"))] + exner_lm + licenses,
     hiddenimports=["MeCab"],

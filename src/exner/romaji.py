@@ -99,11 +99,13 @@ def kana_to_romaji(kana):
 
 
 class Romaji:
-    """打ったローマ字をかなにする。F9・F10(英数に戻す)のために、かなごとに元のキー列も残す。"""
+    """打ったローマ字をかなにする。F9・F10(英数に戻す)のために、かなごとに元のキー列も残す。
+    auto_english なら、ローマ字で読めない所にある英単語を英字のまま残す(english.py。pushshita → pushした)。"""
 
-    def __init__(self):
+    def __init__(self, auto_english=False):
         self._kana, self.pending = "", ""
         self.chunks = []  # [かな, 打ったキー列] の並び。つなげると kana になる(外から kana を書き換えたら捨てる)
+        self.auto_english = auto_english
 
     @property
     def kana(self):
@@ -121,6 +123,10 @@ class Romaji:
         self.chunks.append([kana, raw])
 
     def feed(self, ch):
+        self._feed(ch)
+        self._english()
+
+    def _feed(self, ch):
         if not self.pending and ch in AFTER_DIGIT and self.kana[-1:].isascii() and self.kana[-1:].isdigit():
             self._add(ch, ch)
             return
@@ -149,7 +155,37 @@ class Romaji:
         if self.pending:
             self._add("ん" if self.pending == "n" else full_letters(self.pending), self.pending)
         self.pending = ""
+        self._english()
         return self.kana
+
+    def _consistent(self):
+        return "".join(k for k, _ in self.chunks) == self._kana
+
+    def _english(self):
+        """英単語を見分けて、かなの並びを書き換える(auto_english のときだけ)。"""
+        if not self.auto_english or not self.chunks or not self._consistent():
+            return
+        from . import english
+        # 見直すのは後ろの WINDOW 字分だけ(英単語は長くて 24 字。前の方の判定は打ち足しても変わらない。
+        # 全部を毎回見直すと、続けて打った長い文で 1 キーに 30ms ほどかかった)
+        head, size = len(self.chunks), 0
+        while head > 0 and size < english.WINDOW:
+            head -= 1
+            size += len(self.chunks[head][1])
+        new = english.detect(self.chunks[head:], pending=self.pending, continued=head > 0)
+        if new is not None:
+            self.chunks = self.chunks[:head] + new
+            self._kana = "".join(k for k, _ in self.chunks)
+
+    def japanese(self, start=0, end=None):
+        """読みの start〜end 文字目を、英単語を見分けずにローマ字だけで読んだかな(F6〜F8 用)。"""
+        part = self.kana[start:end]
+        if not has_english(part):
+            return part
+        r = Romaji()
+        for c in self.raw(start, len(self.kana) if end is None else end):
+            r.feed(c)
+        return r.flush()
 
     def backspace(self):
         if self.pending:
@@ -158,7 +194,15 @@ class Romaji:
         if not self._kana:
             return
         if "".join(k for k, _ in self.chunks) == self._kana and self.chunks:
-            k, _ = self.chunks[-1]
+            k, r = self.chunks[-1]
+            if k == r and len(k) > 1 and k.isascii():  # 英字にした語の最後の字を消した: 残りはローマ字で読み直す
+                rest = Romaji()
+                for c in r[:-1]:
+                    rest.feed(c)
+                rest.flush()
+                self.chunks[-1:] = rest.chunks
+                self._kana = "".join(k for k, _ in self.chunks)
+                return
             if len(k) > 1:  # しゃ の ゃ だけ消した: 残りの し は ローマ字に戻して覚え直す
                 self.chunks[-1] = [k[:-1], kana_to_romaji(k[:-1])]
             else:
@@ -188,11 +232,24 @@ class Romaji:
         return "".join(out)
 
     def text(self):
-        """入力中の表示。打ちかけのローマ字も、確定したときと同じ全角で見せる。"""
+        """入力中の表示。打ちかけのローマ字も、確定したときと同じ全角で見せる。
+        打ちかけの分で英単語が終わるなら(commi＋t)、確定したときと同じ英字で見せる。"""
+        if self.auto_english and self.pending and self.pending.isascii() and self.pending.isalpha():
+            peek = Romaji(auto_english=True)
+            peek._kana, peek.chunks, peek.pending = self._kana, [list(c) for c in self.chunks], self.pending
+            peek.flush()
+            last = peek.chunks[-1] if peek.chunks else ["", ""]
+            if peek._consistent() and last[0] == last[1] and last[1].endswith(self.pending):
+                return peek.kana
         return self.kana + full_letters(self.pending)
 
     def empty(self):
         return not self.kana and not self.pending
+
+
+def has_english(s):
+    """英単語として英字のまま残した所(半角の小文字)を含むか。"""
+    return any("a" <= c <= "z" for c in s)
 
 
 def to_hiragana(s):

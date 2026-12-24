@@ -259,7 +259,7 @@ class Engine:
         return bool(self.settings["live_conversion"])
 
     def reset(self):
-        self.romaji = Romaji()
+        self.romaji = Romaji(auto_english=bool(self.settings["auto_english"]))
         self.resized = False  # 手で文節の区切りを動かしたか(変換中の組み立て判定用)
         self.segments, self.focus, self.key = None, 0, None
         self.waiting, self.commit_when_ready = False, False
@@ -364,7 +364,8 @@ class Engine:
 
     def kana_view_text(self):
         vk, i = self.kana_view
-        forms = fkey_forms(vk, self.romaji.kana, self.romaji.raw())
+        # 英字にした英単語も、F6〜F8 ではローマ字として読んだかなにする(pushした → ぷｓｈした)
+        forms = fkey_forms(vk, self.romaji.japanese(), self.romaji.raw())
         return forms[i % len(forms)]
 
     def live_text(self):
@@ -558,7 +559,10 @@ class Engine:
                 self.romaji.kana = kana
         elif vk in FKEYS:
             start = sum(len(s.reading) for s in segs[:self.focus])
-            forms = fkey_forms(vk, seg.reading, self.romaji.raw(start, start + len(seg.reading)))
+            reading = seg.reading
+            if "".join(s.reading for s in segs) == self.romaji.kana:
+                reading = self.romaji.japanese(start, start + len(seg.reading))
+            forms = fkey_forms(vk, reading, self.romaji.raw(start, start + len(seg.reading)))
             target = forms[(forms.index(seg.text) + 1) % len(forms)] if seg.text in forms else forms[0]
             if target not in seg.cands:
                 seg.main.append(target)
