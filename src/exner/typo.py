@@ -10,6 +10,8 @@
   ins  … 隣のキーを余分に打った(arigatou を arigatoiu と打つ)
   del  … キーを 1 つ打ち落とした(watashi を watshi と打つ: a が抜けた)
   swp  … となりあう 2 つのキーの順を入れ替えた(arigatou を arigatuo と打つ)
+  swp2 … 母音をはさんだ 2 つの子音を入れ替えた(tokoro を kotoro と打つ)
+  cog  … キーは離れているが、音や役割が似ていて打ち違えた(母音どうし a↔e、清音と濁音 t↔d・k↔g など)
 自分に合わせる(パーソナライズ): 打ちかけを BackSpace で消して打ち直したとき、消した形と打ち直した形が
 上のどれか 1 つ違いなら、その打ち間違いの回数を数える。数えた回数でベイズ更新(ベータ分布の事前分布)するので、
 同じ打ち間違いを何度もする人ほど、その打ち間違いを直しやすくなる。消した形と打ち直した形の組そのもの
@@ -41,6 +43,10 @@ def _near(a, b, reach=1.0):
 
 NEIGHBORS = {c: sorted(d for d in POS if _near(c, d)) for c in POS}
 VOWELS = "aiueo"
+# 音や役割が似ていて打ち違えやすい組(打った, 本当)。キーの近さでは説明できないので、座標のモデルとは別に率を持つ
+_VOICED = ("td", "kg", "sz", "hb", "hp", "bp", "zj")
+COGNATES = ({(a, b) for a in VOWELS for b in VOWELS if a != b}
+            | {p for a, b in _VOICED for p in ((a, b), (b, a))})
 
 # ---- 打ち間違いの起こりやすさのモデル(Claude の見積もりの事前分布。値は研究用リポジトリの評価で見直す)
 #
@@ -60,11 +66,12 @@ SIGMAS = (0.16, 0.18, 0.20, 0.22, 0.24, 0.27, 0.30, 0.34)
 SIGMA_PRIOR = (0.08, 0.15, 0.2, 0.2, 0.17, 0.12, 0.06, 0.02)  # 予測分布で、横の隣のキー 1 つあたり約 0.14%、キー 1 回で約 0.3%
 DETECT = 0.3            # 隣のキーの打ち間違いのうち、BackSpace の打ち直しとして見える割合の見込み(推測)
 
-RATES = {"dbl": 0.0015, "ins": 0.0006, "del": 0.0015, "swp": 0.0015,
+RATES = {"dbl": 0.0015, "ins": 0.0006, "del": 0.0015, "swp": 0.0015, "swp2": 0.0005, "cog": 0.0004,
          # nn の打ち落とし: konnichiha は n が 1 つ足りず「こんいちは」になる(nn で ん になるため)。よくあるので高めに
          "nn": 0.02}
 PRIOR = dict(RATES, sub=0.0012)  # 互換のため(sub は使わない)
 PRIOR_STRENGTH = 300   # 率の事前分布(ベータ分布)の重さ(打つ機会の数に換算)。小さいほど、その人にすぐ合わせる
+COG_STRENGTH = 1500    # cog は言い直し(書く → 書き など)とも見分けがつかないので、少しの回数では動かさない
 OPPORTUNITY = 1 / 20   # 1 回の打鍵が、ある 1 つの打ち間違い(o の重なり など)の機会になる割合の目安
 PAIR_PRIOR = 2.0       # 覚えた組(shigtoo → shigoto)の確率 = 回数 / (回数 + PAIR_PRIOR + 3 × 戻された回数)
 PAIR_CONTEXT = 2       # 覚えた組に残す、違うところの前後のキーの数
@@ -142,6 +149,12 @@ def has_letter_run(kana):
     return any(len(r) >= 2 and r not in PREFIXES for r in runs)
 
 
+def _swappable(t):
+    """子音・母音・子音の 3 つ(kot と tok のように、子音だけを入れ替えうる)。"""
+    return (len(t) == 3 and t[1] in VOWELS and t[0] != t[2]
+            and all(c in LETTERS and c not in VOWELS for c in (t[0], t[2])))
+
+
 def diff_one(typed, intended):
     """typed が intended から打ち間違い 1 つでできるなら (種類のキー, 位置) を、でなければ None。"""
     lt, li = len(typed), len(intended)
@@ -153,11 +166,15 @@ def diff_one(typed, intended):
     if lt == li:
         if typed[p + 1:] == intended[p + 1:]:
             a, b = typed[p], intended[p]
+            if (a, b) in COGNATES and not _near(a, b):  # 座標のモデル(ばらつき σ)には数えない
+                return f"cog:{a}>{b}", p
             if a in LETTERS and b in LETTERS and _near(a, b, 2.0):  # 2 キーより離れたものは別の語に打ち直したとみる
                 return f"sub:{a}>{b}", p
             return None
         if p + 1 < lt and typed[p] == intended[p + 1] and typed[p + 1] == intended[p] and typed[p + 2:] == intended[p + 2:]:
             return f"swp:{typed[p]}{typed[p + 1]}", p
+        if typed[p:p + 3] == intended[p:p + 3][::-1] and typed[p + 3:] == intended[p + 3:] and _swappable(typed[p:p + 3]):
+            return f"swp2:{typed[p]}{typed[p + 2]}", p
         return None
     if lt == li + 1:  # 余分に 1 つ打った
         for q in range(p, lt):
@@ -252,7 +269,8 @@ class TypoModel:
             return self.sub_logp(a, b)
         p0 = RATES[kind]
         m = self.keys * OPPORTUNITY
-        return math.log((self.ops.get(op, 0) + PRIOR_STRENGTH * p0) / (m + PRIOR_STRENGTH))
+        strength = COG_STRENGTH if kind == "cog" else PRIOR_STRENGTH
+        return math.log((self.ops.get(op, 0) + strength * p0) / (m + strength))
 
     def pair_logp(self, wrong, right):
         c, rej = self.pairs.get(f"{wrong}\t{right}", (0, 0))
@@ -279,6 +297,9 @@ class TypoModel:
                 p = float(pred[KEY_INDEX[b], ka])
                 if b != a and p >= SUB_MIN:
                     add(raw[:i] + b + raw[i + 1:], math.log(p), f"sub:{a}>{b}")
+                if (a, b) in COGNATES:
+                    op = f"cog:{a}>{b}"
+                    add(raw[:i] + b + raw[i + 1:], self.logp(op), op)
             around = raw[i - 1:i] + raw[i + 1:i + 2]
             if a in around:  # 同じキーを 2 回打った
                 add(raw[:i] + raw[i + 1:], self.logp(f"dbl:{a}"), f"dbl:{a}")
@@ -290,6 +311,9 @@ class TypoModel:
             if i + 1 < n and raw[i + 1] in LETTERS and raw[i + 1] != a:  # 順を入れ替えた
                 op = f"swp:{a}{raw[i + 1]}"
                 add(raw[:i] + raw[i + 1] + a + raw[i + 2:], self.logp(op), op)
+            if _swappable(raw[i:i + 3]):  # 子音だけを入れ替えた
+                op = f"swp2:{a}{raw[i + 2]}"
+                add(raw[:i] + raw[i:i + 3][::-1] + raw[i + 3:], self.logp(op), op)
         # 1 つ打ち落とした: 母音・n・y・h と、前後のキーの重ね(っ)。末尾に足すのは「打ちかけ」と区別できないのでしない
         for i in range(1, n):
             prev, nxt = raw[i - 1], raw[i]

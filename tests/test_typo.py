@@ -32,11 +32,14 @@ class DiffTest(unittest.TestCase):
             ("arigatoiu", "arigatou", "ins:i"),  # 隣のキーを余分に
             ("watshi", "watashi", "del:a"),      # 打ち落とし
             ("arigatuo", "arigatou", "swp:uo"),  # 入れ替え
+            ("kotoro", "tokoro", "swp2:kt"),     # 母音をはさんだ子音の入れ替え
+            ("shigato", "shigoto", "cog:a>o"),   # 離れた母音どうし
+            ("tekiru", "dekiru", "cog:t>d"),     # 清音と濁音
         ]:
             with self.subTest(typed=typed):
                 self.assertEqual(typo.diff_one(typed, intended)[0], want)
         self.assertIsNone(typo.diff_one("shigoto", "shigoto"))
-        self.assertIsNone(typo.diff_one("shigato", "shigoto"))  # a と o は隣ではない
+        self.assertIsNone(typo.diff_one("shimoto", "shigoto"))  # m と g は隣ではない
         self.assertIsNone(typo.diff_one("kaisha", "gakkou"))
 
     def test_letter_runs(self):
@@ -52,10 +55,21 @@ class ModelTest(unittest.TestCase):
         self.assertEqual(c["kinou"][1], "dbl:o")
         self.assertEqual(m.candidates("arigatuo")["arigatou"][1], "swp:uo")
         self.assertEqual(m.candidates("konnichiha")["konnnichiha"][1], "nn:n")
+        self.assertEqual(m.candidates("kotorode")["tokorode"][1], "swp2:kt")
+        self.assertEqual(m.candidates("tekiru")["dekiru"][1], "cog:t>d")
         # 末尾に足すのは打ちかけと区別できないのでしない
         self.assertNotIn("kinooua", c)
         self.assertNotIn("kinooun", c)
         self.assertNotIn("omotteimashita", m.candidates("omottemashita"))  # い抜きは直さない
+
+    def test_cognates_do_not_widen_the_spread(self):
+        """母音や清濁の打ち違いは、指のばらつき σ の推定に入れない。"""
+        m = typo.TypoModel()
+        before, lp = m.describe(), m.logp("cog:t>d")
+        for _ in range(5):
+            self.assertTrue(m.learn("tekiru", "dekiru"))
+        self.assertEqual(m.describe(), before)
+        self.assertGreater(m.logp("cog:t>d"), lp)
 
     def test_learning_makes_it_likelier(self):
         path = os.path.join(tempfile.mkdtemp(), "typo_model.json")
