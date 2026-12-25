@@ -3,6 +3,8 @@
 置き場(S3 の download/ の下、CloudFront 経由で https://exner.jp/download/ に出る):
   download/<版>/<ファイル名>   インストーラー本体(中身は変えない。1 年キャッシュ)
   download/latest.json        案内(5 分キャッシュ)。形は src/exner/updater.py の冒頭に書いてある
+  download/versions.json      これまでの版の一覧(新しい順、最新版も含む)。ページの「過去のバージョン」が読む。
+                              上げるたびにこの道具が足すので、手で書き足さない。updater.py は読まない
 
 使い方(AWS の権限がある環境で。aws CLI を使う):
   python tools/publish_download.py --bucket <S3 バケット> --distribution <CloudFront ID> \\
@@ -87,6 +89,16 @@ def merge(old, version, full, updates, date):
     return {"schema": 1, "version": version, "date": date, "files": dict(sorted(files.items()))}
 
 
+def merge_versions(old, manifest):
+    """版の一覧 old に、案内 manifest の版を足した一覧を返す(同じ版は置き換え、新しい順)。日付は最初に上げた日のまま。"""
+    rows = {v["version"]: v for v in old.get("versions") or []}
+    version = manifest["version"]
+    rows[version] = {"version": version, "date": rows.get(version, manifest)["date"],
+                     "files": {k: {"url": f["url"], "size": f["size"]} for k, f in manifest["files"].items()}}
+    order = sorted(rows, key=lambda v: tuple(map(int, v.split("."))), reverse=True)
+    return {"schema": 1, "versions": [rows[v] for v in order]}
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as f:
@@ -128,6 +140,26 @@ def aws(*args, capture=False, tries=3, env=None):
     raise SystemExit(f"aws {' '.join(args[:2])} が {tries} 回とも失敗しました")
 
 
+def read_json(bucket, key):
+    """S3 の JSON を読む。まだ無ければ {}。読めないだけのとき(通信の失敗など)は、一覧を消さないよう止める。"""
+    r = aws("s3", "cp", f"s3://{bucket}/{key}", "-", capture=True)
+    if r.returncode == 0:
+        return json.loads(r.stdout)
+    if "404" in r.stderr or "NoSuchKey" in r.stderr:
+        return {}
+    raise SystemExit(f"{key} を読めません: {r.stderr.strip()}")
+
+
+def put_json(bucket, key, text):
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
+        f.write(text)
+    try:
+        aws("s3", "cp", f.name, f"s3://{bucket}/{key}",
+            "--content-type", "application/json; charset=utf-8", "--cache-control", "public, max-age=300")
+    finally:
+        os.remove(f.name)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("files", nargs="+")
@@ -156,14 +188,12 @@ def main():
         raise SystemExit(f"版がそろっていません: {sorted(versions)}")
     version = versions.pop()
 
-    old = {}
-    r = aws("s3", "cp", f"s3://{a.bucket}/{prefix}latest.json", "-", capture=True)
-    if r.returncode == 0:
-        old = json.loads(r.stdout)
-    manifest = merge(old, version, full, updates,
+    manifest = merge(read_json(a.bucket, f"{prefix}latest.json"), version, full, updates,
                      datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9))).date().isoformat())
     text = json.dumps(manifest, ensure_ascii=False, indent=1) + "\n"
+    versions_list = merge_versions(read_json(a.bucket, f"{prefix}versions.json"), manifest)
     print(text)
+    print("版の一覧:", " ".join(v["version"] for v in versions_list["versions"]), file=sys.stderr)
     if a.dry_run:
         return
 
@@ -177,14 +207,11 @@ def main():
             got, want = public_size(R2_PUBLIC + r2_key), os.path.getsize(path)
             if got != want:
                 raise SystemExit(f"{R2_PUBLIC}{r2_key} の大きさが合いません({got} ≠ {want})。latest.json は変えていません")
-    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8") as f:
-        f.write(text)
-    try:
-        aws("s3", "cp", f.name, f"s3://{a.bucket}/{prefix}latest.json",
-            "--content-type", "application/json; charset=utf-8", "--cache-control", "public, max-age=300")
-    finally:
-        os.remove(f.name)
-    aws("cloudfront", "create-invalidation", "--distribution-id", a.distribution, "--paths", f"/{prefix}latest.json")
+    # 案内が先。逆にすると、新しい版が一瞬「過去のバージョン」に出る
+    put_json(a.bucket, f"{prefix}latest.json", text)
+    put_json(a.bucket, f"{prefix}versions.json", json.dumps(versions_list, ensure_ascii=False, indent=1) + "\n")
+    aws("cloudfront", "create-invalidation", "--distribution-id", a.distribution, "--paths",
+        f"/{prefix}latest.json", f"/{prefix}versions.json")
     print(f"上げました: {SITE}{prefix}latest.json", file=sys.stderr)
 
 
