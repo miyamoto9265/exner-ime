@@ -279,6 +279,7 @@ final class SetupController: NSObject, NSWindowDelegate {
     let doneNote = Theme.label("", size: 11.5)
     let doneButton = PillButton("はじめる")
     var busy = false
+    var previewing = false   // 画面の確認中はインストールしない
     var progressTimer: Timer?
     var logPath = ""
     var needsAddInSettings = false
@@ -469,7 +470,7 @@ final class SetupController: NSObject, NSWindowDelegate {
     // MARK: インストール
 
     func install() {
-        guard !busy else { return }
+        guard !busy, !previewing else { return }
         guard let pkg = pkgURL else { setNote(Self.noteNoPkg); return }
         wasInstalled = FileManager.default.fileExists(atPath: "/Library/Input Methods/ExnerIME.app")
         busy = true   // 2 回目の押下は上の guard で止まる (管理者の確認は 1 回だけ出る)
@@ -600,6 +601,7 @@ final class SetupController: NSObject, NSWindowDelegate {
 
     /// 画面の確認用: --preview:updated・new・add・cancelled・failed・run で、インストールせずにその画面を出す
     func preview(_ page: String) {
+        previewing = true
         switch page {
         case "run": show(run); setBar(0.5)
         case "cancelled": setNote(Self.noteCancelled)
