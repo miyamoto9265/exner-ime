@@ -155,7 +155,7 @@ struct InfoPayload: Decodable {
 }
 
 /// スペースの幅の選択肢 (config.SPACE_WIDTHS と同じ)
-let spaceWidths: [(String, String)] = [("half", "半角"), ("full", "全角")]
+let spaceWidths: [(String, String)] = [("full", "全角"), ("half", "半角")]
 /// 候補ウィンドウの大きさの選択肢 (キー, メニューに出す名前)。倍率は常駐プロセスの config.CANDIDATE_SIZES が持つ
 let candidateSizes: [(String, String)] = [("small", "小"), ("medium", "標準"), ("large", "大"), ("xlarge", "特大")]
 
@@ -641,7 +641,7 @@ final class ExnerInputController: IMKInputController {
         var liveOn = false
         var kanaOn = false
         var candSize = "medium"
-        var spaceWidth = "half"
+        var spaceWidth = "full"
         if let raw = EngineSocket.shared.request(clientID: clientID, line: "INFO"),
            let data = raw.data(using: .utf8),
            let info = try? JSONDecoder().decode(InfoPayload.self, from: data) {
@@ -649,7 +649,7 @@ final class ExnerInputController: IMKInputController {
             liveOn = info.live_conversion
             kanaOn = info.kana_input ?? false
             candSize = info.candidate_size ?? "medium"
-            spaceWidth = info.space_width ?? "half"
+            spaceWidth = info.space_width ?? "full"
         }
 
         let aiItem = NSMenuItem(title: "AI 変換 (F9)", action: #selector(toggleAI(_:)), keyEquivalent: "")

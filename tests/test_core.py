@@ -12,7 +12,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from exner import engine as engine_mod, exner_lm, local_lm  # noqa: E402
 win32 = __import__("exner.win32", fromlist=["win32"]) if sys.platform == "win32" else None
-from exner.config import Settings  # noqa: E402
+from exner.config import DEFAULTS, Settings  # noqa: E402
 from exner import splits, symbols  # noqa: E402
 from exner.converter import Converter, is_extra  # noqa: E402
 from exner.romaji import is_symbols, reading_of, Romaji, to_katakana  # noqa: E402
@@ -1856,11 +1856,17 @@ class KeysAndSymbolsTest(unittest.TestCase):
     def romaji(self):
         self.e.settings["kana_input"] = False
 
+    def test_space_width_default_is_full(self):
+        self.assertEqual(DEFAULTS["space_width"], "full")
+        self.assertTrue(self.app.key(0x20))
+        self.assertEqual(self.app.doc, "\u3000")
+        self.assertFalse(self.app.key(0x20, engine_mod.SHIFT))
+
     def test_space_width(self):
         for kana in (False, True):
             self.e.settings["kana_input"] = kana
             self.e.settings["space_width"] = "half"
-            self.assertFalse(self.app.key(0x20))  # 既定は今までどおりアプリに渡す
+            self.assertFalse(self.app.key(0x20))  # 半角はアプリに渡す
             self.app.doc = ""
             self.assertTrue(self.app.key(0x20, engine_mod.SHIFT))
             self.assertEqual((self.app.doc, self.app.comp), ("\u3000", ""))

@@ -211,7 +211,9 @@ class IBusDaemonFrontendTest(unittest.TestCase):
     def test_space_width_menu_and_keypad(self):
         eng = self.im.ExnerIBusEngine()
         got = _capture(eng)
-        self.addCleanup(self.daemon.settings.__setitem__, "space_width", "half")
+        self.addCleanup(self.daemon.settings.__setitem__, "space_width", "full")
+        self.assertEqual(self.daemon.settings["space_width"], "full")
+        eng.do_property_activate("exner.space.half", IBus.PropState.CHECKED)
         self.assertFalse(eng.do_process_key_event(IBus.KEY_space, 57, 0))
         eng.do_property_activate("exner.space.half", IBus.PropState.UNCHECKED)
         eng.do_property_activate("exner.space.full", IBus.PropState.CHECKED)

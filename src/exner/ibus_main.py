@@ -439,8 +439,8 @@ class ExnerIBusEngine(IBus.Engine):
             IBus.Text.new_from_string("IBus の候補の窓の文字の大きさ(GNOME では変わりません)"),
             True, True, IBus.PropState.UNCHECKED, self.size_props,
         )
-        # スペースの幅: 半角・全角(ラジオ)
-        width = info.get("space_width", "half")
+        # スペースの幅: 全角・半角(ラジオ)
+        width = info.get("space_width", "full")
         self.space_props = IBus.PropList()
         self.prop_spaces = {}
         for key, name in SPACE_WIDTHS:
@@ -528,7 +528,7 @@ class ExnerIBusEngine(IBus.Engine):
         self.update_property(self.prop_live)
         self.update_property(self.prop_kana)
         self._refresh_radio(self.prop_sizes, info.get("candidate_size", "medium"))
-        self._refresh_radio(self.prop_spaces, info.get("space_width", "half"))
+        self._refresh_radio(self.prop_spaces, info.get("space_width", "full"))
         self._refresh_update()
 
     def _refresh_radio(self, props, chosen):
