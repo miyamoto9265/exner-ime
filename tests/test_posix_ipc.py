@@ -113,6 +113,19 @@ class PosixIPCTest(unittest.TestCase):
         self.assertTrue(info2["ai_enabled"])
         self.assertTrue(info2["live_conversion"])
 
+    def test_kana_input_toggle_and_key_position(self):
+        """かな入力: macOS の入力メニューの切り替えと、キーの場所(6 つ目の欄)でかなになること。"""
+        cid = "mac:kana"
+        self.assertFalse(json.loads(_req_ephemeral(self.sock_path, cid, "INFO"))["kana_input"])
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "TOGGLE_KANA"), "1")
+        self.assertTrue(json.loads(_req_ephemeral(self.sock_path, cid, "INFO"))["kana_input"])
+        r = _req_ephemeral(self.sock_path, cid, "KEY\t84\t0\t\tt\t84")  # t の場所 → か
+        self.assertEqual(r.split("\t")[2], "か")
+        r = _req_ephemeral(self.sock_path, cid, "KEY\t186\t0\t\t[\t192")  # @ の場所 → 濁点
+        self.assertEqual(r.split("\t")[2], "が")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_KANA\t0"), "OK")
+        self.assertFalse(self.daemon.settings["kana_input"])
+
     def test_user_dictionary_commands(self):
         """ユーザー辞書の窓(macOS の入力メニュー・Linux の dict_window)が使う WORDS_* 命令。"""
         from exner.userwords import UserWords

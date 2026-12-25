@@ -112,6 +112,21 @@ class IBusEngineTest(unittest.TestCase):
         self.assertIn("PDF", got["commit"][0])
         self.assertEqual(got["preedit"][-1], ("", False))
 
+    def test_kana_input_uses_key_position(self):
+        """かな入力は IBus の keycode(evdev のキーの場所)で決める。文字にならない Shift+0 も を になる。"""
+        eng = self.im.ExnerIBusEngine()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        eng.core.settings.path = os.path.join(tmp.name, "settings.json")  # 本人の設定を書き換えない
+        eng.core.settings["ai_enabled"] = False
+        eng.core.settings["live_conversion"] = False
+        eng.core.settings["kana_input"] = True
+        got = _capture(eng)
+        self.assertTrue(eng.do_process_key_event(IBus.KEY_t, 20, 0))  # t の場所 → か
+        self.assertTrue(eng.do_process_key_event(IBus.KEY_bracketleft, 26, 0))  # @ の場所 → 濁点
+        self.assertTrue(eng.do_process_key_event(IBus.KEY_VoidSymbol, 11, IBus.ModifierType.SHIFT_MASK))
+        self.assertEqual(got["preedit"][-1], ("がを", True))
+
 
 @unittest.skipUnless(HAS_IBUS, "PyGObject / IBus 1.0 がない環境")
 class IBusDaemonFrontendTest(unittest.TestCase):

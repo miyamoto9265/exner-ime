@@ -17,7 +17,7 @@ from .ui import CandidateWindow, ModeFlash, SettingsWindow, WordFlash
 
 log = logging.getLogger(__name__)
 MUTEX_NAME = "ExnerIMESingleInstance"
-CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_UPDATE, CMD_LIVE, CMD_FEEDBACK, CMD_DICT, CMD_QUIT = 1, 2, 3, 4, 5, 6, 7, 9
+CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_UPDATE, CMD_LIVE, CMD_FEEDBACK, CMD_DICT, CMD_KANA, CMD_QUIT = 1, 2, 3, 4, 5, 6, 7, 8, 9
 UPDATE_EVERY = 20 * 3600  # 新しい版を確かめる間隔(秒)。起動のたびではなく 1 日 1 回くらい
 POLL_MS = 1000  # 念のための見回りの間隔。ふだんは WakeQueue が知らせた時だけ動く
 
@@ -137,6 +137,8 @@ class App:
             self.set_setting("ai_enabled", not self.engine.ai_enabled)
         elif cid == CMD_LIVE:
             self.set_setting("live_conversion", not self.engine.live_enabled)
+        elif cid == CMD_KANA:
+            self.set_kana_input(not self.engine.kana_mode)
         elif cid == CMD_SETTINGS:
             self.open_settings()
         elif cid == CMD_DICT:
@@ -152,6 +154,7 @@ class App:
         return [(CMD_TOGGLE, "日本語入力（半角/全角）", self.engine.enabled),
                 (CMD_AI, "AI で変換", self.engine.ai_enabled),
                 (CMD_LIVE, "ライブ変換", self.engine.live_enabled),
+                (CMD_KANA, "かな入力", self.engine.kana_mode),
                 None,
                 (CMD_SETTINGS, "設定…", False),
                 (CMD_DICT, "ユーザー辞書…", False),
@@ -167,6 +170,15 @@ class App:
     def set_setting(self, key, value):
         self.settings[key] = value
         self.update_tray()
+
+    def set_kana_input(self, on):
+        """かな入力とローマ字入力を切り替える。入力中の文字は先に確定する(打ちかけのローマ字を残さない)。"""
+        with self.engine.lock:
+            if self.engine.composing():
+                self.engine.commit()
+                if self.engine.client:
+                    self.engine.push(self.engine.client)
+        self.set_setting("kana_input", on)
 
     def open_settings(self, welcome=False, page="general"):
         if self.settings_window and self.settings_window.win.winfo_exists():

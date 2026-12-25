@@ -147,6 +147,7 @@ struct InfoPayload: Decodable {
     let model: String
     let ai_enabled: Bool
     let live_conversion: Bool
+    let kana_input: Bool?
     let support_dir: String
 }
 
@@ -622,11 +623,13 @@ final class ExnerInputController: IMKInputController {
         let m = NSMenu(title: "Exner IME")
         var aiOn = true
         var liveOn = false
+        var kanaOn = false
         if let raw = EngineSocket.shared.request(clientID: clientID, line: "INFO"),
            let data = raw.data(using: .utf8),
            let info = try? JSONDecoder().decode(InfoPayload.self, from: data) {
             aiOn = info.ai_enabled
             liveOn = info.live_conversion
+            kanaOn = info.kana_input ?? false
         }
 
         let aiItem = NSMenuItem(title: "AI 変換 (F9)", action: #selector(toggleAI(_:)), keyEquivalent: "")
@@ -638,6 +641,11 @@ final class ExnerInputController: IMKInputController {
         liveItem.target = self
         liveItem.state = liveOn ? .on : .off
         m.addItem(liveItem)
+
+        let kanaItem = NSMenuItem(title: "かな入力", action: #selector(toggleKana(_:)), keyEquivalent: "")
+        kanaItem.target = self
+        kanaItem.state = kanaOn ? .on : .off
+        m.addItem(kanaItem)
 
         m.addItem(.separator())
         let dictItem = NSMenuItem(title: "ユーザー辞書…", action: #selector(openDictionary(_:)), keyEquivalent: "")
@@ -702,6 +710,11 @@ final class ExnerInputController: IMKInputController {
         _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_LIVE")
     }
 
+    /// かな入力とローマ字入力の切り替え。入力中の文字は常駐プロセスが確定して、次のキーで届く
+    @objc func toggleKana(_ sender: Any?) {
+        _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_KANA")
+    }
+
     /// ご意見のページを既定のブラウザーで開くだけ (IME 自身は通信しない)。付けるのは版と OS だけで、入力した内容は付けない
     @objc func openFeedback(_ sender: Any?) {
         let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -725,6 +738,12 @@ final class ExnerInputController: IMKInputController {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         NSWorkspace.shared.open(url)
     }
+
+    /// キーの場所(keyCode) → JIS 配列の仮想キー。かな入力はこれで決める(英字配列を選んでいても刻印どおりになる)。
+    /// src/exner/kana_input.py の MAC_KEYCODE_TO_VK と同じ表
+    private static let jisPos: [UInt16: Int] = [
+        0: 0x41, 1: 0x53, 2: 0x44, 3: 0x46, 4: 0x48, 5: 0x47, 6: 0x5A, 7: 0x58, 8: 0x43, 9: 0x56, 11: 0x42, 12: 0x51, 13: 0x57, 14: 0x45, 15: 0x52, 16: 0x59, 17: 0x54, 18: 0x31, 19: 0x32, 20: 0x33, 21: 0x34, 22: 0x36, 23: 0x35, 24: 0xDE, 25: 0x39, 26: 0x37, 27: 0xBD, 28: 0x38, 29: 0x30, 30: 0xDB, 31: 0x4F, 32: 0x55, 33: 0xC0, 34: 0x49, 35: 0x50, 37: 0x4C, 38: 0x4A, 39: 0xBA, 40: 0x4B, 41: 0xBB, 42: 0xDD, 43: 0xBC, 44: 0xBF, 45: 0x4E, 46: 0x4D, 47: 0xBE, 93: 0xDC, 94: 0xE2
+    ]
 
     private func mapKey(_ event: NSEvent) -> (vk: Int, mods: Int, ch: String)? {
         let flags = event.modifierFlags
@@ -763,7 +782,10 @@ final class ExnerInputController: IMKInputController {
         default: break
         }
 
+        // 文字にならないキー(JIS の Shift+0 など)も、かなのキーならかな入力のために送る
+        let pos = Self.jisPos[event.keyCode]
         guard let chars = event.characters, let scalar = chars.unicodeScalars.first else {
+            if let p = pos { return (p, mods, "") }
             return nil
         }
         // Mac JIS キーボードの ¥ キー(U+00A5)は Engine の "\\" (→ 全角「￥」、変換で半角可)に渡す
@@ -771,6 +793,7 @@ final class ExnerInputController: IMKInputController {
             return (0xBA, mods, "\\")
         }
         guard scalar.value > 0x20 && scalar.value <= 0x7E else {
+            if let p = pos { return (p, mods, "") }
             return nil
         }
         let ch = String(scalar)
@@ -849,7 +872,8 @@ final class ExnerInputController: IMKInputController {
         }
 
         let doc = escapeTSV(surroundingContext(client))
-        let cmd = "KEY\t\(mapped.vk)\t\(mapped.mods)\t\(doc)\t\(escapeTSV(mapped.ch))"
+        let pos = Self.jisPos[event.keyCode].map { String($0) } ?? ""
+        let cmd = "KEY\t\(mapped.vk)\t\(mapped.mods)\t\(doc)\t\(escapeTSV(mapped.ch))\t\(pos)"
         guard let resp = EngineSocket.shared.request(clientID: clientID, line: cmd) else {
             return false
         }

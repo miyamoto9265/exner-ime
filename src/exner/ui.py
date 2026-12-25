@@ -890,8 +890,13 @@ class SettingsWindow:
         y = self.card(x, y, w, [self.srow("AI で変換する", "文脈から同じ読みの言葉を選び分けます。",
                                           st["ai_enabled"], flip("ai_enabled")), model])
         y = self.label(x, y + 14, "入力")
+        def kana():
+            self.app.set_kana_input(not st["kana_input"])
+            self.draw()
         y = self.card(x, y, w, [self.srow("ライブ変換", "打つそばから変換します。Enter で確定、Space で候補。",
-                                          st["live_conversion"], flip("live_conversion"))])
+                                          st["live_conversion"], flip("live_conversion")),
+                                self.srow("かな入力", "キーボードのかなの刻印どおりに打ちます（JIS 配列）。オフならローマ字入力。",
+                                          st["kana_input"], kana)])
         y = self.label(x, y + 14, "学習")
 
         def learned(cx, cy, cw):

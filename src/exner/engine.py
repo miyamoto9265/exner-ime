@@ -15,7 +15,7 @@ import time
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from . import exner_lm, local_lm, splits, symbols, userwords
+from . import exner_lm, kana_input, local_lm, splits, symbols, userwords
 if sys.platform == "win32":
     from . import win32
 else:
@@ -258,6 +258,11 @@ class Engine:
     def live_enabled(self):
         return bool(self.settings["live_conversion"])
 
+    @property
+    def kana_mode(self):
+        """かな入力(JIS のかなの刻印どおり)。オフならローマ字入力。"""
+        return bool(self.settings["kana_input"])
+
     def reset(self):
         self.romaji = Romaji()
         self.resized = False  # 手で文節の区切りを動かしたか(変換中の組み立て判定用)
@@ -307,6 +312,8 @@ class Engine:
                 if not self.composing() and doc:
                     self.context = doc[-CONTEXT_CHARS:]  # 文書の実際の文章
                 vk, mods = int(parts[1]), int(parts[2])
+                # macOS・Linux はキーの場所を JIS 配列の VK にして 6 つ目に付けて送る(かな入力で使う)
+                self.key_pos = int(parts[5]) if len(parts) > 5 and parts[5].isdigit() else None
                 if not self.composing() and not self.wants(vk, mods, ch):
                     # アプリにそのまま渡すキー。TEST を通らずに KEY だけ来るアプリ(Chrome など)があるので
                     # ここでも数える。直前の TEST で数えた同じキーは数えない
@@ -441,7 +448,7 @@ class Engine:
             return False
         if vk == VK_F9:
             return True
-        ch = self.char_of(vk, mods, explicit_ch)
+        ch = self.typed(vk, mods, explicit_ch)
         # Shift で打った大文字は英字の語の始まりとして受け取る(Push)。Caps Lock の大文字はアプリにそのまま渡す
         return ch is not None and not (ch.isupper() and mods & CAPS)
 
@@ -469,7 +476,7 @@ class Engine:
         if self.kana_view is not None:
             self.on_key_kana_view(vk, mods, explicit_ch)
             return True
-        ch = self.char_of(vk, mods, explicit_ch)
+        ch = self.typed(vk, mods, explicit_ch)
         if ch is not None:
             if self.live_enabled:
                 self.commit_live_head()
@@ -523,7 +530,7 @@ class Engine:
             self.kana_view = None  # ひらがなの入力に戻る
             self.schedule_prefetch()
         else:
-            ch = self.char_of(vk, mods, explicit_ch)
+            ch = self.typed(vk, mods, explicit_ch)
             if ch is not None:
                 self.commit_text(self.kana_view_text(), FKEYS[self.kana_view[0]])  # 次の文字を打ったら確定して続ける
                 self.type_char(ch)
@@ -538,7 +545,8 @@ class Engine:
             seg.idx, seg.touched = (seg.idx + 1) % len(seg.cands), True
         elif vk == VK_UP:
             seg.idx, seg.touched = (seg.idx - 1) % len(seg.cands), True
-        elif 0x31 <= vk <= 0x39 and seg.idx // PAGE_SIZE * PAGE_SIZE + vk - 0x31 < len(seg.cands) and not shift:
+        elif (0x31 <= vk <= 0x39 and seg.idx // PAGE_SIZE * PAGE_SIZE + vk - 0x31 < len(seg.cands) and not shift
+              and not self.kana_mode):  # かな入力では数字のキーはかな(ぬ・ふ…)
             seg.idx, seg.touched = seg.idx // PAGE_SIZE * PAGE_SIZE + vk - 0x31, True
             self.focus = min(self.focus + 1, len(segs) - 1)
         elif vk == VK_LEFT and shift:
@@ -567,7 +575,7 @@ class Engine:
         elif vk in (VK_RETURN, VK_TAB):
             self.commit()
         else:
-            ch = self.char_of(vk, mods, explicit_ch)
+            ch = self.typed(vk, mods, explicit_ch)
             if ch is not None:
                 self.commit()  # 変換中に次の文字を打ったら確定して続ける
                 self.type_char(ch)
@@ -575,6 +583,9 @@ class Engine:
 
     def type_char(self, ch):
         """打った文字を入力に足す。大文字で英字の語に入り、英字の語の間は打ったまま(半角)入れる。"""
+        if self.kana_mode:
+            self.romaji.add_kana(ch)
+            return
         if ch.isupper():
             self.english = True
             self.caps += 1
@@ -586,6 +597,13 @@ class Engine:
             self.romaji.add_letter(ch)
         else:
             self.romaji.feed(ch)
+
+    def typed(self, vk, mods, explicit_ch=None):
+        """このキーで入る文字。かな入力ならかな(キーの場所で決める)、ローマ字入力なら打った文字(半角)。"""
+        if self.kana_mode:
+            pos = getattr(self, "key_pos", None)
+            return kana_input.kana_of(vk if pos is None else pos, mods & SHIFT)
+        return self.char_of(vk, mods, explicit_ch)
 
     @staticmethod
     def char_of(vk, mods, explicit_ch=None):

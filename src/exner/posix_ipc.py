@@ -125,6 +125,7 @@ class HeadlessDaemon:
                 "model": exner_lm.describe(),
                 "ai_enabled": bool(self.engine.ai_enabled),
                 "live_conversion": bool(self.engine.live_enabled),
+                "kana_input": bool(self.engine.kana_mode),
                 "support_dir": LOCAL,
             }, ensure_ascii=False)
         if line == "TOGGLE_AI":
@@ -135,6 +136,13 @@ class HeadlessDaemon:
             val = not bool(self.settings["live_conversion"])
             self.settings["live_conversion"] = val
             return "1" if val else "0"
+        if line == "TOGGLE_KANA":
+            val = not bool(self.settings["kana_input"])
+            self._set_kana(val)
+            return "1" if val else "0"
+        if line.startswith("SET_KANA\t"):
+            self._set_kana(line.endswith("\t1"))
+            return "OK"
         if line.startswith("SET_AI\t") or line.startswith("SET_LIVE\t"):  # Linux の IBus の窓口から
             key = "ai_enabled" if line.startswith("SET_AI") else "live_conversion"
             self.settings[key] = line.endswith("\t1")
@@ -146,6 +154,16 @@ class HeadlessDaemon:
         if line == "PING":
             return "PONG"
         return self.engine.handle(client, line)
+
+    def _set_kana(self, on):
+        """かな入力とローマ字入力を切り替える。入力中の文字は先に確定する。"""
+        e = self.engine
+        with e.lock:
+            if e.composing():
+                e.commit()
+                if e.client:
+                    e.push(e.client)
+        self.settings["kana_input"] = on
 
     def words(self, args):
         """ユーザー辞書の窓(macOS の入力メニュー・Linux の exner.dict_window)から。返事はどれも JSON。

@@ -19,6 +19,7 @@ from gi.repository import GLib, IBus  # noqa: E402
 
 from exner import APP_NAME, __version__  # noqa: E402
 from exner.config import LOCAL, setup_logging  # noqa: E402
+from exner.kana_input import EVDEV_TO_VK  # noqa: E402
 
 # Engine と同じ値(tests/test_ibus_engine.py で一致を確かめる)。
 # 変換部(MeCab・onnxruntime など)を読み込まずに済むよう、ここに写しておく。
@@ -149,12 +150,16 @@ class LocalCore:
             return json.dumps(self.engine.view(), ensure_ascii=False)
         if line == "INFO":
             return json.dumps({"ai_enabled": bool(self.settings["ai_enabled"]),
-                               "live_conversion": bool(self.settings["live_conversion"])})
+                               "live_conversion": bool(self.settings["live_conversion"]),
+                               "kana_input": bool(self.settings["kana_input"])})
         if line in ("SET_AI\t1", "SET_AI\t0"):
             self.settings["ai_enabled"] = line.endswith("1")
             return "OK"
         if line in ("SET_LIVE\t1", "SET_LIVE\t0"):
             self.settings["live_conversion"] = line.endswith("1")
+            return "OK"
+        if line in ("SET_KANA\t1", "SET_KANA\t0"):
+            self.settings["kana_input"] = line.endswith("1")
             return "OK"
         if line == "PENDING":
             return "0"
@@ -325,6 +330,13 @@ class ExnerIBusEngine(IBus.Engine):
             True, True,
             IBus.PropState.CHECKED if info.get("live_conversion") else IBus.PropState.UNCHECKED, None,
         )
+        self.prop_kana = IBus.Property.new(
+            "exner.kana", IBus.PropType.TOGGLE,
+            IBus.Text.new_from_string("かな入力"), None,
+            IBus.Text.new_from_string("キーボードのかなの刻印どおりに打つ（JIS 配列）。オフならローマ字入力"),
+            True, True,
+            IBus.PropState.CHECKED if info.get("kana_input") else IBus.PropState.UNCHECKED, None,
+        )
         self.prop_dict = IBus.Property.new(
             "exner.dict", IBus.PropType.NORMAL,
             IBus.Text.new_from_string("ユーザー辞書…"), None,
@@ -353,6 +365,7 @@ class ExnerIBusEngine(IBus.Engine):
         )
         self.props.append(self.prop_ai)
         self.props.append(self.prop_live)
+        self.props.append(self.prop_kana)
         self.props.append(self.prop_dict)
         self.props.append(self.prop_feedback)
         self.props.append(self.prop_update)
@@ -389,7 +402,9 @@ class ExnerIBusEngine(IBus.Engine):
         self.prop_ai.set_state(IBus.PropState.CHECKED if info.get("ai_enabled", True) else IBus.PropState.UNCHECKED)
         self.prop_live.set_state(IBus.PropState.CHECKED if info.get("live_conversion") else IBus.PropState.UNCHECKED)
         self.update_property(self.prop_ai)
+        self.prop_kana.set_state(IBus.PropState.CHECKED if info.get("kana_input") else IBus.PropState.UNCHECKED)
         self.update_property(self.prop_live)
+        self.update_property(self.prop_kana)
         self._refresh_update()
 
     def do_enable(self):
@@ -408,6 +423,8 @@ class ExnerIBusEngine(IBus.Engine):
             self._ask(f"SET_AI\t{on}")
         elif prop_name == "exner.live":
             self._ask(f"SET_LIVE\t{on}")
+        elif prop_name == "exner.kana":
+            self._ask(f"SET_KANA\t{on}")
         elif prop_name == "exner.dict":
             open_dictionary(self.daemon_launcher)
             return
@@ -459,10 +476,14 @@ class ExnerIBusEngine(IBus.Engine):
         if self.password or state & IBus.ModifierType.RELEASE_MASK:
             return False
         vk, mods, ch = _map_key(keyval, state)
+        # キーの場所(JIS 配列の VK)。かな入力はこれで決める(Shift+0 のように文字にならないキーもある)
+        pos = EVDEV_TO_VK.get(keycode) if vk not in _KEYVAL_TO_VK.values() else None
         if vk == 0 and not ch:
-            return False
+            if pos is None:
+                return False
+            vk = pos
         doc = escape(self._surrounding_context())
-        resp = self.core.request(self.client_id, f"KEY\t{vk}\t{mods}\t{doc}\t{escape(ch)}")
+        resp = self.core.request(self.client_id, f"KEY\t{vk}\t{mods}\t{doc}\t{escape(ch)}\t{pos or ''}")
         if resp is None:  # 常駐プロセスが動かない: キーはアプリにそのまま渡す
             return False
         if vk == 0x10:

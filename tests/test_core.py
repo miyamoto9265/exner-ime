@@ -1762,3 +1762,87 @@ class FeedbackTest(unittest.TestCase):
         url = feedback.feedback_url()
         self.assertTrue(url.startswith("https://exner.jp/feedback?"))
         self.assertEqual(url, f"https://exner.jp/feedback?v={__version__}&os={feedback.os_name()}")
+
+
+class KanaInputTest(unittest.TestCase):
+    """かな入力(設定 kana_input)。JIS のかなの刻印どおり、キーの場所でかなになる。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.converter = Converter()
+
+    def setUp(self):
+        self.saved = local_lm.rerank, local_lm.loading, engine_mod.key_char
+        local_lm.rerank = lambda ctx, segs: [None] * len(segs)
+        local_lm.loading = lambda: False
+        engine_mod.key_char = lambda vk, shift: JIS.get((vk, shift))
+        engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
+        engine_mod.USER_WORDS_PATH = os.path.join(tempfile.mkdtemp(), "user_words.json")
+        settings = FakeSettings()
+        settings["ai_enabled"] = False
+        settings["kana_input"] = True
+        self.e = engine_mod.Engine(self.converter, settings, lambda what: None, lambda c: None)
+        self.app = FakeApp(self.e)
+
+    def tearDown(self):
+        local_lm.rerank, local_lm.loading, engine_mod.key_char = self.saved
+
+    def keys(self, *vks):
+        for vk in vks:
+            shift = isinstance(vk, tuple)
+            self.app.key(vk[0] if shift else vk, engine_mod.SHIFT if shift else 0)
+
+    def test_letters_digits_and_symbols(self):
+        # t a f d ;(れ) :(け) 0(わ) , .  → かちはしれけわね る
+        self.keys(0x54, 0x41, 0x46, 0x44, 0xBB, 0xBA, 0x30, 0xBC, 0xBE, 0xE2, 0xDC)
+        self.assertEqual((self.app.doc, self.app.comp), ("", "かちはしれけわねるろー"))
+
+    def test_shift_gives_small_kana_and_punctuation(self):
+        self.keys((0x30,), (0x33,), (0x37,), (0x5A,), (0x45,), (0xBC,), (0xBE,), (0xDB,), (0xDD,), (0xBF,))
+        self.assertEqual(self.app.comp, "をぁゃっぃ、。「」・")
+
+    def test_dakuten_and_handakuten(self):
+        self.keys(0x54, 0xC0, 0x46, 0xDB, 0x34, 0xC0, 0x59, 0xC0)  # か゛ は゜ う゛ ん゛
+        self.assertEqual(self.app.comp, "がぱゔん゛")
+        self.app.key(0x08)
+        self.assertEqual(self.app.comp, "がぱゔん")
+        self.app.key(0x08)
+        self.app.key(0x08)
+        self.assertEqual(self.app.comp, "がぱ")  # ゔ は 1 字で消える
+
+    def test_converts_and_commits(self):
+        self.keys(0x57, 0xC0, 0x52, 0x54)  # て゛すか → ですか
+        self.assertEqual(self.app.comp, "ですか")
+        self.app.key(0x0D)
+        self.assertEqual((self.app.doc, self.app.comp), ("ですか", ""))
+        self.keys(0x57, 0x52, 0x53)  # てすと
+        self.app.key(0x20)
+        self.app.wait()
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        self.assertEqual(self.app.comp, "テスト")
+        self.keys(0x31)  # 変換中の 1 は候補の番号ではなく ぬ: 確定して続ける
+        self.assertEqual((self.app.doc, self.app.comp), ("ですかテスト", "ぬ"))
+
+    def test_key_position_from_mac_and_linux(self):
+        # 英字配列で ; を打っても、キーの場所(:の位置 = け)で決める
+        r = self.e.handle("1:1", "KEY\t186\t0\t\t;\t186")
+        self.assertEqual(r.split("\t")[2], "け")
+        r = self.e.handle("1:1", "KEY\t186\t1\t\t)\t48")  # Shift+0 の場所 → を
+        self.assertEqual(r.split("\t")[2], "けを")
+
+    def test_numpad_and_ctrl_pass_through(self):
+        self.assertFalse(self.app.key(0x60))
+        self.assertFalse(self.app.key(0x43, engine_mod.CTRL))
+
+    def test_romaji_when_off(self):
+        self.e.settings["kana_input"] = False
+        self.app.type("ka")
+        self.assertEqual(self.app.comp, "か")
+
+
+class KanaTablesTest(unittest.TestCase):
+    def test_mac_and_linux_tables_cover_every_kana_key(self):
+        from exner import kana_input
+        self.assertEqual(set(kana_input.MAC_KEYCODE_TO_VK.values()), set(kana_input.KANA_KEYS))
+        self.assertEqual(set(kana_input.EVDEV_TO_VK.values()), set(kana_input.KANA_KEYS))
+        self.assertEqual(len(kana_input.KANA_KEYS), 48)

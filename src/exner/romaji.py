@@ -2,6 +2,8 @@
 
 import unicodedata
 
+from .kana_input import combine
+
 ROMAJI = {
     "a": "あ", "i": "い", "u": "う", "e": "え", "o": "お",
     "ka": "か", "ki": "き", "ku": "く", "ke": "け", "ko": "こ",
@@ -166,6 +168,15 @@ class Romaji:
             self._kana = self._kana[:-1]
         else:
             self.kana = self._kana[:-1]
+
+    def add_kana(self, k):
+        """かな入力のかなを 1 つ足す。濁点・半濁点のキーは前の字に付ける(か + ゛ → が)。付けられないときは ゛ のまま。"""
+        self.flush()
+        mark = combine(self._kana[-1:], k) if k in "゛゜" else None
+        if mark:
+            self.kana = self._kana[:-1] + mark  # 打ったキー列は捨てる(F10 はかなから戻す)
+        else:
+            self._add(k, kana_to_romaji(k))
 
     def add_letter(self, ch):
         """大文字を足す。英語の語(IME など)なので半角のまま(変換すると全角も選べる)。"""
