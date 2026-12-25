@@ -578,7 +578,7 @@ final class SetupController: NSObject, NSWindowDelegate {
     static let noteCancelled = "管理者の許可が必要です。もう一度お試しください。"
     static let noteFailed = "インストールできませんでした。\n記録: ~/Library/Logs/ExnerIME-install.log"
     static let doneAdd = "設定の「入力ソース」→「編集…」→「＋」→「日本語」で、\nExner IME を追加してください。"
-    static let doneUpdated = "Mac を再起動すると、新しい版に切り替わります。"
+    static let doneUpdated = "Mac を再起動すると新しいバージョンに切り替わります。"
     static let doneNew = "入力メニューから Exner IME を選んでください。\n出ないときは、Mac を再起動してください。"
 
     /// 文が欄からはみ出して途切れないか。はみ出すものを返す

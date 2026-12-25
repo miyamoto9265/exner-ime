@@ -700,7 +700,7 @@ namespace ExnerSetup
         {
             restartMode = true;
             doneTitle.Text = "インストールが完了しました";
-            doneNote.Text = "パソコンを再起動すると、すべて新しい版に切り替わります。";
+            doneNote.Text = "パソコンを再起動すると新しいバージョンに切り替わります。";
             ((TextBlock)doneBtn.Content).Text = "今すぐ再起動";
             laterBtn.Visibility = Visibility.Visible;
         }
