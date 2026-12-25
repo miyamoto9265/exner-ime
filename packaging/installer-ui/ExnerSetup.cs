@@ -416,7 +416,7 @@ namespace ExnerSetup
             Canvas.SetLeft(ring, 158); Canvas.SetTop(ring, 44);
             face.Children.Add(ring);
             // 文字は Logo.png（3 倍の解像度で Inter 700 と Noto Sans JP 900 を組んだ絵）から切り出す。
-            // 「Exner」の右端と「日本語入力」の左端の隙間 12 の真ん中を窓の中心 x=220 に、下端を 209 にそろえる
+            // 「Exner」の右端と「日本語入力」の左端の隙間 8 の真ん中を窓の中心 x=220 に、下端を 209 にそろえる
             var logo = Theme.Png("Logo.png");
             var exner = Crop(logo, 155, 42, 234, 67);        // 下端 109 = 字の並びの線 108 + 1
             var nihongo = Crop(logo, 406, 40, 362, 73);      // 「日」の下端 111 を「Exner」の下端にそろえる（113 - 111 = 2）
@@ -425,9 +425,9 @@ namespace ExnerSetup
             // 「Exner」はロゴのグラデ（135°）で塗る: 切り出した字を型（OpacityMask）にして、墨の箱いっぱいのグラデを抜く
             var exnerInk = new Rectangle { Width = exW, Height = exH, Fill = Theme.Gradient(), OpacityMask = new ImageBrush(exner) { Stretch = Stretch.Fill } };
             RenderOptions.SetBitmapScalingMode(exnerInk, BitmapScalingMode.HighQuality);
-            Canvas.SetLeft(exnerInk, 220 - 6 - exW); Canvas.SetTop(exnerInk, 209 - exH + exH / 67);
+            Canvas.SetLeft(exnerInk, 220 - 4 - exW); Canvas.SetTop(exnerInk, 209 - exH + exH / 67);
             face.Children.Add(exnerInk);
-            AddImage(face, nihongo, 220 + 6, 209 - jaH + jaDrop, jaW, jaH);
+            AddImage(face, nihongo, 220 + 4, 209 - jaH + jaDrop, jaW, jaH);
             installBtn = Theme.Pill("インストール", 222, 42, 14.5);
             installBtn.Click += delegate { Install(); };
             Canvas.SetLeft(installBtn, 109); Canvas.SetTop(installBtn, 231);

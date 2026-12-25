@@ -346,7 +346,7 @@ final class SetupController: NSObject, NSWindowDelegate {
             let jaH: CGFloat = 21.8, jaW = jaH * 362 / 73, jaDrop = jaH * 2 / 73
             if let ex = cg.cropping(to: CGRect(x: 155, y: 42, width: 234, height: 67)) {
                 // 「Exner」はロゴのグラデで塗る: 切り出した字を型にしてグラデを抜く
-                let v = NSView(frame: NSRect(x: 220 - 6 - exW, y: 209 - exH + exH / 67, width: exW, height: exH))
+                let v = NSView(frame: NSRect(x: 220 - 4 - exW, y: 209 - exH + exH / 67, width: exW, height: exH))
                 v.wantsLayer = true
                 let g = Theme.gradientLayer()
                 g.frame = v.bounds
@@ -359,7 +359,7 @@ final class SetupController: NSObject, NSWindowDelegate {
                 start.addSubview(v)
             }
             if let ja = cg.cropping(to: CGRect(x: 406, y: 40, width: 362, height: 73)) {
-                let iv = NSImageView(frame: NSRect(x: 220 + 6, y: 209 - jaH + jaDrop, width: jaW, height: jaH))
+                let iv = NSImageView(frame: NSRect(x: 220 + 4, y: 209 - jaH + jaDrop, width: jaW, height: jaH))
                 iv.image = NSImage(cgImage: ja, size: NSSize(width: jaW, height: jaH))
                 iv.imageScaling = .scaleAxesIndependently
                 start.addSubview(iv)

@@ -161,11 +161,11 @@ namespace ExnerSetup
             double exH = 24, exW = exH * 234 / 67, jaH = 18, jaW = jaH * 362 / 73, base_ = 166;
             var exnerInk = new Rectangle { Width = exW, Height = exH, Fill = Theme.Gradient(), OpacityMask = new ImageBrush(exner) { Stretch = Stretch.Fill } };
             RenderOptions.SetBitmapScalingMode(exnerInk, BitmapScalingMode.HighQuality);
-            Canvas.SetLeft(exnerInk, 220 - 5 - exW); Canvas.SetTop(exnerInk, base_ - exH + exH / 67);
+            Canvas.SetLeft(exnerInk, 220 - 3.3 - exW); Canvas.SetTop(exnerInk, base_ - exH + exH / 67);
             start.Children.Add(exnerInk);
             var ja = new Image { Source = nihongo, Width = jaW, Height = jaH, Stretch = Stretch.Fill };
             RenderOptions.SetBitmapScalingMode(ja, BitmapScalingMode.HighQuality);
-            Canvas.SetLeft(ja, 220 + 5); Canvas.SetTop(ja, base_ - jaH + jaH * 2 / 73);
+            Canvas.SetLeft(ja, 220 + 3.3); Canvas.SetTop(ja, base_ - jaH + jaH * 2 / 73);
             start.Children.Add(ja);
 
             note = Theme.Label(AppName + " と、モデル・設定・覚えた変換をこのパソコンから削除します。", 11.5, Theme.Ink, FontWeights.Normal);
