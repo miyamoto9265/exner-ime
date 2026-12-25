@@ -87,7 +87,8 @@ final class PillButton: NSView {
         layer?.addSublayer(shadow)
         layer?.addSublayer(body)
         self.shadowLayer = shadow
-        text.frame = NSRect(x: 0, y: (height - fontSize * 1.45) / 2, width: width, height: fontSize * 1.45)
+        let textH = ceil(text.intrinsicContentSize.height)   // 字の高さで上下の真ん中に置く
+        text.frame = NSRect(x: 0, y: (height - textH) / 2, width: width, height: textH)
         addSubview(text)
         addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
     }
@@ -278,6 +279,7 @@ final class SetupController: NSObject, NSWindowDelegate {
     let doneNote = Theme.label("", size: 11.5)
     let doneButton = PillButton("はじめる")
     var busy = false
+    var previewing = false   // 画面の確認中はインストールしない
     var progressTimer: Timer?
     var logPath = ""
     var needsAddInSettings = false
@@ -341,10 +343,10 @@ final class SetupController: NSObject, NSWindowDelegate {
            let cg = logo.cgImage(forProposedRect: nil, context: nil, hints: nil) {
             // Logo.png (3 倍の絵) から「Exner」と「日本語入力」を切り出す (Windows 版と同じ箱)
             let exH: CGFloat = 29, exW = exH * 234 / 67
-            let jaH: CGFloat = 21.8, jaW = jaH * 362 / 73, jaDrop = jaH * 5 / 73
+            let jaH: CGFloat = 21.8, jaW = jaH * 362 / 73, jaDrop = jaH * 2 / 73
             if let ex = cg.cropping(to: CGRect(x: 155, y: 42, width: 234, height: 67)) {
                 // 「Exner」はロゴのグラデで塗る: 切り出した字を型にしてグラデを抜く
-                let v = NSView(frame: NSRect(x: 220 - 6 - exW, y: 209 - exH + exH / 67, width: exW, height: exH))
+                let v = NSView(frame: NSRect(x: 220 - 4 - exW, y: 209 - exH + exH / 67, width: exW, height: exH))
                 v.wantsLayer = true
                 let g = Theme.gradientLayer()
                 g.frame = v.bounds
@@ -357,7 +359,7 @@ final class SetupController: NSObject, NSWindowDelegate {
                 start.addSubview(v)
             }
             if let ja = cg.cropping(to: CGRect(x: 406, y: 40, width: 362, height: 73)) {
-                let iv = NSImageView(frame: NSRect(x: 220 + 6, y: 209 - jaH + jaDrop, width: jaW, height: jaH))
+                let iv = NSImageView(frame: NSRect(x: 220 + 4, y: 209 - jaH + jaDrop, width: jaW, height: jaH))
                 iv.image = NSImage(cgImage: ja, size: NSSize(width: jaW, height: jaH))
                 iv.imageScaling = .scaleAxesIndependently
                 start.addSubview(iv)
@@ -378,7 +380,7 @@ final class SetupController: NSObject, NSWindowDelegate {
         start.addSubview(lic)
         start.addSubview(ver)
 
-        startNote.frame = NSRect(x: 24, y: 306, width: Self.W - 48, height: 30)
+        startNote.frame = NSRect(x: 24, y: 302, width: Self.W - 48, height: 36)
         startNote.isHidden = true
         start.addSubview(startNote)
     }
@@ -416,7 +418,7 @@ final class SetupController: NSObject, NSWindowDelegate {
         let title = Theme.label("準備ができました", size: 18, bold: true)
         title.frame = NSRect(x: 0, y: 168, width: Self.W, height: 26)
         done.addSubview(title)
-        doneNote.frame = NSRect(x: 30, y: 200, width: Self.W - 60, height: 40)
+        doneNote.frame = NSRect(x: 30, y: 200, width: Self.W - 60, height: 54)   // 3 行分
         done.addSubview(doneNote)
         doneButton.frame.origin = NSPoint(x: (Self.W - 200) / 2, y: 256)
         doneButton.onClick = { [weak self] in self?.finish() }
@@ -468,8 +470,8 @@ final class SetupController: NSObject, NSWindowDelegate {
     // MARK: インストール
 
     func install() {
-        guard !busy else { return }
-        guard let pkg = pkgURL else { setNote("インストーラーの中身 (.pkg) が見つかりません。"); return }
+        guard !busy, !previewing else { return }
+        guard let pkg = pkgURL else { setNote(Self.noteNoPkg); return }
         wasInstalled = FileManager.default.fileExists(atPath: "/Library/Input Methods/ExnerIME.app")
         busy = true   // 2 回目の押下は上の guard で止まる (管理者の確認は 1 回だけ出る)
         setNote("")
@@ -521,9 +523,13 @@ final class SetupController: NSObject, NSWindowDelegate {
         }
         show(start)
         if message.contains("-128") {   // パスワードの窓で「キャンセル」
-            setNote("インストールには管理者の許可が必要です。もう一度「インストール」を押してください。")
+            setNote(Self.noteCancelled)
         } else {
-            setNote("インストールできませんでした。記録: \(logPath)")
+            // 記録は、画面に書ける短い場所へ写す
+            let keep = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/ExnerIME-install.log")
+            try? FileManager.default.removeItem(at: keep)
+            try? FileManager.default.copyItem(at: URL(fileURLWithPath: logPath), to: keep)
+            setNote(Self.noteFailed)
         }
     }
 
@@ -546,13 +552,13 @@ final class SetupController: NSObject, NSWindowDelegate {
         let enabled = ids(false).contains { $0.1 == prefix + ".Japanese" }
         needsAddInSettings = !enabled
         if needsAddInSettings {
-            setDoneNote("最後に、キーボードの設定の「入力ソース」→「編集…」→「＋」→「日本語」から Exner IME を追加してください。")
+            setDoneNote(Self.doneAdd)
             doneButton.title = "設定を開く"
         } else if wasInstalled {
-            setDoneNote("Mac を再起動すると、新しいバージョンに切り替わります。\nそのあと、メニューバー右上の入力メニューから Exner IME を選んでください。")
+            setDoneNote(Self.doneUpdated)
             doneButton.title = "閉じる"
         } else {
-            setDoneNote("メニューバー右上の入力メニューから Exner IME を選んでください。\n一覧に出ないときは、Mac を再起動してください。")
+            setDoneNote(Self.doneNew)
             doneButton.title = "はじめる"
         }
     }
@@ -565,6 +571,45 @@ final class SetupController: NSObject, NSWindowDelegate {
         ps.maximumLineHeight = 18
         doneNote.attributedStringValue = NSAttributedString(string: text, attributes: [
             .font: doneNote.font ?? Theme.font(11.5), .foregroundColor: Theme.ink, .paragraphStyle: ps])
+    }
+
+    // 画面に出す文。欄に収まるかは --check-text で確かめる (build_setup.sh がビルドのたびに走らせる)
+    static let noteNoPkg = "インストーラーの中身 (.pkg) が見つかりません。"
+    static let noteCancelled = "管理者の許可が必要です。もう一度お試しください。"
+    static let noteFailed = "インストールできませんでした。\n記録: ~/Library/Logs/ExnerIME-install.log"
+    static let doneAdd = "設定の「入力ソース」→「編集…」→「＋」→「日本語」で、\nExner IME を追加してください。"
+    static let doneUpdated = "Mac を再起動すると新しいバージョンに切り替わります。"
+    static let doneNew = "入力メニューから Exner IME を選んでください。\n出ないときは、Mac を再起動してください。"
+
+    /// 文が欄からはみ出して途切れないか。はみ出すものを返す
+    func clippedTexts() -> [String] {
+        func fits(_ t: NSTextField) -> Bool {
+            let need = t.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: t.frame.width, height: 10_000)).height
+            return need <= t.frame.height + 0.5
+        }
+        var bad: [String] = []
+        for s in [Self.noteNoPkg, Self.noteCancelled, Self.noteFailed] {
+            setNote(s)
+            if !fits(startNote) { bad.append(s) }
+        }
+        for s in [Self.doneAdd, Self.doneUpdated, Self.doneNew] {
+            setDoneNote(s)
+            if !fits(doneNote) { bad.append(s) }
+        }
+        return bad
+    }
+
+    /// 画面の確認用: --preview:updated・new・add・cancelled・failed・run で、インストールせずにその画面を出す
+    func preview(_ page: String) {
+        previewing = true
+        switch page {
+        case "run": show(run); setBar(0.5)
+        case "cancelled": setNote(Self.noteCancelled)
+        case "failed": setNote(Self.noteFailed)
+        case "add": setDoneNote(Self.doneAdd); doneButton.title = "設定を開く"; show(done)
+        case "new": setDoneNote(Self.doneNew); show(done)
+        default: setDoneNote(Self.doneUpdated); doneButton.title = "閉じる"; show(done)
+        }
     }
 
     func finish() {
@@ -589,6 +634,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var controller: SetupController?
     func applicationDidFinishLaunching(_ notification: Notification) {
         controller = SetupController()
+        if CommandLine.arguments.contains("--check-text") {
+            let bad = controller?.clippedTexts() ?? []
+            for s in bad { print("欄に収まらない文: \(s)") }
+            exit(bad.isEmpty ? 0 : 1)
+        }
+        if let a = CommandLine.arguments.first(where: { $0.hasPrefix("--preview:") }) {
+            controller?.preview(String(a.dropFirst("--preview:".count)))
+        }
         controller?.window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }

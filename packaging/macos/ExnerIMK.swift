@@ -141,14 +141,23 @@ struct ViewPayload: Decodable {
     let page: String?
     let segs: [[AnyDecodable]]
     let cands: [[AnyDecodable]]
+    let zoom: Double?  // 設定の「候補ウィンドウの大きさ」の倍率 (標準 1.0。古い常駐プロセスは送らない)
 }
 
 struct InfoPayload: Decodable {
     let model: String
     let ai_enabled: Bool
     let live_conversion: Bool
+    let kana_input: Bool?
+    let candidate_size: String?
+    let space_mode: String?
     let support_dir: String
 }
+
+/// スペースの幅の選択肢 (config.SPACE_MODES と同じ)
+let spaceWidths: [(String, String)] = [("auto", "自動"), ("full", "全角"), ("half", "半角")]
+/// 候補ウィンドウの大きさの選択肢 (キー, メニューに出す名前)。倍率は常駐プロセスの config.CANDIDATE_SIZES が持つ
+let candidateSizes: [(String, String)] = [("small", "小"), ("medium", "標準"), ("large", "大"), ("xlarge", "特大")]
 
 /// 常駐プロセスの UPDATE_* の返事(新しい版の確認。通信するのは Python の updater.py だけ)
 struct UpdatePayload: Decodable {
@@ -218,21 +227,25 @@ private final class CandidateRowView: NSView {
     private let aiPick: Bool
     private let candLabel: NSTextField
 
-    init(num: Int, cand: String, selected: Bool, aiPick: Bool, desc: String) {
+    private let z: CGFloat  // 設定の大きさの倍率。文字・余白・縦線・点をまとめて大きくする
+
+    init(num: Int, cand: String, selected: Bool, aiPick: Bool, desc: String, zoom: CGFloat = 1.0) {
         self.selected = selected
         self.aiPick = aiPick
+        let z = zoom
+        self.z = z
         candLabel = NSTextField(labelWithString: cand)
         super.init(frame: .zero)
         wantsLayer = true
 
         let numLabel = NSTextField(labelWithString: "\(num)")
-        numLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        numLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 10.5 * z, weight: .semibold)
         numLabel.textColor = CandColors.subtle
         numLabel.alignment = .right
 
         candLabel.alignment = .left
         candLabel.lineBreakMode = .byClipping
-        candLabel.font = NSFont.systemFont(ofSize: 13.5, weight: selected ? .medium : .regular)
+        candLabel.font = NSFont.systemFont(ofSize: 13.5 * z, weight: selected ? .medium : .regular)
         candLabel.textColor = CandColors.text
 
         let row = NSStackView(views: [numLabel, candLabel])
@@ -241,21 +254,21 @@ private final class CandidateRowView: NSView {
         // 番号は左端の 14pt の列に右寄せ、候補はその右から左寄せ(Windows 版と同じ並び)。
         // 既定の gravityAreas だと行ごとに長さで位置がずれて、番号と候補が右や真ん中に寄る
         row.distribution = .fill
-        row.spacing = 6
+        row.spacing = 6 * z
         numLabel.setContentHuggingPriority(.required, for: .horizontal)
         numLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
         candLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         candLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
-        row.edgeInsets = NSEdgeInsets(top: 3, left: 8, bottom: 3, right: 16)
+        row.edgeInsets = NSEdgeInsets(top: 3 * z, left: 8 * z, bottom: 3 * z, right: 16 * z)
         row.translatesAutoresizingMaskIntoConstraints = false
 
         NSLayoutConstraint.activate([
-            numLabel.widthAnchor.constraint(equalToConstant: 14),
+            numLabel.widthAnchor.constraint(equalToConstant: 14 * z),
         ])
 
         if !desc.isEmpty {
             let descLabel = NSTextField(labelWithString: desc)
-            descLabel.font = NSFont.systemFont(ofSize: 11)
+            descLabel.font = NSFont.systemFont(ofSize: 11 * z)
             descLabel.textColor = CandColors.subtle
             descLabel.setContentHuggingPriority(.required, for: .horizontal)
             row.addArrangedSubview(descLabel)
@@ -267,7 +280,7 @@ private final class CandidateRowView: NSView {
             row.trailingAnchor.constraint(equalTo: trailingAnchor),
             row.topAnchor.constraint(equalTo: topAnchor),
             row.bottomAnchor.constraint(equalTo: bottomAnchor),
-            heightAnchor.constraint(greaterThanOrEqualToConstant: 23),
+            heightAnchor.constraint(greaterThanOrEqualToConstant: 23 * z),
         ])
     }
 
@@ -277,21 +290,21 @@ private final class CandidateRowView: NSView {
         super.draw(dirtyRect)
         if selected {
             // #e7f6ef 淡い緑の選択ピル + #3eb48e 左アクセント縦バー
-            let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 0.5), xRadius: 5, yRadius: 5)
+            let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 0.5), xRadius: 5 * z, yRadius: 5 * z)
             CandColors.selection.setFill()
             pill.fill()
 
             let barH = bounds.height * 0.72
-            let barRect = NSRect(x: 2, y: (bounds.height - barH) / 2.0, width: 3.0, height: barH)
-            let bar = NSBezierPath(roundedRect: barRect, xRadius: 1.5, yRadius: 1.5)
+            let barRect = NSRect(x: 2 * z, y: (bounds.height - barH) / 2.0, width: 3.0 * z, height: barH)
+            let bar = NSBezierPath(roundedRect: barRect, xRadius: 1.5 * z, yRadius: 1.5 * z)
             CandColors.accent.setFill()
             bar.fill()
         }
         if aiPick {
             // Exner LM が先頭に引き上げた候補を示す緑の小点(直径 4.5)。Windows 版と同じく候補の文字のすぐ後ろ
-            let d: CGFloat = 4.5
+            let d: CGFloat = 4.5 * z
             let textW = candLabel.attributedStringValue.size().width
-            let dotRect = NSRect(x: candLabel.frame.minX + textW + 4, y: (bounds.height - d) / 2.0, width: d, height: d)
+            let dotRect = NSRect(x: candLabel.frame.minX + textW + 4 * z, y: (bounds.height - d) / 2.0, width: d, height: d)
             let dot = NSBezierPath(ovalIn: dotRect)
             CandColors.accent.setFill()
             dot.fill()
@@ -353,6 +366,10 @@ final class CandidatePanel: NSPanel {
         let ap = card.effectiveAppearance
         card.layer?.backgroundColor = CandColors.cg(CandColors.background, for: ap)
         card.layer?.borderColor = CandColors.cg(CandColors.border, for: ap)
+        let z = CGFloat(min(max(view.zoom ?? 1.0, 0.5), 3.0))
+        card.layer?.cornerRadius = 8 * z
+        stack.spacing = 1.5 * z
+        stack.edgeInsets = NSEdgeInsets(top: 5 * z, left: 5 * z, bottom: 5 * z, right: 5 * z)
 
         for item in view.cands {
             guard item.count >= 5 else { continue }
@@ -361,29 +378,29 @@ final class CandidatePanel: NSPanel {
             let selected = item[2].boolValue ?? false
             let aiPick = item[3].boolValue ?? false
             let desc = item[4].stringValue ?? ""
-            let row = CandidateRowView(num: num, cand: cand, selected: selected, aiPick: aiPick, desc: desc)
+            let row = CandidateRowView(num: num, cand: cand, selected: selected, aiPick: aiPick, desc: desc, zoom: z)
             row.translatesAutoresizingMaskIntoConstraints = false
             stack.addArrangedSubview(row)
             // どの行も窓の内側いっぱいの幅にする (番号の列と候補の左端がそろう)
-            row.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -10).isActive = true
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -10 * z).isActive = true
         }
 
         if let page = view.page, !page.isEmpty {
             let footer = NSTextField(labelWithString: page)
-            footer.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .regular)
+            footer.font = NSFont.monospacedDigitSystemFont(ofSize: 9.5 * z, weight: .regular)
             footer.textColor = CandColors.subtle
             footer.alignment = .right
             footer.translatesAutoresizingMaskIntoConstraints = false
             stack.addArrangedSubview(footer)
-            footer.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -14).isActive = true
+            footer.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -14 * z).isActive = true
         }
 
         card.layoutSubtreeIfNeeded()
         let size = stack.fittingSize
-        let w = max(size.width, 124)
-        let h = max(size.height, 34)
-        // 候補本文の先頭が入力中の文字の真下にそろうように番号列の分(28pt)だけ左へずらす
-        var x = caretRect.origin.x - 28
+        let w = max(size.width, 124 * z)
+        let h = max(size.height, 34 * z)
+        // 候補本文の先頭が入力中の文字の真下にそろうように番号列の分(28pt × 倍率)だけ左へずらす
+        var x = caretRect.origin.x - 28 * z
         var y = caretRect.origin.y - h - 4
         let targetScreen = NSScreen.screens.first(where: { $0.frame.contains(caretRect.origin) }) ?? NSScreen.main
         if let screen = targetScreen?.visibleFrame {
@@ -622,11 +639,17 @@ final class ExnerInputController: IMKInputController {
         let m = NSMenu(title: "Exner IME")
         var aiOn = true
         var liveOn = false
+        var kanaOn = false
+        var candSize = "medium"
+        var spaceWidth = "auto"
         if let raw = EngineSocket.shared.request(clientID: clientID, line: "INFO"),
            let data = raw.data(using: .utf8),
            let info = try? JSONDecoder().decode(InfoPayload.self, from: data) {
             aiOn = info.ai_enabled
             liveOn = info.live_conversion
+            kanaOn = info.kana_input ?? false
+            candSize = info.candidate_size ?? "medium"
+            spaceWidth = info.space_mode ?? "auto"
         }
 
         let aiItem = NSMenuItem(title: "AI 変換 (F9)", action: #selector(toggleAI(_:)), keyEquivalent: "")
@@ -638,6 +661,37 @@ final class ExnerInputController: IMKInputController {
         liveItem.target = self
         liveItem.state = liveOn ? .on : .off
         m.addItem(liveItem)
+
+        let kanaItem = NSMenuItem(title: "かな入力", action: #selector(toggleKana(_:)), keyEquivalent: "")
+        kanaItem.target = self
+        kanaItem.state = kanaOn ? .on : .off
+        m.addItem(kanaItem)
+
+        // スペースの幅: 文字を入力していないときの Space。Shift を押すと逆の幅
+        let spaceItem = NSMenuItem(title: "スペースの幅", action: nil, keyEquivalent: "")
+        let spaceMenu = NSMenu(title: "スペースの幅")
+        for (key, name) in spaceWidths {
+            let item = NSMenuItem(title: name, action: #selector(setSpaceWidth(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = key
+            item.state = key == spaceWidth ? .on : .off
+            spaceMenu.addItem(item)
+        }
+        spaceItem.submenu = spaceMenu
+        m.addItem(spaceItem)
+
+        // 候補ウィンドウの大きさ: 小・標準・大・特大から選ぶ(次に候補を出したときから変わる)
+        let sizeItem = NSMenuItem(title: "候補ウィンドウの大きさ", action: nil, keyEquivalent: "")
+        let sizeMenu = NSMenu(title: "候補ウィンドウの大きさ")
+        for (key, name) in candidateSizes {
+            let item = NSMenuItem(title: name, action: #selector(setCandidateSize(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = key
+            item.state = key == candSize ? .on : .off
+            sizeMenu.addItem(item)
+        }
+        sizeItem.submenu = sizeMenu
+        m.addItem(sizeItem)
 
         m.addItem(.separator())
         let dictItem = NSMenuItem(title: "ユーザー辞書…", action: #selector(openDictionary(_:)), keyEquivalent: "")
@@ -702,6 +756,21 @@ final class ExnerInputController: IMKInputController {
         _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_LIVE")
     }
 
+    /// かな入力とローマ字入力の切り替え。入力中の文字は常駐プロセスが確定して、次のキーで届く
+    @objc func toggleKana(_ sender: Any?) {
+        _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_KANA")
+    }
+
+    @objc func setCandidateSize(_ sender: Any?) {
+        guard let key = (sender as? NSMenuItem)?.representedObject as? String else { return }
+        _ = EngineSocket.shared.request(clientID: clientID, line: "SET_CAND_SIZE\t\(key)")
+    }
+
+    @objc func setSpaceWidth(_ sender: Any?) {
+        guard let key = (sender as? NSMenuItem)?.representedObject as? String else { return }
+        _ = EngineSocket.shared.request(clientID: clientID, line: "SET_SPACE\t\(key)")
+    }
+
     /// ご意見のページを既定のブラウザーで開くだけ (IME 自身は通信しない)。付けるのは版と OS だけで、入力した内容は付けない
     @objc func openFeedback(_ sender: Any?) {
         let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -725,6 +794,18 @@ final class ExnerInputController: IMKInputController {
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         NSWorkspace.shared.open(url)
     }
+
+    /// キーの場所(keyCode) → JIS 配列の仮想キー。かな入力はこれで決める(英字配列を選んでいても刻印どおりになる)。
+    /// src/exner/kana_input.py の MAC_KEYCODE_TO_VK と同じ表
+    private static let jisPos: [UInt16: Int] = [
+        0: 0x41, 1: 0x53, 2: 0x44, 3: 0x46, 4: 0x48, 5: 0x47, 6: 0x5A, 7: 0x58, 8: 0x43, 9: 0x56, 11: 0x42, 12: 0x51, 13: 0x57, 14: 0x45, 15: 0x52, 16: 0x59, 17: 0x54, 18: 0x31, 19: 0x32, 20: 0x33, 21: 0x34, 22: 0x36, 23: 0x35, 24: 0xDE, 25: 0x39, 26: 0x37, 27: 0xBD, 28: 0x38, 29: 0x30, 30: 0xDB, 31: 0x4F, 32: 0x55, 33: 0xC0, 34: 0x49, 35: 0x50, 37: 0x4C, 38: 0x4A, 39: 0xBA, 40: 0x4B, 41: 0xBB, 42: 0xDD, 43: 0xBC, 44: 0xBF, 45: 0x4E, 46: 0x4D, 47: 0xBE, 93: 0xDC, 94: 0xE2
+    ]
+
+    /// テンキーの keyCode → 仮想キー。入力中でなければアプリに渡し、入力中は半角のまま足す(engine.py の NUMPAD)
+    private static let keypad: [UInt16: Int] = [
+        82: 0x60, 83: 0x61, 84: 0x62, 85: 0x63, 86: 0x64, 87: 0x65, 88: 0x66, 89: 0x67, 91: 0x68, 92: 0x69,
+        67: 0x6A, 69: 0x6B, 95: 0x6C, 78: 0x6D, 65: 0x6E, 75: 0x6F, 81: 0x92
+    ]
 
     private func mapKey(_ event: NSEvent) -> (vk: Int, mods: Int, ch: String)? {
         let flags = event.modifierFlags
@@ -763,14 +844,25 @@ final class ExnerInputController: IMKInputController {
         default: break
         }
 
+        if let k = Self.keypad[event.keyCode] { return (k, mods, "") }
+
+        // 文字にならないキー(JIS の Shift+0 など)も、かなのキーならかな入力のために送る
+        let pos = Self.jisPos[event.keyCode]
         guard let chars = event.characters, let scalar = chars.unicodeScalars.first else {
+            if let p = pos { return (p, mods, "") }
             return nil
         }
         // Mac JIS キーボードの ¥ キー(U+00A5)は Engine の "\\" (→ 全角「￥」、変換で半角可)に渡す
         if scalar.value == 0xA5 {
             return (0xBA, mods, "\\")
         }
+        // Option で打つ記号(Option+; の … など)は文字のまま送る。Engine は入力中なら入力に足し、
+        // 入力中でなければアプリに渡す(F700〜F8FF は矢印などのキーに macOS が割り当てている番号)
+        if scalar.value > 0xA0 && !(0xF700...0xF8FF).contains(scalar.value) && !flags.contains(.control) {
+            return (pos ?? 0xBA, mods, chars)
+        }
         guard scalar.value > 0x20 && scalar.value <= 0x7E else {
+            if let p = pos { return (p, mods, "") }
             return nil
         }
         let ch = String(scalar)
@@ -849,7 +941,8 @@ final class ExnerInputController: IMKInputController {
         }
 
         let doc = escapeTSV(surroundingContext(client))
-        let cmd = "KEY\t\(mapped.vk)\t\(mapped.mods)\t\(doc)\t\(escapeTSV(mapped.ch))"
+        let pos = Self.jisPos[event.keyCode].map { String($0) } ?? ""
+        let cmd = "KEY\t\(mapped.vk)\t\(mapped.mods)\t\(doc)\t\(escapeTSV(mapped.ch))\t\(pos)"
         guard let resp = EngineSocket.shared.request(clientID: clientID, line: cmd) else {
             return false
         }

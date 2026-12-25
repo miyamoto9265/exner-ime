@@ -12,10 +12,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(
 
 from exner import engine as engine_mod, exner_lm, local_lm  # noqa: E402
 win32 = __import__("exner.win32", fromlist=["win32"]) if sys.platform == "win32" else None
-from exner.config import Settings  # noqa: E402
+from exner.config import DEFAULTS, Settings  # noqa: E402
 from exner import splits, symbols  # noqa: E402
 from exner.converter import Converter, is_extra  # noqa: E402
-from exner.romaji import Romaji, to_katakana  # noqa: E402
+from exner.romaji import is_symbols, reading_of, Romaji, to_katakana  # noqa: E402
 
 
 def kana(s):
@@ -1762,3 +1762,226 @@ class FeedbackTest(unittest.TestCase):
         url = feedback.feedback_url()
         self.assertTrue(url.startswith("https://exner.jp/feedback?"))
         self.assertEqual(url, f"https://exner.jp/feedback?v={__version__}&os={feedback.os_name()}")
+
+
+class KanaInputTest(unittest.TestCase):
+    """かな入力(設定 kana_input)。JIS のかなの刻印どおり、キーの場所でかなになる。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.converter = Converter()
+
+    def setUp(self):
+        self.saved = local_lm.rerank, local_lm.loading, engine_mod.key_char
+        local_lm.rerank = lambda ctx, segs: [None] * len(segs)
+        local_lm.loading = lambda: False
+        engine_mod.key_char = lambda vk, shift: JIS.get((vk, shift))
+        engine_mod.DICT_PATH = os.path.join(tempfile.mkdtemp(), "user_dict.json")
+        engine_mod.USER_WORDS_PATH = os.path.join(tempfile.mkdtemp(), "user_words.json")
+        settings = FakeSettings()
+        settings["ai_enabled"] = False
+        settings["kana_input"] = True
+        self.e = engine_mod.Engine(self.converter, settings, lambda what: None, lambda c: None)
+        self.app = FakeApp(self.e)
+
+    def tearDown(self):
+        local_lm.rerank, local_lm.loading, engine_mod.key_char = self.saved
+
+    def keys(self, *vks):
+        for vk in vks:
+            shift = isinstance(vk, tuple)
+            self.app.key(vk[0] if shift else vk, engine_mod.SHIFT if shift else 0)
+
+    def test_letters_digits_and_symbols(self):
+        # t a f d ;(れ) :(け) 0(わ) , .  → かちはしれけわね る
+        self.keys(0x54, 0x41, 0x46, 0x44, 0xBB, 0xBA, 0x30, 0xBC, 0xBE, 0xE2, 0xDC)
+        self.assertEqual((self.app.doc, self.app.comp), ("", "かちはしれけわねるろー"))
+
+    def test_shift_gives_small_kana_and_punctuation(self):
+        self.keys((0x30,), (0x33,), (0x37,), (0x5A,), (0x45,), (0xBC,), (0xBE,), (0xDB,), (0xDD,), (0xBF,))
+        self.assertEqual(self.app.comp, "をぁゃっぃ、。「」・")
+
+    def test_dakuten_and_handakuten(self):
+        self.keys(0x54, 0xC0, 0x46, 0xDB, 0x34, 0xC0, 0x59, 0xC0)  # か゛ は゜ う゛ ん゛
+        self.assertEqual(self.app.comp, "がぱゔん゛")
+        self.app.key(0x08)
+        self.assertEqual(self.app.comp, "がぱゔん")
+        self.app.key(0x08)
+        self.app.key(0x08)
+        self.assertEqual(self.app.comp, "がぱ")  # ゔ は 1 字で消える
+
+    def test_converts_and_commits(self):
+        self.keys(0x57, 0xC0, 0x52, 0x54)  # て゛すか → ですか
+        self.assertEqual(self.app.comp, "ですか")
+        self.app.key(0x0D)
+        self.assertEqual((self.app.doc, self.app.comp), ("ですか", ""))
+        self.keys(0x57, 0x52, 0x53)  # てすと
+        self.app.key(0x20)
+        self.app.wait()
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        self.assertEqual(self.app.comp, "テスト")
+        self.keys(0x31)  # 変換中の 1 は候補の番号ではなく ぬ: 確定して続ける
+        self.assertEqual((self.app.doc, self.app.comp), ("ですかテスト", "ぬ"))
+
+    def test_key_position_from_mac_and_linux(self):
+        # 英字配列で ; を打っても、キーの場所(:の位置 = け)で決める
+        r = self.e.handle("1:1", "KEY\t186\t0\t\t;\t186")
+        self.assertEqual(r.split("\t")[2], "け")
+        r = self.e.handle("1:1", "KEY\t186\t1\t\t)\t48")  # Shift+0 の場所 → を
+        self.assertEqual(r.split("\t")[2], "けを")
+
+    def test_numpad_and_ctrl_pass_through(self):
+        self.assertFalse(self.app.key(0x60))
+        self.assertFalse(self.app.key(0x43, engine_mod.CTRL))
+
+    def test_romaji_when_off(self):
+        self.e.settings["kana_input"] = False
+        self.app.type("ka")
+        self.assertEqual(self.app.comp, "か")
+
+
+class KeysAndSymbolsTest(unittest.TestCase):
+    """スペースの幅、テンキー、macOS の Option で打つ記号、記号の読みで登録した語。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.converter = Converter()
+
+    setUp, tearDown = KanaInputTest.setUp, KanaInputTest.tearDown
+
+    def mac(self, vk, mods=0, ch="", pos=""):
+        r = self.e.handle("1:1", f"KEY\t{vk}\t{mods}\t\t{ch}\t{pos}").split("\t")
+        return r[0] == "1", r[1], r[2]
+
+    def romaji(self):
+        self.e.settings["kana_input"] = False
+
+    def press_space(self, before, mods=0, test=True):
+        """before の後ろで Space を押した後の文章(前の確定の影響を受けないよう、別の入力欄に移ってから)。"""
+        self.e.handle("1:1", "FOCUS")
+        self.app.doc = before
+        if test:
+            got = self.app.key(0x20, mods)
+        else:  # Mac・Linux は KEY だけを送る
+            r = self.e.handle("1:1", f"KEY\t32\t{mods}\t{engine_mod.escape(before)}").split("\t")
+            got = r[0] == "1"
+            self.app.doc += r[1]
+        return self.app.doc[len(before):] if got else "app"
+
+    def test_space_auto(self):
+        self.assertEqual(DEFAULTS["space_mode"], "auto")
+        for before, plain, shifted in (("", "\u3000", " "), ("日本", "\u3000", " "), ("です。", "\u3000", " "),
+                                       ("PDF", " ", "\u3000"), ("2026", " ", "\u3000"), ("a ", " ", "\u3000"),
+                                       ("ｱ", " ", "\u3000"), ("ＡＢ", "\u3000", " "), ("あ\u3000", "\u3000", " "),
+                                       ("abc\n", "\u3000", " ")):
+            self.assertEqual(self.press_space(before), plain, before)
+            self.assertEqual(self.press_space(before, engine_mod.SHIFT), shifted, before)
+            # KEY だけのときは、半角はアプリに入れてもらう
+            self.assertEqual(self.press_space(before, test=False), "app" if plain == " " else plain, before)
+
+    def test_space_auto_after_commit(self):
+        """確定した直後は、アプリの知らせる文章が古くても、入れた文字に合わせる。"""
+        self.romaji()
+        for c in "PDF":
+            self.app.key(ord(c), engine_mod.SHIFT)
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "PDF")
+        self.assertEqual(self.e.handle("1:1", "KEY\t32\t0\tです"), "0\t\t")  # 古い文章
+        self.assertEqual(self.e.handle("1:1", "KEY\t32\t0\t"), "0\t\t")  # 半角の空白の後ろも半角
+        self.e.handle("1:1", "KEY\t37\t0\tです")  # ← で動いたら、アプリの知らせる文章を見る
+        self.assertEqual(self.e.handle("1:1", "KEY\t32\t0\tです").split("\t")[1], "\u3000")
+
+    def test_space_width(self):
+        for kana in (False, True):
+            self.e.settings["kana_input"] = kana
+            self.e.settings["space_mode"] = "half"
+            self.assertFalse(self.app.key(0x20))  # 半角はアプリに渡す
+            self.app.doc = ""
+            self.assertTrue(self.app.key(0x20, engine_mod.SHIFT))
+            self.assertEqual((self.app.doc, self.app.comp), ("\u3000", ""))
+            self.e.settings["space_mode"] = "full"
+            self.app.doc = ""
+            self.assertTrue(self.app.key(0x20))
+            self.assertEqual((self.app.doc, self.app.comp), ("\u3000", ""))
+            self.assertFalse(self.app.key(0x20, engine_mod.SHIFT))
+            self.assertFalse(self.app.key(0x20, engine_mod.CTRL))
+            self.assertFalse(self.app.key(0x20, engine_mod.ALT))
+        self.e.set_enabled(False)
+        self.assertFalse(self.app.key(0x20))  # 英字のときは半角のまま
+
+    def test_space_still_converts(self):
+        self.romaji()
+        self.e.settings["space_mode"] = "full"
+        self.app.type("tesuto")
+        self.app.key(0x20)
+        self.app.wait()
+        self.assertIsNotNone(self.e.segments)
+        self.app.key(0x0D)
+        self.assertNotIn("\u3000", self.app.doc)
+
+    def test_numpad(self):
+        for kana in (False, True):
+            self.e.settings["kana_input"] = kana
+            for vk in engine_mod.NUMPAD:
+                self.assertFalse(self.app.key(vk))  # 入力中でなければアプリが半角で入れる
+            self.app.key(0x41)
+            for vk in (0x61, 0x6D, 0x62, 0x6F, 0x63, 0x6E, 0x65):
+                self.assertTrue(self.app.key(vk))
+            self.assertEqual(self.app.comp, ("ち" if kana else "あ") + "1-2/3.5")
+            self.app.key(0x1B)
+
+    def test_numpad_picks_candidate(self):
+        self.keys = KanaInputTest.keys.__get__(self)
+        self.keys(0x57, 0x52, 0x53)  # てすと
+        self.app.key(0x20)
+        self.app.wait()
+        want = self.e.segments[0].cands[1]
+        self.app.key(0x62)
+        self.assertEqual(self.e.segments[0].text, want)
+        self.app.key(0x6B)  # 記号は確定して続ける
+        self.assertEqual((self.app.doc, self.app.comp), (want, "+"))
+
+    def test_option_symbol(self):
+        alt = engine_mod.ALT
+        self.assertEqual(self.mac(0xBB, alt, "…", 0xBB), (False, "", ""))  # 入力中でなければアプリが入れる
+        self.assertEqual(self.mac(0x41, 0, "a", 0x41)[2], "ち")
+        self.assertEqual(self.mac(0xBB, alt, "…", 0xBB), (True, "", "ち…"))
+        self.assertEqual(self.mac(0x41, alt, "a", 0x41), (True, "", "ち…"))  # ほかの Option は今までどおり無視
+        self.e.reset()
+        self.romaji()
+        self.mac(0x41, 0, "a", 0x41)
+        self.assertEqual(self.mac(0xBB, alt, "…", 0xBB)[2], "あ…")
+        self.assertEqual(self.mac(0x0D)[1:], ("あ…", ""))
+
+    def test_symbol_reading(self):
+        for typed, want in (("()", "（）"), ("...", "。。。"), ("・・・", "・・・"), ("///", "・・・"), ("->", "ー＞"),
+                            ("／", "・"), ("〜", "～"), ("カッコ()", "かっこ（）"), ("¥", "￥"), ("abc", None), ("漢", None),
+                            ("a(", None), ("( )", None), ("", None)):
+            self.assertEqual(reading_of(typed), want, typed)
+        self.assertTrue(is_symbols("（）"))
+        self.assertFalse(is_symbols("かっこ（"))
+
+    def test_symbol_word(self):
+        self.romaji()
+        for r, w in (("()", "（）"), ("///", "…"), ("*", "※")):
+            self.e.user_words.add(reading_of(r), w, "manual", n=2)
+        for typed, want in (("///", "…"), ("()", "（）"), ("*", "※")):
+            self.app.type(typed)
+            self.app.key(0x20)
+            self.app.wait()
+            if typed == "*":  # モデルが無くても、記号 1 つの文節なら先頭に出る
+                self.assertEqual(self.e.segments[0].text, want)
+            else:
+                seg = engine_mod.Segment(reading_of(typed), [reading_of(typed)])
+                self.e.apply_user_word(seg)
+                self.assertEqual(seg.cands[0], want)
+            self.app.key(0x1B)
+            self.app.key(0x1B)
+
+
+class KanaTablesTest(unittest.TestCase):
+    def test_mac_and_linux_tables_cover_every_kana_key(self):
+        from exner import kana_input
+        self.assertEqual(set(kana_input.MAC_KEYCODE_TO_VK.values()), set(kana_input.KANA_KEYS))
+        self.assertEqual(set(kana_input.EVDEV_TO_VK.values()), set(kana_input.KANA_KEYS))
+        self.assertEqual(len(kana_input.KANA_KEYS), 48)

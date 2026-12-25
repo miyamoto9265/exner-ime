@@ -12,17 +12,18 @@ import os
 import sys
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
-from . import exner_lm, local_lm, splits, symbols, userwords
+from . import exner_lm, kana_input, local_lm, splits, symbols, userwords
 if sys.platform == "win32":
     from . import win32
 else:
     win32 = None
 from .config import DICT_PATH, USER_WORDS_PATH
 from .converter import FUNCTION_WORDS, is_kana, same_word
-from .romaji import Romaji, to_full, to_half, to_hiragana, to_katakana
+from .romaji import Romaji, is_symbols, to_full, to_half, to_hiragana, to_katakana
 from .userwords import TOP_AT, Assembler, UserWords, is_kanji
 
 log = logging.getLogger(__name__)
@@ -48,6 +49,18 @@ def fkey_forms(vk, reading, raw):
         if vk == VK_F9:
             forms = [to_full(f) for f in forms]
     return list(dict.fromkeys(forms))
+# テンキー。入力中でなければアプリにそのまま渡し、入力中は半角のまま入れる(0x92 は = 。Mac のテンキーにある)
+NUMPAD = {**{0x60 + i: str(i) for i in range(10)},
+          0x6A: "*", 0x6B: "+", 0x6C: ",", 0x6D: "-", 0x6E: ".", 0x6F: "/", 0x92: "="}
+FULL_SPACE = "\u3000"
+TAIL_FRESH = 2.0  # 秒。確定してからこの間は、アプリの知らせる文章より自分が入れた文字を信じる
+
+
+def is_half(c):
+    """半角の文字か(英数字・記号・空白・半角カナ)。改行などは含めない。"""
+    return bool(c) and c.isprintable() and unicodedata.east_asian_width(c) in ("Na", "H")
+
+
 VK_OEM_3 = 0xC0
 VK_SHIFTS = {0x10, 0xA0, 0xA1}  # Shift(左右を分けて届くこともある)
 VK_HANKAKU = {0x19, 0xF3, 0xF4}  # 半角/全角キー(キーボードや状態で届くコードが違う)
@@ -165,6 +178,8 @@ class Segment:
         この区間に漢字を当てているときだけ前に出す。1 位がかなのまま(「しようか」を動詞の「しよう+か」と
         読んだ)なら、「視葉か」は前に出さない。"""
         cand, _, key = self.user[:3]
+        if is_symbols(key):  # 記号の読み(・・・ → …)は漢字になりようがない。登録したとおりに出す
+            return True
         top = next((c for c in self.main if c != cand), "")
         rest = self.reading[len(key):]
         core = top[:len(top) - len(rest)] if rest and top.endswith(rest) else top
@@ -192,7 +207,7 @@ class Segment:
             out.insert(1 if len(out) > 1 else 0, self.pinned)
         if self.user and self.user[0] in out:
             cand, n = self.user[:2]
-            if self.probs is not None and self.ai_saw_user:
+            if self.probs is not None and self.ai_saw_user and not is_symbols(self.user[2]):
                 if cand not in self.probs or not self.user_fits():
                     out.remove(cand)
                     out.append(cand)
@@ -243,6 +258,9 @@ class Engine:
         self.learned = raw if isinstance(raw, dict) else {}
         self.forced = {r: dict(cs) for r, cs in force.items() if isinstance(cs, dict)} if isinstance(force, dict) else {}
         self.user_words = UserWords(USER_WORDS_PATH)
+        # Space の幅を直前の文字に合わせるため: 最後に自分が入れた文字 (文字, 時刻)、アプリの知らせたカーソルの前の文章、
+        # いまの Space を TEST で受け取ると答えたか
+        self.tail, self.before, self.space_tested = None, "", False
         self.assembler = Assembler(self.on_assembled, on_pieces=self.forget_pieces,
                                    on_replaced=self.drop_early)
         self.commit_info = {}  # client → 最後の確定 {"text", "kind", "segs", "t"}(組み立ての検出用)
@@ -257,6 +275,11 @@ class Engine:
     @property
     def live_enabled(self):
         return bool(self.settings["live_conversion"])
+
+    @property
+    def kana_mode(self):
+        """かな入力(JIS のかなの刻印どおり)。オフならローマ字入力。"""
+        return bool(self.settings["kana_input"])
 
     def reset(self):
         self.romaji = Romaji()
@@ -291,7 +314,10 @@ class Engine:
                 vk, mods = int(parts[1]), int(parts[2])
                 ch = unescape(parts[3]) if len(parts) > 3 else None
                 want = self.wants(vk, mods, ch)
+                if vk == VK_SPACE:
+                    self.space_tested = want
                 if not want and not self.composing():
+                    self.forget_tail(vk)
                     self.note_after(client, vk, mods)
                     self.last_test = (client, vk, mods, time.monotonic())
                 return "1" if want else "0"
@@ -301,13 +327,17 @@ class Engine:
                 if client != self.client:  # 別のアプリ・入力欄から来た: 前の入力は打ち切る
                     self.end_trace("abandon", "")
                     self.reset()
-                    self.client, self.context = client, ""
+                    self.client, self.context, self.tail = client, "", None
                 doc = unescape(parts[3]) if len(parts) > 3 else None
                 ch = unescape(parts[4]) if len(parts) > 4 else None
                 if not self.composing() and doc:
                     self.context = doc[-CONTEXT_CHARS:]  # 文書の実際の文章
+                self.before = doc or ""
                 vk, mods = int(parts[1]), int(parts[2])
+                # macOS・Linux はキーの場所を JIS 配列の VK にして 6 つ目に付けて送る(かな入力で使う)
+                self.key_pos = int(parts[5]) if len(parts) > 5 and parts[5].isdigit() else None
                 if not self.composing() and not self.wants(vk, mods, ch):
+                    self.forget_tail(vk)
                     # アプリにそのまま渡すキー。TEST を通らずに KEY だけ来るアプリ(Chrome など)があるので
                     # ここでも数える。直前の TEST で数えた同じキーは数えない
                     if not (lt and lt[:3] == (client, vk, mods) and time.monotonic() - lt[3] < 1.0):
@@ -316,6 +346,7 @@ class Engine:
                     self.start_trace(client, doc)
                 eat = self.on_key(vk, mods, ch)
                 self.after_key(client, vk, mods)
+                self.space_tested = False
                 return self.state(eat)
             if cmd == "MODE":  # 日本語入力がオンか(入力方式が Windows のタスクバーの「あ/A」に知らせる)
                 return "1" if self.enabled else "0"
@@ -337,6 +368,7 @@ class Engine:
                     self.assembler.finish(client)
                 if cmd == "FOCUS":
                     self.shift_seen = False
+                    self.tail = None
                 if client == self.client:
                     self.end_trace("abandon", "")
                     self.reset()  # 入力中だった文字はアプリにそのまま残る
@@ -348,8 +380,15 @@ class Engine:
 
     def state(self, eat):
         commit, self.pending_commit = self.pending_commit, ""
+        if commit:
+            self.tail = (commit[-1], time.monotonic())
         self.on_change("view")
         return f"{1 if eat else 0}\t{escape(commit)}\t{escape(self.display_text())}"
+
+    def forget_tail(self, vk):
+        """アプリに渡すキー(矢印・BackSpace・Enter など)で、カーソルの前の文字が変わりうる。"""
+        if vk not in VK_SHIFTS:
+            self.tail = None
 
     def display_text(self):
         if self.kana_view is not None:
@@ -441,7 +480,12 @@ class Engine:
             return False
         if vk == VK_F9:
             return True
-        ch = self.char_of(vk, mods, explicit_ch)
+        if vk == VK_SPACE:  # 半角と決まっていればアプリに任せる。自動は直前の文字を見る KEY で決めるので、ひとまず受け取る
+            mode = self.settings["space_mode"]
+            return mode == "auto" or (mode == "full") != bool(mods & SHIFT)
+        if vk in NUMPAD or self.literal(vk, mods, explicit_ch):
+            return False
+        ch = self.typed(vk, mods, explicit_ch)
         # Shift で打った大文字は英字の語の始まりとして受け取る(Push)。Caps Lock の大文字はアプリにそのまま渡す
         return ch is not None and not (ch.isupper() and mods & CAPS)
 
@@ -455,7 +499,16 @@ class Engine:
             self.settings["ai_enabled"] = not self.ai_enabled
             self.on_change("mode")
             return True
-        if mods & (CTRL | ALT | WIN):
+        if vk == VK_SPACE and not self.composing():
+            space = self.space(mods)
+            if space == " " and not self.space_tested:
+                self.tail = (space, time.monotonic())
+                return False  # 半角はアプリに入れてもらう。TEST で受け取ると答えたとき(Windows)だけ、こちらで入れる
+            self.pending_commit = space
+            self.context = (self.context + space)[-CONTEXT_CHARS:]
+            return True
+        lit = self.literal(vk, mods, explicit_ch)
+        if mods & (CTRL | ALT | WIN) and not lit:
             return True  # 入力中の Ctrl などは無視する(誤って確定・削除しない)
         if self.waiting and self.segments is None:  # 変換結果待ち
             if vk in (VK_RETURN, VK_TAB):
@@ -463,13 +516,25 @@ class Engine:
             elif vk == VK_ESCAPE:
                 self.waiting, self.key = False, None
             return True
+        if lit:
+            if self.segments is not None and vk in range(0x61, 0x6A) and self.pick_number(vk - 0x60):
+                return True
+            if self.segments is not None:
+                self.commit()  # 変換中・F6〜F10 の表示中なら、確定して続ける
+            elif self.kana_view is not None:
+                self.commit_text(self.kana_view_text(), FKEYS[self.kana_view[0]])
+            elif self.live_enabled:
+                self.commit_live_head()
+            self.romaji.add_letter(lit)
+            self.schedule_prefetch()
+            return True
         if self.segments is not None:
             self.on_key_converting(vk, mods, explicit_ch)
             return True
         if self.kana_view is not None:
             self.on_key_kana_view(vk, mods, explicit_ch)
             return True
-        ch = self.char_of(vk, mods, explicit_ch)
+        ch = self.typed(vk, mods, explicit_ch)
         if ch is not None:
             if self.live_enabled:
                 self.commit_live_head()
@@ -523,7 +588,7 @@ class Engine:
             self.kana_view = None  # ひらがなの入力に戻る
             self.schedule_prefetch()
         else:
-            ch = self.char_of(vk, mods, explicit_ch)
+            ch = self.typed(vk, mods, explicit_ch)
             if ch is not None:
                 self.commit_text(self.kana_view_text(), FKEYS[self.kana_view[0]])  # 次の文字を打ったら確定して続ける
                 self.type_char(ch)
@@ -538,9 +603,8 @@ class Engine:
             seg.idx, seg.touched = (seg.idx + 1) % len(seg.cands), True
         elif vk == VK_UP:
             seg.idx, seg.touched = (seg.idx - 1) % len(seg.cands), True
-        elif 0x31 <= vk <= 0x39 and seg.idx // PAGE_SIZE * PAGE_SIZE + vk - 0x31 < len(seg.cands) and not shift:
-            seg.idx, seg.touched = seg.idx // PAGE_SIZE * PAGE_SIZE + vk - 0x31, True
-            self.focus = min(self.focus + 1, len(segs) - 1)
+        elif 0x31 <= vk <= 0x39 and not shift and not self.kana_mode and self.pick_number(vk - 0x30):
+            pass  # かな入力では数字のキーはかな(ぬ・ふ…)なので、テンキーの数字だけで選べる
         elif vk == VK_LEFT and shift:
             self.resize(-1)
         elif vk == VK_RIGHT and shift:
@@ -567,14 +631,50 @@ class Engine:
         elif vk in (VK_RETURN, VK_TAB):
             self.commit()
         else:
-            ch = self.char_of(vk, mods, explicit_ch)
+            ch = self.typed(vk, mods, explicit_ch)
             if ch is not None:
                 self.commit()  # 変換中に次の文字を打ったら確定して続ける
                 self.type_char(ch)
                 self.schedule_prefetch()
 
+    def space(self, mods):
+        """入力中でないときの Space で入れる空白。自動のときは直前の文字の幅に合わせ、分からなければ全角。Shift は逆の幅。"""
+        mode = self.settings["space_mode"]
+        full = mode == "full" or mode == "auto" and not is_half(self.char_before())
+        return FULL_SPACE if full != bool(mods & SHIFT) else " "
+
+    def char_before(self):
+        """カーソルの直前の文字。分からなければ空。確定した直後は、アプリの知らせる文章がまだ古いことがあるので、
+        自分が入れた文字を使う。"""
+        if self.tail and (not self.before or time.monotonic() - self.tail[1] < TAIL_FRESH):
+            return self.tail[0]
+        return self.before[-1:]
+
+    def pick_number(self, n):
+        """変換中に数字で候補を選ぶ(いま見えているページの n 番目)。その番号の候補が無ければ False。"""
+        seg = self.segments[self.focus]
+        i = seg.idx // PAGE_SIZE * PAGE_SIZE + n - 1
+        if i >= len(seg.cands):
+            return False
+        seg.idx, seg.touched = i, True
+        self.focus = min(self.focus + 1, len(self.segments) - 1)
+        return True
+
+    def literal(self, vk, mods, explicit_ch=None):
+        """ローマ字やかなにせず、そのまま入力に足す文字。テンキーの数字・記号と、macOS の Option で打つ
+        記号(Option+; の … など、ASCII にない文字)。それ以外は None。"""
+        if vk in NUMPAD:
+            return None if mods & (CTRL | ALT | WIN) else NUMPAD[vk]
+        if explicit_ch and not explicit_ch.isascii() and explicit_ch.isprintable() and not mods & (CTRL | WIN) \
+                and (mods & ALT or not self.kana_mode):
+            return explicit_ch
+        return None
+
     def type_char(self, ch):
         """打った文字を入力に足す。大文字で英字の語に入り、英字の語の間は打ったまま(半角)入れる。"""
+        if self.kana_mode:
+            self.romaji.add_kana(ch)
+            return
         if ch.isupper():
             self.english = True
             self.caps += 1
@@ -586,6 +686,13 @@ class Engine:
             self.romaji.add_letter(ch)
         else:
             self.romaji.feed(ch)
+
+    def typed(self, vk, mods, explicit_ch=None):
+        """このキーで入る文字。かな入力ならかな(キーの場所で決める)、ローマ字入力なら打った文字(半角)。"""
+        if self.kana_mode:
+            pos = getattr(self, "key_pos", None)
+            return kana_input.kana_of(vk if pos is None else pos, mods & SHIFT)
+        return self.char_of(vk, mods, explicit_ch)
 
     @staticmethod
     def char_of(vk, mods, explicit_ch=None):
@@ -860,8 +967,10 @@ class Engine:
     def apply_user_word(self, seg):
         """登録した語を候補に入れる。文節の読みが登録の読みと同じか、後ろに助詞などが付いたもの。"""
         r = seg.reading
-        for k in range(len(r), 1, -1):
+        for k in range(len(r), 0, -1):
             rest = r[k:]
+            if k == 1 and (rest or not is_symbols(r)):
+                break  # 1 文字の読みは、記号だけの文節のとき(※ など)だけ
             if rest and rest not in FUNCTION_WORDS:
                 continue
             found = self.user_words.lookup(r[:k])

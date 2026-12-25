@@ -63,6 +63,8 @@ SIGN_OPTS=(--force --sign "$APP_SIGN")
 codesign "${SIGN_OPTS[@]}" "$APP"
 codesign --verify --strict "$APP"
 
+"$APP/Contents/MacOS/ExnerSetup" --check-text   # 画面の文が途切れないか
+
 echo "==> .dmg"
 rm -f "$OUT"
 hdiutil create -volname "Exner IME $VERSION" -srcfolder "$WORK/dmg" -fs HFS+ -format UDZO -ov "$OUT" >/dev/null

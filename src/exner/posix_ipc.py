@@ -12,7 +12,7 @@ import threading
 import time
 
 from . import dictio, exner_lm, local_lm, posix_update
-from .config import LOCAL, Settings, setup_logging
+from .config import CANDIDATE_SIZES, LOCAL, SPACE_MODES, Settings, candidate_zoom, setup_logging
 from .converter import Converter
 from .engine import Engine
 
@@ -113,7 +113,10 @@ class HeadlessDaemon:
 
     def handle(self, client, line):
         if line == "VIEW":
-            return json.dumps(self.engine.view(), ensure_ascii=False)
+            view = self.engine.view()
+            if view is not None:  # mac の候補ウィンドウはこの倍率で文字と余白を大きくする(設定の「候補ウィンドウの大きさ」)
+                view = dict(view, zoom=candidate_zoom(self.settings["candidate_size"]))
+            return json.dumps(view, ensure_ascii=False)
         if line == "NEW_WORD":  # macOS の自動登録の知らせ(キーのたびに聞きに来る)
             return json.dumps(self._take_new_word(), ensure_ascii=False)
         if line == "MODE":
@@ -125,6 +128,9 @@ class HeadlessDaemon:
                 "model": exner_lm.describe(),
                 "ai_enabled": bool(self.engine.ai_enabled),
                 "live_conversion": bool(self.engine.live_enabled),
+                "kana_input": bool(self.engine.kana_mode),
+                "candidate_size": self.settings["candidate_size"],
+                "space_mode": self.settings["space_mode"],
                 "support_dir": LOCAL,
             }, ensure_ascii=False)
         if line == "TOGGLE_AI":
@@ -135,9 +141,28 @@ class HeadlessDaemon:
             val = not bool(self.settings["live_conversion"])
             self.settings["live_conversion"] = val
             return "1" if val else "0"
+        if line == "TOGGLE_KANA":
+            val = not bool(self.settings["kana_input"])
+            self._set_kana(val)
+            return "1" if val else "0"
+        if line.startswith("SET_KANA\t"):
+            self._set_kana(line.endswith("\t1"))
+            return "OK"
         if line.startswith("SET_AI\t") or line.startswith("SET_LIVE\t"):  # Linux の IBus の窓口から
             key = "ai_enabled" if line.startswith("SET_AI") else "live_conversion"
             self.settings[key] = line.endswith("\t1")
+            return "OK"
+        if line.startswith("SET_CAND_SIZE\t"):  # mac・Linux の入力メニューの「候補ウィンドウの大きさ」
+            key = line.split("\t", 1)[1]
+            if key not in [k for k, _, _ in CANDIDATE_SIZES]:
+                return "NG"
+            self.settings["candidate_size"] = key
+            return "OK"
+        if line.startswith("SET_SPACE\t"):  # 同じく「スペースの幅」
+            key = line.split("\t", 1)[1]
+            if key not in [k for k, _ in SPACE_MODES]:
+                return "NG"
+            self.settings["space_mode"] = key
             return "OK"
         if line.startswith("UPDATE_"):
             return self.updates.handle(line)
@@ -146,6 +171,16 @@ class HeadlessDaemon:
         if line == "PING":
             return "PONG"
         return self.engine.handle(client, line)
+
+    def _set_kana(self, on):
+        """かな入力とローマ字入力を切り替える。入力中の文字は先に確定する。"""
+        e = self.engine
+        with e.lock:
+            if e.composing():
+                e.commit()
+                if e.client:
+                    e.push(e.client)
+        self.settings["kana_input"] = on
 
     def words(self, args):
         """ユーザー辞書の窓(macOS の入力メニュー・Linux の exner.dict_window)から。返事はどれも JSON。
@@ -163,11 +198,12 @@ class HeadlessDaemon:
             return {"auto": bool(self.settings["user_words_auto"]),
                     "items": [[r, w, v.get("added", ""), v.get("how", "auto")] for r, w, v in words.items()]}
         if cmd == "WORDS_ADD" and len(rest) == 2:
-            r, w = dictio.to_hiragana(rest[0].strip()), rest[1].strip()
-            if not r or not w:
+            w = rest[1].strip()
+            if not rest[0].strip() or not w:
                 return {"ok": False, "message": "読みと語を入れてください。"}
-            if not dictio.reading_ok(r):
-                return {"ok": False, "message": "読みはひらがなで入れてください。"}
+            r = dictio.to_reading(rest[0])
+            if not r:
+                return {"ok": False, "message": dictio.BAD_READING}
             words.add(r, w, "manual", n=2)
             return {"ok": True, "message": f"「{w}」を登録しました。"}
         if cmd == "WORDS_DEL" and rest and len(rest) % 2 == 0:

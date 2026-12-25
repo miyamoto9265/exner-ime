@@ -7,7 +7,7 @@ from tkinter import font as tkfont
 from tkinter import filedialog, ttk
 
 from . import APP_NAME, __version__, color_emoji, dictio, exner_lm, feedback, win32
-from .config import resource_path
+from .config import CANDIDATE_SIZES, SPACE_MODES, resource_path
 
 FONT = "Yu Gothic UI"
 EMOJI_FONT = "Segoe UI Emoji"  # Yu Gothic UI には絵文字が無く、□ になる(tkinter は白黒で描くので color_emoji で画像にする)
@@ -116,11 +116,14 @@ class CandidateWindow:
     W, ROW, PAD_TOP, PAD_BOTTOM, MARGIN, INSET, NUM_W, GAP, RIGHT = 104, 22, 4, 5, 2.5, 4, 14, 5, 5
     ZOOM = 1.15  # 窓全体の大きさ(上の数字は 1 倍のときの px)。1.0 は小さすぎ、1.35 は大きすぎた
 
-    def __init__(self, root, on_settings=None):
+    def __init__(self, root, on_settings=None, size=None):
         self.root = root
         self.on_settings = on_settings
+        # 設定の「候補ウィンドウの大きさ」の倍率を返す関数(標準 1.0)。ZOOM にさらに掛ける
+        self.size = size or (lambda: 1.0)
         self.base = root.winfo_fpixels("1i") / 96  # メインのモニターの拡大率
-        self.s = self.base * self.ZOOM  # 画面の拡大率 × 窓の大きさ。出すモニターに合わせて render で変える
+        # 画面の拡大率 × 窓の大きさ × 設定の倍率。出すモニターと設定に合わせて render で変える
+        self.s = self.base * self.ZOOM * self.size()
         self.win = tk.Toplevel(root, bg=LINE)
         self.hwnd = win32.make_floating(self.win, click_through=False)
         body = tk.Frame(self.win, bg="#ffffff")
@@ -140,6 +143,7 @@ class CandidateWindow:
             "emoji": (EMOJI_FONT, -self.px(13)),
             "num": (NUM_FONT, -self.px(11), "bold"),
             "small": (FONT, -self.px(8.5)),
+            "seg": (FONT, -self.px(10.4)),  # 文節の表示(前は 9pt 固定で、拡大率の違うモニターや設定の大きさに付いてこなかった)
         }
         self.images = {}  # 作った画像を覚えておく(大きさごと)
 
@@ -197,14 +201,23 @@ class CandidateWindow:
         else:
             x, top, h = win32.caret_rect()
 
+        # 入力中の文字があるモニターの作業領域と拡大率、設定の大きさに合わせる(マルチディスプレイ)
+        area, scale = win32.monitor_at(x, top + h)
+        if area is None:
+            area = (0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight())
+        s = (scale or self.base) * self.ZOOM * self.size()
+        if abs(s - self.s) > 1e-3:
+            self.set_scale(s)
+
         # 文節が複数あるときだけ、どの文節を選んでいるかを小さく出す
         if view["segs"]:
             while len(self.seg_labels) < len(view["segs"]):
-                self.seg_labels.append(tk.Label(self.segs, font=(FONT, 9), padx=3, pady=1, bd=0))
+                self.seg_labels.append(tk.Label(self.segs, padx=3, pady=1, bd=0))
             for i, lab in enumerate(self.seg_labels):
                 if i < len(view["segs"]):
                     text, focus = view["segs"][i]
-                    lab.config(text=text, bg=SELECT_BG if focus else "#ffffff", fg=INK if focus else SUBTLE)
+                    lab.config(text=text, font=self.fonts["seg"], bg=SELECT_BG if focus else "#ffffff",
+                              fg=INK if focus else SUBTLE)
                     lab.pack(side="left")
                 else:
                     lab.pack_forget()
@@ -212,13 +225,6 @@ class CandidateWindow:
         else:
             self.segs.pack_forget()
 
-        # 入力中の文字があるモニターの作業領域と拡大率に合わせる(マルチディスプレイ)
-        area, scale = win32.monitor_at(x, top + h)
-        if area is None:
-            area = (0, 0, self.root.winfo_screenwidth(), self.root.winfo_screenheight())
-        s = (scale or self.base) * self.ZOOM
-        if abs(s - self.s) > 1e-3:
-            self.set_scale(s)
         self.draw(view)
         self.win.update_idletasks()
         w, wh = self.win.winfo_reqwidth(), self.win.winfo_reqheight()
@@ -772,6 +778,28 @@ class SettingsWindow:
         self.click(tag, command)
         return w
 
+    def segmented(self, x, y, options, current, command, bg="#ffffff"):
+        """いくつかから 1 つを選ぶ横並びのボタン(高さ 28)。x, y は右上。options は (キー, 名前) の並び。
+        灰色の地に、選んでいるものだけ白い角丸(細い縁)。押すと command(キー)。"""
+        f = tkfont.Font(root=self.win, font=self.font(12.5))
+        widths = [max(44, f.measure(name) / self.s + 26) for _, name in options]
+        total, h = sum(widths) + 4, 28
+        x0 = x - total
+        self.rrect(x0, y, total, h, 8, self.NAV_BG, bg)
+        cx = x0 + 2
+        for (key, name), sw in zip(options, widths):
+            tag = f"sg{key}_{x}_{y}"
+            if key == current:
+                self.rrect(cx, y + 2, sw, h - 4, 6, "#ffffff", self.NAV_BG, self.CARD_LINE, tags=(tag,))
+            else:
+                self.c.create_rectangle(self.P(cx), self.P(y + 2), self.P(cx + sw), self.P(y + h - 2),
+                                        fill="", outline="", tags=(tag,))
+            self.text(cx + sw / 2, y + h / 2, name, 12.5, INK, key == current, anchor="center", tags=(tag,))
+            if key != current:
+                self.click(tag, lambda k=key: command(k))
+            cx += sw
+        return total
+
     def card(self, x, y, w, rows):
         """白いカード。rows は draw(x, y, w) -> 下端 の並び。下端を返す。"""
         first = len(self.c.find_all())
@@ -890,8 +918,31 @@ class SettingsWindow:
         y = self.card(x, y, w, [self.srow("AI で変換する", "文脈から同じ読みの言葉を選び分けます。",
                                           st["ai_enabled"], flip("ai_enabled")), model])
         y = self.label(x, y + 14, "入力")
+        def kana():
+            self.app.set_kana_input(not st["kana_input"])
+            self.draw()
+
+        def space(cx, cy, cw):
+            def pick(key):
+                self.app.set_setting("space_mode", key)
+                self.draw()
+            self.text(cx, cy + 14, "スペースの幅", 13.5, anchor="w")
+            self.segmented(cx + cw, cy, SPACE_MODES, st["space_mode"], pick)
+            return cy + 28
         y = self.card(x, y, w, [self.srow("ライブ変換", "打つそばから変換します。Enter で確定、Space で候補。",
-                                          st["live_conversion"], flip("live_conversion"))])
+                                          st["live_conversion"], flip("live_conversion")),
+                                self.srow("かな入力", "キーボードのかなの刻印どおりに打ちます（JIS 配列）。オフならローマ字入力。",
+                                          st["kana_input"], kana), space])
+        y = self.label(x, y + 14, "表示")
+
+        def cand_size(cx, cy, cw):
+            def pick(key):
+                self.app.set_setting("candidate_size", key)
+                self.draw()
+            self.text(cx, cy + 14, "候補ウィンドウの大きさ", 13.5, anchor="w")
+            self.segmented(cx + cw, cy, [(k, name) for k, name, _ in CANDIDATE_SIZES], st["candidate_size"], pick)
+            return cy + 28
+        y = self.card(x, y, w, [cand_size])
         y = self.label(x, y + 14, "学習")
 
         def learned(cx, cy, cw):
@@ -1152,8 +1203,9 @@ class SettingsWindow:
         r, w = self.value(er), self.value(ew)
         if not r or not w:
             return
-        if not all("ぁ" <= c <= "ゖ" or c == "ー" for c in r):
-            self.notify("読みはひらがなで入れてください。")
+        r = dictio.to_reading(r)
+        if not r:
+            self.notify(dictio.BAD_READING)
             return
         self.app.engine.user_words.add(r, w, "manual", n=2)  # 手で足した語は初めから先頭に出す
         self.draw()

@@ -112,6 +112,22 @@ class IBusEngineTest(unittest.TestCase):
         self.assertIn("PDF", got["commit"][0])
         self.assertEqual(got["preedit"][-1], ("", False))
 
+    def test_kana_input_uses_key_position(self):
+        """かな入力は IBus の keycode(evdev のキーの場所)で決める。文字にならない Shift+0 も を になる。"""
+        eng = self.im.ExnerIBusEngine()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        eng.core.settings.path = os.path.join(tmp.name, "settings.json")  # 本人の設定を書き換えない
+        eng.core.settings["ai_enabled"] = False
+        eng.core.settings["live_conversion"] = False
+        eng.core.settings["kana_input"] = True
+        self.addCleanup(eng.core.settings.__setitem__, "kana_input", False)  # core はほかのテストと共有
+        got = _capture(eng)
+        self.assertTrue(eng.do_process_key_event(IBus.KEY_t, 20, 0))  # t の場所 → か
+        self.assertTrue(eng.do_process_key_event(IBus.KEY_bracketleft, 26, 0))  # @ の場所 → 濁点
+        self.assertTrue(eng.do_process_key_event(IBus.KEY_VoidSymbol, 11, IBus.ModifierType.SHIFT_MASK))
+        self.assertEqual(got["preedit"][-1], ("がを", True))
+
 
 @unittest.skipUnless(HAS_IBUS, "PyGObject / IBus 1.0 がない環境")
 class IBusDaemonFrontendTest(unittest.TestCase):
@@ -176,6 +192,68 @@ class IBusDaemonFrontendTest(unittest.TestCase):
         self.assertTrue(self.daemon.settings["live_conversion"])
         eng.do_property_activate("exner.ai", IBus.PropState.UNCHECKED)
         self.assertFalse(self.daemon.settings["ai_enabled"])
+
+    def test_candidate_size_menu(self):
+        """入力メニューの「候補ウィンドウの大きさ」。選んだ大きさが常駐プロセスに届き、IBus のパネルの文字に掛かる。"""
+        from unittest import mock
+        eng = self.im.ExnerIBusEngine()
+        _capture(eng)
+        with mock.patch.object(self.im, "apply_panel_font") as apply:
+            eng.do_property_activate("exner.size.small", IBus.PropState.UNCHECKED)  # 外れた項目の知らせは無視
+            self.assertEqual(self.daemon.settings["candidate_size"], "medium")
+            apply.assert_not_called()
+            eng.do_property_activate("exner.size.xlarge", IBus.PropState.CHECKED)
+        self.assertEqual(self.daemon.settings["candidate_size"], "xlarge")
+        apply.assert_called_once_with(1.4)
+        self.assertEqual(eng.prop_sizes["xlarge"].get_state(), IBus.PropState.CHECKED)
+        self.assertEqual(eng.prop_sizes["medium"].get_state(), IBus.PropState.UNCHECKED)
+
+    def test_space_width_menu_and_keypad(self):
+        eng = self.im.ExnerIBusEngine()
+        got = _capture(eng)
+        self.addCleanup(self.daemon.settings.__setitem__, "space_mode", "auto")
+        self.assertEqual(self.daemon.settings["space_mode"], "auto")
+        eng.do_property_activate("exner.space.half", IBus.PropState.CHECKED)
+        self.assertFalse(eng.do_process_key_event(IBus.KEY_space, 57, 0))
+        eng.do_property_activate("exner.space.half", IBus.PropState.UNCHECKED)
+        eng.do_property_activate("exner.space.full", IBus.PropState.CHECKED)
+        self.assertEqual(self.daemon.settings["space_mode"], "full")
+        self.assertEqual(eng.prop_spaces["half"].get_state(), IBus.PropState.UNCHECKED)
+        self.assertTrue(eng.do_process_key_event(IBus.KEY_space, 57, 0))
+        self.assertEqual(got["commit"][-1], "\u3000")
+        num = IBus.ModifierType.MOD2_MASK  # NumLock
+        self.assertFalse(eng.do_process_key_event(IBus.KEY_KP_Subtract, 74, num))
+        eng.do_process_key_event(IBus.KEY_a, 30, 0)
+        for kv, code in ((IBus.KEY_KP_1, 79), (IBus.KEY_KP_Subtract, 74), (IBus.KEY_KP_Divide, 98)):
+            self.assertTrue(eng.do_process_key_event(kv, code, num))
+        self.assertEqual(got["preedit"][-1][0], "あ1-/")
+        eng.do_process_key_event(IBus.KEY_Escape, 1, 0)
+
+    def test_panel_font_is_restored(self):
+        """大きさを変える前の IBus の文字の設定を取っておき、標準に戻したら元に戻す(メモリの GSettings で)。"""
+        from gi.repository import Gio
+        src = Gio.SettingsSchemaSource.get_default()
+        if src is None or src.lookup(self.im.PANEL_SCHEMA, True) is None:
+            self.skipTest("IBus の設定のスキーマがない環境")
+        backend = Gio.memory_settings_backend_new()
+        gs = Gio.Settings.new_with_backend(self.im.PANEL_SCHEMA, backend)
+        gs.set_string("custom-font", "Noto Sans CJK JP 12")
+        gs.set_boolean("use-custom-font", True)
+        saved = os.path.join(self.tmp.name, "panel.json")
+        from unittest import mock
+        with mock.patch.object(Gio.Settings, "new", lambda schema: Gio.Settings.new_with_backend(schema, backend)):
+            self.assertTrue(self.im.apply_panel_font(1.2, saved))
+            self.assertEqual(gs.get_string("custom-font"), "Noto Sans CJK JP 14.4")
+            self.assertTrue(self.im.apply_panel_font(1.4, saved))  # 掛けるのは元の大きさに(重ねて掛けない)
+            self.assertEqual(gs.get_string("custom-font"), "Noto Sans CJK JP 16.8")
+            self.assertTrue(self.im.apply_panel_font(1.0, saved))
+            self.assertEqual(gs.get_string("custom-font"), "Noto Sans CJK JP 12")
+            self.assertTrue(gs.get_boolean("use-custom-font"))
+            self.assertFalse(os.path.exists(saved))
+
+    def test_split_font(self):
+        self.assertEqual(self.im.split_font("Noto Sans CJK JP Bold 11"), ("Noto Sans CJK JP Bold", 11.0))
+        self.assertEqual(self.im.split_font("Sans"), ("Sans", 11.0))
 
     def test_feedback_opens_browser_with_version_only(self):
         from unittest import mock

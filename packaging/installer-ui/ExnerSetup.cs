@@ -416,18 +416,18 @@ namespace ExnerSetup
             Canvas.SetLeft(ring, 158); Canvas.SetTop(ring, 44);
             face.Children.Add(ring);
             // 文字は Logo.png（3 倍の解像度で Inter 700 と Noto Sans JP 900 を組んだ絵）から切り出す。
-            // 「Exner」の右端と「日本語入力」の左端の隙間 12 の真ん中を窓の中心 x=220 に、下端を 209 にそろえる
+            // 「Exner」の右端と「日本語入力」の左端の隙間 8 の真ん中を窓の中心 x=220 に、下端を 209 にそろえる
             var logo = Theme.Png("Logo.png");
             var exner = Crop(logo, 155, 42, 234, 67);        // 下端 109 = 字の並びの線 108 + 1
-            var nihongo = Crop(logo, 406, 40, 362, 73);      // 下端 113 は並びの線 108 より 5 下
+            var nihongo = Crop(logo, 406, 40, 362, 73);      // 「日」の下端 111 を「Exner」の下端にそろえる（113 - 111 = 2）
             double exH = 29, exW = exH * 234 / 67;
-            double jaH = 21.8, jaW = jaH * 362 / 73, jaDrop = jaH * 5 / 73;
+            double jaH = 21.8, jaW = jaH * 362 / 73, jaDrop = jaH * 2 / 73;
             // 「Exner」はロゴのグラデ（135°）で塗る: 切り出した字を型（OpacityMask）にして、墨の箱いっぱいのグラデを抜く
             var exnerInk = new Rectangle { Width = exW, Height = exH, Fill = Theme.Gradient(), OpacityMask = new ImageBrush(exner) { Stretch = Stretch.Fill } };
             RenderOptions.SetBitmapScalingMode(exnerInk, BitmapScalingMode.HighQuality);
-            Canvas.SetLeft(exnerInk, 220 - 6 - exW); Canvas.SetTop(exnerInk, 209 - exH + exH / 67);
+            Canvas.SetLeft(exnerInk, 220 - 4 - exW); Canvas.SetTop(exnerInk, 209 - exH + exH / 67);
             face.Children.Add(exnerInk);
-            AddImage(face, nihongo, 220 + 6, 209 - jaH + jaDrop, jaW, jaH);
+            AddImage(face, nihongo, 220 + 4, 209 - jaH + jaDrop, jaW, jaH);
             installBtn = Theme.Pill("インストール", 222, 42, 14.5);
             installBtn.Click += delegate { Install(); };
             Canvas.SetLeft(installBtn, 109); Canvas.SetTop(installBtn, 231);
@@ -475,6 +475,8 @@ namespace ExnerSetup
             doneNote = Theme.Label("Win ＋ Space で入力方法を切り替えて、\n" + AppName + " を選んでください。", 11.5, Theme.Ink, FontWeights.Normal);
             doneNote.Margin = new Thickness(0, 8, 0, 0);
             doneNote.LineHeight = 18;
+            doneNote.TextWrapping = TextWrapping.Wrap;   // 長い文（再起動できなかった理由など）も途切れずに出す
+            doneNote.MaxWidth = 392;
             done.Children.Add(doneNote);
             doneBtn = Theme.Pill("はじめる");
             doneBtn.Margin = new Thickness(0, 16, 0, 0);
@@ -623,7 +625,7 @@ namespace ExnerSetup
             catch (Win32Exception ex)
             {
                 Fail(ex.NativeErrorCode == 1223
-                    ? "インストールには管理者の許可が必要です。もう一度「インストール」を押してください。"
+                    ? "管理者の許可が必要です。もう一度お試しください。"
                     : "インストーラーを起動できませんでした: " + ex.Message);
                 return;
             }
@@ -698,7 +700,7 @@ namespace ExnerSetup
         {
             restartMode = true;
             doneTitle.Text = "インストールが完了しました";
-            doneNote.Text = "タスクバーや入力方式の一覧の表示は、パソコンの再起動後に新しくなります。";
+            doneNote.Text = "パソコンを再起動すると新しいバージョンに切り替わります。";
             ((TextBlock)doneBtn.Content).Text = "今すぐ再起動";
             laterBtn.Visibility = Visibility.Visible;
         }

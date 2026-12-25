@@ -38,12 +38,30 @@ DEFAULTS = {
     "user_words_auto": True,
     # ライブ変換: Space を押さなくても、打つそばから漢字かな交じりに変換して見せる(Enter で確定、Space で候補)
     "live_conversion": False,
+    # かな入力: JIS キーボードのかなの刻印どおりに打つ(オフならローマ字入力)
+    "kana_input": False,
     # ライブ変換で、最後のキーからこれだけ待って変換する(ミリ秒)。遅い PC で打鍵中の変換を減らすなら大きく
     "live_delay_ms": 30,
     # 1 日 1 回、exner.jp に新しい版があるかを聞く(updater.py。送るものはそこに書いてある)
     "update_check": True,
     "update_checked_at": 0,
+    # 候補ウィンドウの大きさ(CANDIDATE_SIZES のキー)。文字・行の高さ・幅をまとめて何倍にするか
+    "candidate_size": "medium",
+    # 日本語入力がオンで、入力中でないときの Space で入る空白(SPACE_MODES のキー)。Shift+Space はその逆の幅。
+    # auto: 全角。ただし直前の文字が半角なら半角
+    "space_mode": "auto",
 }
+
+SPACE_MODES = (("auto", "自動"), ("full", "全角"), ("half", "半角"))
+
+# 候補ウィンドウの大きさの選択肢: (キー, 画面に出す名前, 標準に掛ける倍率)。
+# 標準(1.0)は今までの大きさ(Windows は幅 104・行 22 に 1.15 を掛けたもの、mac は文字 13.5pt)
+CANDIDATE_SIZES = (("small", "小", 0.85), ("medium", "標準", 1.0), ("large", "大", 1.2), ("xlarge", "特大", 1.4))
+
+
+def candidate_zoom(key):
+    """候補ウィンドウの大きさのキーを倍率にする。知らないキーは標準(1.0)。"""
+    return next((z for k, _, z in CANDIDATE_SIZES if k == key), 1.0)
 
 
 def resource_path(*parts):

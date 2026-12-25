@@ -9,6 +9,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "src"))
 
 from exner import posix_ipc  # noqa: E402
+from exner.userwords import UserWords  # noqa: E402
 
 
 def _req_ephemeral(sock_path, client_id, line):
@@ -32,6 +33,7 @@ class PosixIPCTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.sock_path = os.path.join(self.tmp.name, "exner-test.sock")
         self.daemon = posix_ipc.HeadlessDaemon(socket_path=self.sock_path)
+        self.daemon.engine.user_words = UserWords(os.path.join(self.tmp.name, "user_words.json"))
         # 本人の設定ファイルを読み書きしない(切り替えのテストが本物の設定を変えてしまう)
         from exner.config import DEFAULTS
         self.daemon.settings.path = os.path.join(self.tmp.name, "settings.json")
@@ -112,6 +114,49 @@ class PosixIPCTest(unittest.TestCase):
         info2 = json.loads(_req_ephemeral(self.sock_path, cid, "INFO"))
         self.assertTrue(info2["ai_enabled"])
         self.assertTrue(info2["live_conversion"])
+
+    def test_kana_input_toggle_and_key_position(self):
+        """かな入力: macOS の入力メニューの切り替えと、キーの場所(6 つ目の欄)でかなになること。"""
+        cid = "mac:kana"
+        self.assertFalse(json.loads(_req_ephemeral(self.sock_path, cid, "INFO"))["kana_input"])
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "TOGGLE_KANA"), "1")
+        self.assertTrue(json.loads(_req_ephemeral(self.sock_path, cid, "INFO"))["kana_input"])
+        r = _req_ephemeral(self.sock_path, cid, "KEY\t84\t0\t\tt\t84")  # t の場所 → か
+        self.assertEqual(r.split("\t")[2], "か")
+        r = _req_ephemeral(self.sock_path, cid, "KEY\t186\t0\t\t[\t192")  # @ の場所 → 濁点
+        self.assertEqual(r.split("\t")[2], "が")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_KANA\t0"), "OK")
+        self.assertFalse(self.daemon.settings["kana_input"])
+
+    def test_space_width_and_symbol_word(self):
+        cid = "mac:space"
+        self.assertEqual(json.loads(_req_ephemeral(self.sock_path, cid, "INFO"))["space_mode"], "auto")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_SPACE\twide"), "NG")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_SPACE\tfull"), "OK")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "KEY\t32\t0\t\t"), "1\t\u3000\t")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_SPACE\thalf"), "OK")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "KEY\t32\t0\t\t"), "0\t\t")
+        self.assertTrue(json.loads(_req_ephemeral(self.sock_path, cid, "WORDS_ADD\t()\t（）"))["ok"])
+        self.assertEqual(self.daemon.engine.user_words.lookup("（）"), [("（）", 2)])  # 打って入る形で登録する
+        self.assertFalse(json.loads(_req_ephemeral(self.sock_path, cid, "WORDS_ADD\tabc\tABC"))["ok"])
+
+    def test_candidate_size(self):
+        """mac・Linux の入力メニューの「候補ウィンドウの大きさ」。VIEW の zoom に倍率が乗る。"""
+        cid = "mac:size"
+        self.assertEqual(json.loads(_req_ephemeral(self.sock_path, cid, "INFO"))["candidate_size"], "medium")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_CAND_SIZE\tlarge"), "OK")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_CAND_SIZE\thuge"), "NG")  # 知らない大きさは受けない
+        self.assertEqual(json.loads(_req_ephemeral(self.sock_path, cid, "INFO"))["candidate_size"], "large")
+        self.assertEqual(json.loads(_req_ephemeral(self.sock_path, cid, "VIEW")), None)  # 候補が無ければ null のまま
+        for ch in "kyou":
+            _req_ephemeral(self.sock_path, cid, f"KEY\t{ord(ch.upper())}\t0\t\t{ch}")
+        _req_ephemeral(self.sock_path, cid, "KEY\t32\t0\t\t")  # Space
+        deadline = time.monotonic() + 2.0
+        while _req_ephemeral(self.sock_path, cid, "PENDING") == "1" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        view = json.loads(_req_ephemeral(self.sock_path, cid, "VIEW"))
+        self.assertTrue(view["cands"])
+        self.assertAlmostEqual(view["zoom"], 1.2)
 
     def test_user_dictionary_commands(self):
         """ユーザー辞書の窓(macOS の入力メニュー・Linux の dict_window)が使う WORDS_* 命令。"""

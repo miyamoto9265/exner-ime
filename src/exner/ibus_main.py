@@ -18,7 +18,8 @@ gi.require_version("IBus", "1.0")
 from gi.repository import GLib, IBus  # noqa: E402
 
 from exner import APP_NAME, __version__  # noqa: E402
-from exner.config import LOCAL, setup_logging  # noqa: E402
+from exner.config import CANDIDATE_SIZES, LOCAL, SPACE_MODES, candidate_zoom, setup_logging  # noqa: E402
+from exner.kana_input import EVDEV_TO_VK  # noqa: E402
 
 # Engine と同じ値(tests/test_ibus_engine.py で一致を確かめる)。
 # 変換部(MeCab・onnxruntime など)を読み込まずに済むよう、ここに写しておく。
@@ -33,6 +34,8 @@ PAGE_SIZE = 9
 SOCKET_PATH = os.environ.get("EXNER_SOCKET") or os.path.join(LOCAL, "exner.sock")
 POLL_MS = 35          # 変換待ちのあいだ常駐プロセスに様子を聞く間隔
 POLL_MAX = 60         # 聞く回数の上限(約 2 秒)
+PANEL_SCHEMA = "org.freedesktop.ibus.panel"
+PANEL_SAVED = os.path.join(LOCAL, "ibus-panel-font.json")  # 大きさを変える前の IBus の文字の設定(標準に戻すときに使う)
 
 
 def escape(s):
@@ -81,6 +84,14 @@ _KEYVAL_TO_VK = {
 }
 
 
+# テンキー(NumLock がオンのとき) → 仮想キー
+_KEYPAD_TO_VK = {getattr(IBus, f"KEY_KP_{i}"): 0x60 + i for i in range(10)}
+_KEYPAD_TO_VK.update({
+    IBus.KEY_KP_Multiply: 0x6A, IBus.KEY_KP_Add: 0x6B, IBus.KEY_KP_Separator: 0x6C, IBus.KEY_KP_Subtract: 0x6D,
+    IBus.KEY_KP_Decimal: 0x6E, IBus.KEY_KP_Divide: 0x6F, IBus.KEY_KP_Equal: 0x92,
+})
+
+
 def _map_key(keyval, state):
     """IBus の (keyval, state) を Engine 用の (vk, mods, ch) に変換する。"""
     mods = 0
@@ -101,6 +112,9 @@ def _map_key(keyval, state):
 
     if keyval in _KEYVAL_TO_VK:
         return _KEYVAL_TO_VK[keyval], mods, ""
+
+    if keyval in _KEYPAD_TO_VK:  # テンキー: 入力中でなければアプリに渡し、入力中は半角のまま足す(engine)
+        return _KEYPAD_TO_VK[keyval], mods, ""
 
     raw = IBus.keyval_to_unicode(keyval)
     cp = ord(raw) if isinstance(raw, str) and len(raw) == 1 else (raw if isinstance(raw, int) else 0)
@@ -149,12 +163,24 @@ class LocalCore:
             return json.dumps(self.engine.view(), ensure_ascii=False)
         if line == "INFO":
             return json.dumps({"ai_enabled": bool(self.settings["ai_enabled"]),
-                               "live_conversion": bool(self.settings["live_conversion"])})
+                               "live_conversion": bool(self.settings["live_conversion"]),
+                               "kana_input": bool(self.settings["kana_input"]),
+                               "candidate_size": self.settings["candidate_size"],
+                               "space_mode": self.settings["space_mode"]})
+        if line.startswith("SET_SPACE\t"):
+            self.settings["space_mode"] = line.split("\t", 1)[1]
+            return "OK"
+        if line.startswith("SET_CAND_SIZE\t"):
+            self.settings["candidate_size"] = line.split("\t", 1)[1]
+            return "OK"
         if line in ("SET_AI\t1", "SET_AI\t0"):
             self.settings["ai_enabled"] = line.endswith("1")
             return "OK"
         if line in ("SET_LIVE\t1", "SET_LIVE\t0"):
             self.settings["live_conversion"] = line.endswith("1")
+            return "OK"
+        if line in ("SET_KANA\t1", "SET_KANA\t0"):
+            self.settings["kana_input"] = line.endswith("1")
             return "OK"
         if line == "PENDING":
             return "0"
@@ -243,6 +269,69 @@ def feedback_url():
     return f"{FEEDBACK_URL}?v={__version__}&os=linux"
 
 
+def split_font(desc):
+    """Pango の書体の指定("Noto Sans CJK JP Bold 11")を (名前, 大きさ) に分ける。大きさが無ければ 11。"""
+    name, _, size = desc.strip().rpartition(" ")
+    try:
+        return name or "Sans", float(size)
+    except ValueError:
+        return desc.strip() or "Sans", 11.0
+
+
+def apply_panel_font(zoom, saved_path=PANEL_SAVED):
+    """IBus の候補の窓の文字を zoom 倍にする。Linux の候補の窓は IBus のパネルが描くので、Exner からは
+    パネルの「独自のフォント」(org.freedesktop.ibus.panel の use-custom-font・custom-font、ibus-setup の
+    「カスタムフォントを使う」と同じ)を書き換えるしかない。これは IBus 全体の設定なので、変える前の値を
+    saved_path に取っておき、標準(1.0)に戻したら元に戻す。GNOME Shell の候補の窓はこの設定を読まない
+    (GNOME の方針。大きくするには GNOME の「大きな文字」)。設定を書けたら True。"""
+    try:
+        from gi.repository import Gio
+    except ImportError:
+        return False
+    src = Gio.SettingsSchemaSource.get_default()
+    if src is None or src.lookup(PANEL_SCHEMA, True) is None:
+        return False
+    gs = Gio.Settings.new(PANEL_SCHEMA)
+    try:
+        with open(saved_path, encoding="utf-8") as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        saved = None
+    if abs(zoom - 1.0) < 1e-6:
+        if saved:
+            gs.set_boolean("use-custom-font", bool(saved.get("use")))
+            gs.set_string("custom-font", str(saved.get("font") or "Sans 10"))
+            Gio.Settings.sync()
+            try:
+                os.remove(saved_path)
+            except OSError:
+                pass
+        return True
+    if not saved:
+        saved = {"use": gs.get_boolean("use-custom-font"), "font": gs.get_string("custom-font")}
+        os.makedirs(os.path.dirname(saved_path), exist_ok=True)
+        with open(saved_path, "w", encoding="utf-8") as f:
+            json.dump(saved, f, ensure_ascii=False)
+    base = saved["font"] if saved.get("use") else system_font() or saved["font"]
+    name, size = split_font(base)
+    gs.set_string("custom-font", f"{name} {round(size * zoom, 1):g}")
+    gs.set_boolean("use-custom-font", True)
+    Gio.Settings.sync()
+    return True
+
+
+def system_font():
+    """デスクトップの文字の書体(GNOME 系の org.gnome.desktop.interface font-name)。わからなければ None。"""
+    try:
+        from gi.repository import Gio
+        src = Gio.SettingsSchemaSource.get_default()
+        if src is not None and src.lookup("org.gnome.desktop.interface", True) is not None:
+            return Gio.Settings.new("org.gnome.desktop.interface").get_string("font-name") or None
+    except Exception:  # noqa: BLE001 — 書体が分からないだけなので、IBus の設定の値を使う
+        pass
+    return None
+
+
 def update_label(st):
     """入力メニューの更新の項目の文。状態の一言があれば後ろに添える。"""
     if st.get("version"):
@@ -325,6 +414,49 @@ class ExnerIBusEngine(IBus.Engine):
             True, True,
             IBus.PropState.CHECKED if info.get("live_conversion") else IBus.PropState.UNCHECKED, None,
         )
+        self.prop_kana = IBus.Property.new(
+            "exner.kana", IBus.PropType.TOGGLE,
+            IBus.Text.new_from_string("かな入力"), None,
+            IBus.Text.new_from_string("キーボードのかなの刻印どおりに打つ（JIS 配列）。オフならローマ字入力"),
+            True, True,
+            IBus.PropState.CHECKED if info.get("kana_input") else IBus.PropState.UNCHECKED, None,
+        )
+        # 候補ウィンドウの大きさ: 小・標準・大・特大の中から 1 つ(ラジオ)
+        size = info.get("candidate_size", "medium")
+        self.size_props = IBus.PropList()
+        self.prop_sizes = {}
+        for key, name, _ in CANDIDATE_SIZES:
+            p = IBus.Property.new(
+                "exner.size." + key, IBus.PropType.RADIO,
+                IBus.Text.new_from_string(name), None, IBus.Text.new_from_string(name), True, True,
+                IBus.PropState.CHECKED if key == size else IBus.PropState.UNCHECKED, None,
+            )
+            self.prop_sizes[key] = p
+            self.size_props.append(p)
+        self.prop_size = IBus.Property.new(
+            "exner.size", IBus.PropType.MENU,
+            IBus.Text.new_from_string("候補ウィンドウの大きさ"), None,
+            IBus.Text.new_from_string("IBus の候補の窓の文字の大きさ(GNOME では変わりません)"),
+            True, True, IBus.PropState.UNCHECKED, self.size_props,
+        )
+        # スペースの幅: 自動・全角・半角(ラジオ)
+        width = info.get("space_mode", "auto")
+        self.space_props = IBus.PropList()
+        self.prop_spaces = {}
+        for key, name in SPACE_MODES:
+            p = IBus.Property.new(
+                "exner.space." + key, IBus.PropType.RADIO,
+                IBus.Text.new_from_string(name), None, IBus.Text.new_from_string(name), True, True,
+                IBus.PropState.CHECKED if key == width else IBus.PropState.UNCHECKED, None,
+            )
+            self.prop_spaces[key] = p
+            self.space_props.append(p)
+        self.prop_space = IBus.Property.new(
+            "exner.space", IBus.PropType.MENU,
+            IBus.Text.new_from_string("スペースの幅"), None,
+            IBus.Text.new_from_string("文字を入力していないときの Space。Shift を押すと逆の幅"),
+            True, True, IBus.PropState.UNCHECKED, self.space_props,
+        )
         self.prop_dict = IBus.Property.new(
             "exner.dict", IBus.PropType.NORMAL,
             IBus.Text.new_from_string("ユーザー辞書…"), None,
@@ -353,6 +485,9 @@ class ExnerIBusEngine(IBus.Engine):
         )
         self.props.append(self.prop_ai)
         self.props.append(self.prop_live)
+        self.props.append(self.prop_kana)
+        self.props.append(self.prop_space)
+        self.props.append(self.prop_size)
         self.props.append(self.prop_dict)
         self.props.append(self.prop_feedback)
         self.props.append(self.prop_update)
@@ -389,8 +524,17 @@ class ExnerIBusEngine(IBus.Engine):
         self.prop_ai.set_state(IBus.PropState.CHECKED if info.get("ai_enabled", True) else IBus.PropState.UNCHECKED)
         self.prop_live.set_state(IBus.PropState.CHECKED if info.get("live_conversion") else IBus.PropState.UNCHECKED)
         self.update_property(self.prop_ai)
+        self.prop_kana.set_state(IBus.PropState.CHECKED if info.get("kana_input") else IBus.PropState.UNCHECKED)
         self.update_property(self.prop_live)
+        self.update_property(self.prop_kana)
+        self._refresh_radio(self.prop_sizes, info.get("candidate_size", "medium"))
+        self._refresh_radio(self.prop_spaces, info.get("space_mode", "auto"))
         self._refresh_update()
+
+    def _refresh_radio(self, props, chosen):
+        for key, p in props.items():
+            p.set_state(IBus.PropState.CHECKED if key == chosen else IBus.PropState.UNCHECKED)
+            self.update_property(p)
 
     def do_enable(self):
         self.register_properties(self.props)
@@ -408,6 +552,25 @@ class ExnerIBusEngine(IBus.Engine):
             self._ask(f"SET_AI\t{on}")
         elif prop_name == "exner.live":
             self._ask(f"SET_LIVE\t{on}")
+        elif prop_name == "exner.kana":
+            self._ask(f"SET_KANA\t{on}")
+        elif prop_name.startswith("exner.size."):
+            key = prop_name[len("exner.size."):]
+            if prop_state != IBus.PropState.CHECKED:
+                return  # ラジオは外れた項目にも知らせが来る。選ばれた項目だけを見る
+            self._ask(f"SET_CAND_SIZE\t{key}")
+            try:
+                apply_panel_font(candidate_zoom(key))
+            except Exception:  # noqa: BLE001 — 文字の大きさが変わらないだけで、入力は続けられる
+                log.exception("panel font")
+            self._refresh_radio(self.prop_sizes, key)
+            return
+        elif prop_name.startswith("exner.space."):
+            if prop_state == IBus.PropState.CHECKED:
+                key = prop_name[len("exner.space."):]
+                self._ask(f"SET_SPACE\t{key}")
+                self._refresh_radio(self.prop_spaces, key)
+            return
         elif prop_name == "exner.dict":
             open_dictionary(self.daemon_launcher)
             return
@@ -459,10 +622,14 @@ class ExnerIBusEngine(IBus.Engine):
         if self.password or state & IBus.ModifierType.RELEASE_MASK:
             return False
         vk, mods, ch = _map_key(keyval, state)
+        # キーの場所(JIS 配列の VK)。かな入力はこれで決める(Shift+0 のように文字にならないキーもある)
+        pos = EVDEV_TO_VK.get(keycode) if vk not in _KEYVAL_TO_VK.values() else None
         if vk == 0 and not ch:
-            return False
+            if pos is None:
+                return False
+            vk = pos
         doc = escape(self._surrounding_context())
-        resp = self.core.request(self.client_id, f"KEY\t{vk}\t{mods}\t{doc}\t{escape(ch)}")
+        resp = self.core.request(self.client_id, f"KEY\t{vk}\t{mods}\t{doc}\t{escape(ch)}\t{pos or ''}")
         if resp is None:  # 常駐プロセスが動かない: キーはアプリにそのまま渡す
             return False
         if vk == 0x10:
