@@ -1856,21 +1856,50 @@ class KeysAndSymbolsTest(unittest.TestCase):
     def romaji(self):
         self.e.settings["kana_input"] = False
 
-    def test_space_width_default_is_full(self):
-        self.assertEqual(DEFAULTS["space_width"], "full")
-        self.assertTrue(self.app.key(0x20))
-        self.assertEqual(self.app.doc, "\u3000")
-        self.assertFalse(self.app.key(0x20, engine_mod.SHIFT))
+    def press_space(self, before, mods=0, test=True):
+        """before の後ろで Space を押した後の文章(前の確定の影響を受けないよう、別の入力欄に移ってから)。"""
+        self.e.handle("1:1", "FOCUS")
+        self.app.doc = before
+        if test:
+            got = self.app.key(0x20, mods)
+        else:  # Mac・Linux は KEY だけを送る
+            r = self.e.handle("1:1", f"KEY\t32\t{mods}\t{engine_mod.escape(before)}").split("\t")
+            got = r[0] == "1"
+            self.app.doc += r[1]
+        return self.app.doc[len(before):] if got else "app"
+
+    def test_space_auto(self):
+        self.assertEqual(DEFAULTS["space_mode"], "auto")
+        for before, plain, shifted in (("", "\u3000", " "), ("日本", "\u3000", " "), ("です。", "\u3000", " "),
+                                       ("PDF", " ", "\u3000"), ("2026", " ", "\u3000"), ("a ", " ", "\u3000"),
+                                       ("ｱ", " ", "\u3000"), ("ＡＢ", "\u3000", " "), ("あ\u3000", "\u3000", " "),
+                                       ("abc\n", "\u3000", " ")):
+            self.assertEqual(self.press_space(before), plain, before)
+            self.assertEqual(self.press_space(before, engine_mod.SHIFT), shifted, before)
+            # KEY だけのときは、半角はアプリに入れてもらう
+            self.assertEqual(self.press_space(before, test=False), "app" if plain == " " else plain, before)
+
+    def test_space_auto_after_commit(self):
+        """確定した直後は、アプリの知らせる文章が古くても、入れた文字に合わせる。"""
+        self.romaji()
+        for c in "PDF":
+            self.app.key(ord(c), engine_mod.SHIFT)
+        self.app.key(0x0D)
+        self.assertEqual(self.app.doc, "PDF")
+        self.assertEqual(self.e.handle("1:1", "KEY\t32\t0\tです"), "0\t\t")  # 古い文章
+        self.assertEqual(self.e.handle("1:1", "KEY\t32\t0\t"), "0\t\t")  # 半角の空白の後ろも半角
+        self.e.handle("1:1", "KEY\t37\t0\tです")  # ← で動いたら、アプリの知らせる文章を見る
+        self.assertEqual(self.e.handle("1:1", "KEY\t32\t0\tです").split("\t")[1], "\u3000")
 
     def test_space_width(self):
         for kana in (False, True):
             self.e.settings["kana_input"] = kana
-            self.e.settings["space_width"] = "half"
+            self.e.settings["space_mode"] = "half"
             self.assertFalse(self.app.key(0x20))  # 半角はアプリに渡す
             self.app.doc = ""
             self.assertTrue(self.app.key(0x20, engine_mod.SHIFT))
             self.assertEqual((self.app.doc, self.app.comp), ("\u3000", ""))
-            self.e.settings["space_width"] = "full"
+            self.e.settings["space_mode"] = "full"
             self.app.doc = ""
             self.assertTrue(self.app.key(0x20))
             self.assertEqual((self.app.doc, self.app.comp), ("\u3000", ""))
@@ -1882,7 +1911,7 @@ class KeysAndSymbolsTest(unittest.TestCase):
 
     def test_space_still_converts(self):
         self.romaji()
-        self.e.settings["space_width"] = "full"
+        self.e.settings["space_mode"] = "full"
         self.app.type("tesuto")
         self.app.key(0x20)
         self.app.wait()

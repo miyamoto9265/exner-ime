@@ -7,7 +7,7 @@ from tkinter import font as tkfont
 from tkinter import filedialog, ttk
 
 from . import APP_NAME, __version__, color_emoji, dictio, exner_lm, feedback, win32
-from .config import CANDIDATE_SIZES, SPACE_WIDTHS, resource_path
+from .config import CANDIDATE_SIZES, SPACE_MODES, resource_path
 
 FONT = "Yu Gothic UI"
 EMOJI_FONT = "Segoe UI Emoji"  # Yu Gothic UI には絵文字が無く、□ になる(tkinter は白黒で描くので color_emoji で画像にする)
@@ -924,10 +924,10 @@ class SettingsWindow:
 
         def space(cx, cy, cw):
             def pick(key):
-                self.app.set_setting("space_width", key)
+                self.app.set_setting("space_mode", key)
                 self.draw()
             self.text(cx, cy + 14, "スペースの幅", 13.5, anchor="w")
-            self.segmented(cx + cw, cy, SPACE_WIDTHS, st["space_width"], pick)
+            self.segmented(cx + cw, cy, SPACE_MODES, st["space_mode"], pick)
             return cy + 28
         y = self.card(x, y, w, [self.srow("ライブ変換", "打つそばから変換します。Enter で確定、Space で候補。",
                                           st["live_conversion"], flip("live_conversion")),

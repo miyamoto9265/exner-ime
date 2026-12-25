@@ -12,6 +12,7 @@ import os
 import sys
 import threading
 import time
+import unicodedata
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 
@@ -52,6 +53,14 @@ def fkey_forms(vk, reading, raw):
 NUMPAD = {**{0x60 + i: str(i) for i in range(10)},
           0x6A: "*", 0x6B: "+", 0x6C: ",", 0x6D: "-", 0x6E: ".", 0x6F: "/", 0x92: "="}
 FULL_SPACE = "\u3000"
+TAIL_FRESH = 2.0  # 秒。確定してからこの間は、アプリの知らせる文章より自分が入れた文字を信じる
+
+
+def is_half(c):
+    """半角の文字か(英数字・記号・空白・半角カナ)。改行などは含めない。"""
+    return bool(c) and c.isprintable() and unicodedata.east_asian_width(c) in ("Na", "H")
+
+
 VK_OEM_3 = 0xC0
 VK_SHIFTS = {0x10, 0xA0, 0xA1}  # Shift(左右を分けて届くこともある)
 VK_HANKAKU = {0x19, 0xF3, 0xF4}  # 半角/全角キー(キーボードや状態で届くコードが違う)
@@ -249,6 +258,9 @@ class Engine:
         self.learned = raw if isinstance(raw, dict) else {}
         self.forced = {r: dict(cs) for r, cs in force.items() if isinstance(cs, dict)} if isinstance(force, dict) else {}
         self.user_words = UserWords(USER_WORDS_PATH)
+        # Space の幅を直前の文字に合わせるため: 最後に自分が入れた文字 (文字, 時刻)、アプリの知らせたカーソルの前の文章、
+        # いまの Space を TEST で受け取ると答えたか
+        self.tail, self.before, self.space_tested = None, "", False
         self.assembler = Assembler(self.on_assembled, on_pieces=self.forget_pieces,
                                    on_replaced=self.drop_early)
         self.commit_info = {}  # client → 最後の確定 {"text", "kind", "segs", "t"}(組み立ての検出用)
@@ -302,7 +314,10 @@ class Engine:
                 vk, mods = int(parts[1]), int(parts[2])
                 ch = unescape(parts[3]) if len(parts) > 3 else None
                 want = self.wants(vk, mods, ch)
+                if vk == VK_SPACE:
+                    self.space_tested = want
                 if not want and not self.composing():
+                    self.forget_tail(vk)
                     self.note_after(client, vk, mods)
                     self.last_test = (client, vk, mods, time.monotonic())
                 return "1" if want else "0"
@@ -312,15 +327,17 @@ class Engine:
                 if client != self.client:  # 別のアプリ・入力欄から来た: 前の入力は打ち切る
                     self.end_trace("abandon", "")
                     self.reset()
-                    self.client, self.context = client, ""
+                    self.client, self.context, self.tail = client, "", None
                 doc = unescape(parts[3]) if len(parts) > 3 else None
                 ch = unescape(parts[4]) if len(parts) > 4 else None
                 if not self.composing() and doc:
                     self.context = doc[-CONTEXT_CHARS:]  # 文書の実際の文章
+                self.before = doc or ""
                 vk, mods = int(parts[1]), int(parts[2])
                 # macOS・Linux はキーの場所を JIS 配列の VK にして 6 つ目に付けて送る(かな入力で使う)
                 self.key_pos = int(parts[5]) if len(parts) > 5 and parts[5].isdigit() else None
                 if not self.composing() and not self.wants(vk, mods, ch):
+                    self.forget_tail(vk)
                     # アプリにそのまま渡すキー。TEST を通らずに KEY だけ来るアプリ(Chrome など)があるので
                     # ここでも数える。直前の TEST で数えた同じキーは数えない
                     if not (lt and lt[:3] == (client, vk, mods) and time.monotonic() - lt[3] < 1.0):
@@ -329,6 +346,7 @@ class Engine:
                     self.start_trace(client, doc)
                 eat = self.on_key(vk, mods, ch)
                 self.after_key(client, vk, mods)
+                self.space_tested = False
                 return self.state(eat)
             if cmd == "MODE":  # 日本語入力がオンか(入力方式が Windows のタスクバーの「あ/A」に知らせる)
                 return "1" if self.enabled else "0"
@@ -350,6 +368,7 @@ class Engine:
                     self.assembler.finish(client)
                 if cmd == "FOCUS":
                     self.shift_seen = False
+                    self.tail = None
                 if client == self.client:
                     self.end_trace("abandon", "")
                     self.reset()  # 入力中だった文字はアプリにそのまま残る
@@ -361,8 +380,15 @@ class Engine:
 
     def state(self, eat):
         commit, self.pending_commit = self.pending_commit, ""
+        if commit:
+            self.tail = (commit[-1], time.monotonic())
         self.on_change("view")
         return f"{1 if eat else 0}\t{escape(commit)}\t{escape(self.display_text())}"
+
+    def forget_tail(self, vk):
+        """アプリに渡すキー(矢印・BackSpace・Enter など)で、カーソルの前の文字が変わりうる。"""
+        if vk not in VK_SHIFTS:
+            self.tail = None
 
     def display_text(self):
         if self.kana_view is not None:
@@ -454,8 +480,9 @@ class Engine:
             return False
         if vk == VK_F9:
             return True
-        if vk == VK_SPACE:  # 全角の空白だけこちらで入れる。半角はアプリに任せる(Space を操作に使うアプリもある)
-            return (self.settings["space_width"] == "full") != bool(mods & SHIFT)
+        if vk == VK_SPACE:  # 半角と決まっていればアプリに任せる。自動は直前の文字を見る KEY で決めるので、ひとまず受け取る
+            mode = self.settings["space_mode"]
+            return mode == "auto" or (mode == "full") != bool(mods & SHIFT)
         if vk in NUMPAD or self.literal(vk, mods, explicit_ch):
             return False
         ch = self.typed(vk, mods, explicit_ch)
@@ -473,8 +500,12 @@ class Engine:
             self.on_change("mode")
             return True
         if vk == VK_SPACE and not self.composing():
-            self.pending_commit = FULL_SPACE
-            self.context = (self.context + FULL_SPACE)[-CONTEXT_CHARS:]
+            space = self.space(mods)
+            if space == " " and not self.space_tested:
+                self.tail = (space, time.monotonic())
+                return False  # 半角はアプリに入れてもらう。TEST で受け取ると答えたとき(Windows)だけ、こちらで入れる
+            self.pending_commit = space
+            self.context = (self.context + space)[-CONTEXT_CHARS:]
             return True
         lit = self.literal(vk, mods, explicit_ch)
         if mods & (CTRL | ALT | WIN) and not lit:
@@ -605,6 +636,19 @@ class Engine:
                 self.commit()  # 変換中に次の文字を打ったら確定して続ける
                 self.type_char(ch)
                 self.schedule_prefetch()
+
+    def space(self, mods):
+        """入力中でないときの Space で入れる空白。自動のときは直前の文字の幅に合わせ、分からなければ全角。Shift は逆の幅。"""
+        mode = self.settings["space_mode"]
+        full = mode == "full" or mode == "auto" and not is_half(self.char_before())
+        return FULL_SPACE if full != bool(mods & SHIFT) else " "
+
+    def char_before(self):
+        """カーソルの直前の文字。分からなければ空。確定した直後は、アプリの知らせる文章がまだ古いことがあるので、
+        自分が入れた文字を使う。"""
+        if self.tail and (not self.before or time.monotonic() - self.tail[1] < TAIL_FRESH):
+            return self.tail[0]
+        return self.before[-1:]
 
     def pick_number(self, n):
         """変換中に数字で候補を選ぶ(いま見えているページの n 番目)。その番号の候補が無ければ False。"""

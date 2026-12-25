@@ -18,7 +18,7 @@ gi.require_version("IBus", "1.0")
 from gi.repository import GLib, IBus  # noqa: E402
 
 from exner import APP_NAME, __version__  # noqa: E402
-from exner.config import CANDIDATE_SIZES, LOCAL, SPACE_WIDTHS, candidate_zoom, setup_logging  # noqa: E402
+from exner.config import CANDIDATE_SIZES, LOCAL, SPACE_MODES, candidate_zoom, setup_logging  # noqa: E402
 from exner.kana_input import EVDEV_TO_VK  # noqa: E402
 
 # Engine と同じ値(tests/test_ibus_engine.py で一致を確かめる)。
@@ -166,9 +166,9 @@ class LocalCore:
                                "live_conversion": bool(self.settings["live_conversion"]),
                                "kana_input": bool(self.settings["kana_input"]),
                                "candidate_size": self.settings["candidate_size"],
-                               "space_width": self.settings["space_width"]})
+                               "space_mode": self.settings["space_mode"]})
         if line.startswith("SET_SPACE\t"):
-            self.settings["space_width"] = line.split("\t", 1)[1]
+            self.settings["space_mode"] = line.split("\t", 1)[1]
             return "OK"
         if line.startswith("SET_CAND_SIZE\t"):
             self.settings["candidate_size"] = line.split("\t", 1)[1]
@@ -439,11 +439,11 @@ class ExnerIBusEngine(IBus.Engine):
             IBus.Text.new_from_string("IBus の候補の窓の文字の大きさ(GNOME では変わりません)"),
             True, True, IBus.PropState.UNCHECKED, self.size_props,
         )
-        # スペースの幅: 全角・半角(ラジオ)
-        width = info.get("space_width", "full")
+        # スペースの幅: 自動・全角・半角(ラジオ)
+        width = info.get("space_mode", "auto")
         self.space_props = IBus.PropList()
         self.prop_spaces = {}
-        for key, name in SPACE_WIDTHS:
+        for key, name in SPACE_MODES:
             p = IBus.Property.new(
                 "exner.space." + key, IBus.PropType.RADIO,
                 IBus.Text.new_from_string(name), None, IBus.Text.new_from_string(name), True, True,
@@ -528,7 +528,7 @@ class ExnerIBusEngine(IBus.Engine):
         self.update_property(self.prop_live)
         self.update_property(self.prop_kana)
         self._refresh_radio(self.prop_sizes, info.get("candidate_size", "medium"))
-        self._refresh_radio(self.prop_spaces, info.get("space_width", "full"))
+        self._refresh_radio(self.prop_spaces, info.get("space_mode", "auto"))
         self._refresh_update()
 
     def _refresh_radio(self, props, chosen):

@@ -47,11 +47,12 @@ DEFAULTS = {
     "update_checked_at": 0,
     # 候補ウィンドウの大きさ(CANDIDATE_SIZES のキー)。文字・行の高さ・幅をまとめて何倍にするか
     "candidate_size": "medium",
-    # 日本語入力がオンで、入力中でないときの Space で入る空白(SPACE_WIDTHS のキー)。Shift+Space はその逆の幅
-    "space_width": "full",
+    # 日本語入力がオンで、入力中でないときの Space で入る空白(SPACE_MODES のキー)。Shift+Space はその逆の幅。
+    # auto: 全角。ただし直前の文字が半角なら半角
+    "space_mode": "auto",
 }
 
-SPACE_WIDTHS = (("full", "全角"), ("half", "半角"))
+SPACE_MODES = (("auto", "自動"), ("full", "全角"), ("half", "半角"))
 
 # 候補ウィンドウの大きさの選択肢: (キー, 画面に出す名前, 標準に掛ける倍率)。
 # 標準(1.0)は今までの大きさ(Windows は幅 104・行 22 に 1.15 を掛けたもの、mac は文字 13.5pt)

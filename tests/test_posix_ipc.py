@@ -130,7 +130,7 @@ class PosixIPCTest(unittest.TestCase):
 
     def test_space_width_and_symbol_word(self):
         cid = "mac:space"
-        self.assertEqual(json.loads(_req_ephemeral(self.sock_path, cid, "INFO"))["space_width"], "full")
+        self.assertEqual(json.loads(_req_ephemeral(self.sock_path, cid, "INFO"))["space_mode"], "auto")
         self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_SPACE\twide"), "NG")
         self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_SPACE\tfull"), "OK")
         self.assertEqual(_req_ephemeral(self.sock_path, cid, "KEY\t32\t0\t\t"), "1\t\u3000\t")

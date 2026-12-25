@@ -12,7 +12,7 @@ import threading
 import time
 
 from . import dictio, exner_lm, local_lm, posix_update
-from .config import CANDIDATE_SIZES, LOCAL, SPACE_WIDTHS, Settings, candidate_zoom, setup_logging
+from .config import CANDIDATE_SIZES, LOCAL, SPACE_MODES, Settings, candidate_zoom, setup_logging
 from .converter import Converter
 from .engine import Engine
 
@@ -130,7 +130,7 @@ class HeadlessDaemon:
                 "live_conversion": bool(self.engine.live_enabled),
                 "kana_input": bool(self.engine.kana_mode),
                 "candidate_size": self.settings["candidate_size"],
-                "space_width": self.settings["space_width"],
+                "space_mode": self.settings["space_mode"],
                 "support_dir": LOCAL,
             }, ensure_ascii=False)
         if line == "TOGGLE_AI":
@@ -160,9 +160,9 @@ class HeadlessDaemon:
             return "OK"
         if line.startswith("SET_SPACE\t"):  # 同じく「スペースの幅」
             key = line.split("\t", 1)[1]
-            if key not in [k for k, _ in SPACE_WIDTHS]:
+            if key not in [k for k, _ in SPACE_MODES]:
                 return "NG"
-            self.settings["space_width"] = key
+            self.settings["space_mode"] = key
             return "OK"
         if line.startswith("UPDATE_"):
             return self.updates.handle(line)
