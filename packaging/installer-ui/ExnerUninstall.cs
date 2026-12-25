@@ -165,7 +165,7 @@ namespace ExnerSetup
             start.Children.Add(exnerInk);
             var ja = new Image { Source = nihongo, Width = jaW, Height = jaH, Stretch = Stretch.Fill };
             RenderOptions.SetBitmapScalingMode(ja, BitmapScalingMode.HighQuality);
-            Canvas.SetLeft(ja, 220 + 5); Canvas.SetTop(ja, base_ - jaH + jaH * 5 / 73);
+            Canvas.SetLeft(ja, 220 + 5); Canvas.SetTop(ja, base_ - jaH + jaH * 2 / 73);
             start.Children.Add(ja);
 
             note = Theme.Label(AppName + " と、モデル・設定・覚えた変換をこのパソコンから削除します。", 11.5, Theme.Ink, FontWeights.Normal);

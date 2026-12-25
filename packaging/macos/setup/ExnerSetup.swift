@@ -343,7 +343,7 @@ final class SetupController: NSObject, NSWindowDelegate {
            let cg = logo.cgImage(forProposedRect: nil, context: nil, hints: nil) {
             // Logo.png (3 倍の絵) から「Exner」と「日本語入力」を切り出す (Windows 版と同じ箱)
             let exH: CGFloat = 29, exW = exH * 234 / 67
-            let jaH: CGFloat = 21.8, jaW = jaH * 362 / 73, jaDrop = jaH * 5 / 73
+            let jaH: CGFloat = 21.8, jaW = jaH * 362 / 73, jaDrop = jaH * 2 / 73
             if let ex = cg.cropping(to: CGRect(x: 155, y: 42, width: 234, height: 67)) {
                 // 「Exner」はロゴのグラデで塗る: 切り出した字を型にしてグラデを抜く
                 let v = NSView(frame: NSRect(x: 220 - 6 - exW, y: 209 - exH + exH / 67, width: exW, height: exH))

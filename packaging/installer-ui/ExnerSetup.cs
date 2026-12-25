@@ -419,9 +419,9 @@ namespace ExnerSetup
             // 「Exner」の右端と「日本語入力」の左端の隙間 12 の真ん中を窓の中心 x=220 に、下端を 209 にそろえる
             var logo = Theme.Png("Logo.png");
             var exner = Crop(logo, 155, 42, 234, 67);        // 下端 109 = 字の並びの線 108 + 1
-            var nihongo = Crop(logo, 406, 40, 362, 73);      // 下端 113 は並びの線 108 より 5 下
+            var nihongo = Crop(logo, 406, 40, 362, 73);      // 「日」の下端 111 を「Exner」の下端にそろえる（113 - 111 = 2）
             double exH = 29, exW = exH * 234 / 67;
-            double jaH = 21.8, jaW = jaH * 362 / 73, jaDrop = jaH * 5 / 73;
+            double jaH = 21.8, jaW = jaH * 362 / 73, jaDrop = jaH * 2 / 73;
             // 「Exner」はロゴのグラデ（135°）で塗る: 切り出した字を型（OpacityMask）にして、墨の箱いっぱいのグラデを抜く
             var exnerInk = new Rectangle { Width = exW, Height = exH, Fill = Theme.Gradient(), OpacityMask = new ImageBrush(exner) { Stretch = Stretch.Fill } };
             RenderOptions.SetBitmapScalingMode(exnerInk, BitmapScalingMode.HighQuality);
