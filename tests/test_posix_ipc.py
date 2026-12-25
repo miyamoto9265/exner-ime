@@ -126,6 +126,19 @@ class PosixIPCTest(unittest.TestCase):
         self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_KANA\t0"), "OK")
         self.assertFalse(self.daemon.settings["kana_input"])
 
+    def test_space_width_and_symbol_word(self):
+        cid = "mac:space"
+        self.assertEqual(json.loads(_req_ephemeral(self.sock_path, cid, "INFO"))["space_width"], "half")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_SPACE\twide"), "NG")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_SPACE\tfull"), "OK")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "KEY\t32\t0\t\t"), "1\t\u3000\t")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_SPACE\thalf"), "OK")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "KEY\t32\t0\t\t"), "0\t\t")
+        self.assertTrue(json.loads(_req_ephemeral(self.sock_path, cid, "WORDS_ADD\t()\t（）"))["ok"])
+        self.assertEqual(self.daemon.engine.user_words.lookup("（）"), [("（）", 2)])  # 打って入る形で登録する
+        self.assertFalse(json.loads(_req_ephemeral(self.sock_path, cid, "WORDS_ADD\tabc\tABC"))["ok"])
+        self.daemon.engine.user_words.remove("（）", "（）")
+
     def test_candidate_size(self):
         """mac・Linux の入力メニューの「候補ウィンドウの大きさ」。VIEW の zoom に倍率が乗る。"""
         cid = "mac:size"

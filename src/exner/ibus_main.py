@@ -18,7 +18,7 @@ gi.require_version("IBus", "1.0")
 from gi.repository import GLib, IBus  # noqa: E402
 
 from exner import APP_NAME, __version__  # noqa: E402
-from exner.config import CANDIDATE_SIZES, LOCAL, candidate_zoom, setup_logging  # noqa: E402
+from exner.config import CANDIDATE_SIZES, LOCAL, SPACE_WIDTHS, candidate_zoom, setup_logging  # noqa: E402
 from exner.kana_input import EVDEV_TO_VK  # noqa: E402
 
 # Engine と同じ値(tests/test_ibus_engine.py で一致を確かめる)。
@@ -84,6 +84,14 @@ _KEYVAL_TO_VK = {
 }
 
 
+# テンキー(NumLock がオンのとき) → 仮想キー
+_KEYPAD_TO_VK = {getattr(IBus, f"KEY_KP_{i}"): 0x60 + i for i in range(10)}
+_KEYPAD_TO_VK.update({
+    IBus.KEY_KP_Multiply: 0x6A, IBus.KEY_KP_Add: 0x6B, IBus.KEY_KP_Separator: 0x6C, IBus.KEY_KP_Subtract: 0x6D,
+    IBus.KEY_KP_Decimal: 0x6E, IBus.KEY_KP_Divide: 0x6F, IBus.KEY_KP_Equal: 0x92,
+})
+
+
 def _map_key(keyval, state):
     """IBus の (keyval, state) を Engine 用の (vk, mods, ch) に変換する。"""
     mods = 0
@@ -104,6 +112,9 @@ def _map_key(keyval, state):
 
     if keyval in _KEYVAL_TO_VK:
         return _KEYVAL_TO_VK[keyval], mods, ""
+
+    if keyval in _KEYPAD_TO_VK:  # テンキー: 入力中でなければアプリに渡し、入力中は半角のまま足す(engine)
+        return _KEYPAD_TO_VK[keyval], mods, ""
 
     raw = IBus.keyval_to_unicode(keyval)
     cp = ord(raw) if isinstance(raw, str) and len(raw) == 1 else (raw if isinstance(raw, int) else 0)
@@ -154,7 +165,11 @@ class LocalCore:
             return json.dumps({"ai_enabled": bool(self.settings["ai_enabled"]),
                                "live_conversion": bool(self.settings["live_conversion"]),
                                "kana_input": bool(self.settings["kana_input"]),
-                               "candidate_size": self.settings["candidate_size"]})
+                               "candidate_size": self.settings["candidate_size"],
+                               "space_width": self.settings["space_width"]})
+        if line.startswith("SET_SPACE\t"):
+            self.settings["space_width"] = line.split("\t", 1)[1]
+            return "OK"
         if line.startswith("SET_CAND_SIZE\t"):
             self.settings["candidate_size"] = line.split("\t", 1)[1]
             return "OK"
@@ -424,6 +439,24 @@ class ExnerIBusEngine(IBus.Engine):
             IBus.Text.new_from_string("IBus の候補の窓の文字の大きさ(GNOME では変わりません)"),
             True, True, IBus.PropState.UNCHECKED, self.size_props,
         )
+        # スペースの幅: 半角・全角(ラジオ)
+        width = info.get("space_width", "half")
+        self.space_props = IBus.PropList()
+        self.prop_spaces = {}
+        for key, name in SPACE_WIDTHS:
+            p = IBus.Property.new(
+                "exner.space." + key, IBus.PropType.RADIO,
+                IBus.Text.new_from_string(name), None, IBus.Text.new_from_string(name), True, True,
+                IBus.PropState.CHECKED if key == width else IBus.PropState.UNCHECKED, None,
+            )
+            self.prop_spaces[key] = p
+            self.space_props.append(p)
+        self.prop_space = IBus.Property.new(
+            "exner.space", IBus.PropType.MENU,
+            IBus.Text.new_from_string("スペースの幅"), None,
+            IBus.Text.new_from_string("文字を入力していないときの Space。Shift を押すと逆の幅"),
+            True, True, IBus.PropState.UNCHECKED, self.space_props,
+        )
         self.prop_dict = IBus.Property.new(
             "exner.dict", IBus.PropType.NORMAL,
             IBus.Text.new_from_string("ユーザー辞書…"), None,
@@ -453,6 +486,7 @@ class ExnerIBusEngine(IBus.Engine):
         self.props.append(self.prop_ai)
         self.props.append(self.prop_live)
         self.props.append(self.prop_kana)
+        self.props.append(self.prop_space)
         self.props.append(self.prop_size)
         self.props.append(self.prop_dict)
         self.props.append(self.prop_feedback)
@@ -493,12 +527,13 @@ class ExnerIBusEngine(IBus.Engine):
         self.prop_kana.set_state(IBus.PropState.CHECKED if info.get("kana_input") else IBus.PropState.UNCHECKED)
         self.update_property(self.prop_live)
         self.update_property(self.prop_kana)
-        self._refresh_sizes(info.get("candidate_size", "medium"))
+        self._refresh_radio(self.prop_sizes, info.get("candidate_size", "medium"))
+        self._refresh_radio(self.prop_spaces, info.get("space_width", "half"))
         self._refresh_update()
 
-    def _refresh_sizes(self, size):
-        for key, p in self.prop_sizes.items():
-            p.set_state(IBus.PropState.CHECKED if key == size else IBus.PropState.UNCHECKED)
+    def _refresh_radio(self, props, chosen):
+        for key, p in props.items():
+            p.set_state(IBus.PropState.CHECKED if key == chosen else IBus.PropState.UNCHECKED)
             self.update_property(p)
 
     def do_enable(self):
@@ -528,7 +563,13 @@ class ExnerIBusEngine(IBus.Engine):
                 apply_panel_font(candidate_zoom(key))
             except Exception:  # noqa: BLE001 — 文字の大きさが変わらないだけで、入力は続けられる
                 log.exception("panel font")
-            self._refresh_sizes(key)
+            self._refresh_radio(self.prop_sizes, key)
+            return
+        elif prop_name.startswith("exner.space."):
+            if prop_state == IBus.PropState.CHECKED:
+                key = prop_name[len("exner.space."):]
+                self._ask(f"SET_SPACE\t{key}")
+                self._refresh_radio(self.prop_spaces, key)
             return
         elif prop_name == "exner.dict":
             open_dictionary(self.daemon_launcher)

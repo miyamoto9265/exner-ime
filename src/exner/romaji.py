@@ -100,6 +100,40 @@ def kana_to_romaji(kana):
     return "".join(out)
 
 
+# 同じキーで打つ、形の近い記号 → 打ったときに入る記号
+OTHER_SYMBOLS = {"¥": "￥", "￥": "￥", "〜": "～", "−": "ー", "“": "”", "‘": "’"}
+
+
+def typed_symbol(c):
+    """記号 1 つを、ローマ字入力で打ったときに入る形にする(( → （、. → 。、/ → ・)。記号でなければ None。"""
+    if c.isspace() or not c.isprintable():
+        return None
+    if c in OTHER_SYMBOLS:
+        return OTHER_SYMBOLS[c]
+    n = unicodedata.normalize("NFKC", c)
+    if len(n) == 1:
+        c = ROMAJI.get(n, c if n.isascii() else n)
+    return c if c == "ー" or unicodedata.category(c)[0] in "PS" else None
+
+
+def reading_of(s):
+    """ユーザー辞書の読みにできる形(ひらがなと記号)にする。カタカナはひらがなに、記号は打ったときに入る形に
+    そろえる(「(」で登録しても、打って入る「（」で引けるように)。漢字や英数字が混ざっていれば None。"""
+    out = []
+    for c in to_hiragana(s):
+        if not ("ぁ" <= c <= "ゖ" or c == "ー"):
+            c = typed_symbol(c)
+            if c is None:
+                return None
+        out.append(c)
+    return "".join(out) or None
+
+
+def is_symbols(s):
+    """記号だけの読みか(ー だけも含む)。"""
+    return bool(s) and not any("ぁ" <= c <= "ゖ" or c.isalnum() and c != "ー" for c in s)
+
+
 class Romaji:
     """打ったローマ字をかなにする。F9・F10(英数に戻す)のために、かなごとに元のキー列も残す。"""
 

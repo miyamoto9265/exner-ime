@@ -58,6 +58,11 @@ class DictIOTest(unittest.TestCase):
         self.assertEqual(entries, [("よみ", "語", "")])  # 品詞のない 2 列の行は読む
         self.assertEqual((res.broken, res.skipped), (3, 1))  # abc は読みがひらがなでない
 
+    def test_symbol_reading(self):
+        entries, res = dictio.parse("・・・\t…\t記号\n()\t（）\t記号\n")
+        self.assertEqual(entries, [("・・・", "…", "記号"), ("（）", "（）", "記号")])
+        self.assertEqual(res.skipped, 0)
+
     def test_nothing_to_import(self):
         with self.assertRaises(dictio.DictFormatError):
             dictio.import_file(self.write("e.txt", "# 空\n".encode("utf-8")), self.words)

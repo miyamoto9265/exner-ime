@@ -208,6 +208,25 @@ class IBusDaemonFrontendTest(unittest.TestCase):
         self.assertEqual(eng.prop_sizes["xlarge"].get_state(), IBus.PropState.CHECKED)
         self.assertEqual(eng.prop_sizes["medium"].get_state(), IBus.PropState.UNCHECKED)
 
+    def test_space_width_menu_and_keypad(self):
+        eng = self.im.ExnerIBusEngine()
+        got = _capture(eng)
+        self.addCleanup(self.daemon.settings.__setitem__, "space_width", "half")
+        self.assertFalse(eng.do_process_key_event(IBus.KEY_space, 57, 0))
+        eng.do_property_activate("exner.space.half", IBus.PropState.UNCHECKED)
+        eng.do_property_activate("exner.space.full", IBus.PropState.CHECKED)
+        self.assertEqual(self.daemon.settings["space_width"], "full")
+        self.assertEqual(eng.prop_spaces["half"].get_state(), IBus.PropState.UNCHECKED)
+        self.assertTrue(eng.do_process_key_event(IBus.KEY_space, 57, 0))
+        self.assertEqual(got["commit"][-1], "\u3000")
+        num = IBus.ModifierType.MOD2_MASK  # NumLock
+        self.assertFalse(eng.do_process_key_event(IBus.KEY_KP_Subtract, 74, num))
+        eng.do_process_key_event(IBus.KEY_a, 30, 0)
+        for kv, code in ((IBus.KEY_KP_1, 79), (IBus.KEY_KP_Subtract, 74), (IBus.KEY_KP_Divide, 98)):
+            self.assertTrue(eng.do_process_key_event(kv, code, num))
+        self.assertEqual(got["preedit"][-1][0], "あ1-/")
+        eng.do_process_key_event(IBus.KEY_Escape, 1, 0)
+
     def test_panel_font_is_restored(self):
         """大きさを変える前の IBus の文字の設定を取っておき、標準に戻したら元に戻す(メモリの GSettings で)。"""
         from gi.repository import Gio

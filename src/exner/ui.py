@@ -7,7 +7,7 @@ from tkinter import font as tkfont
 from tkinter import filedialog, ttk
 
 from . import APP_NAME, __version__, color_emoji, dictio, exner_lm, feedback, win32
-from .config import CANDIDATE_SIZES, resource_path
+from .config import CANDIDATE_SIZES, SPACE_WIDTHS, resource_path
 
 FONT = "Yu Gothic UI"
 EMOJI_FONT = "Segoe UI Emoji"  # Yu Gothic UI には絵文字が無く、□ になる(tkinter は白黒で描くので color_emoji で画像にする)
@@ -921,10 +921,18 @@ class SettingsWindow:
         def kana():
             self.app.set_kana_input(not st["kana_input"])
             self.draw()
+
+        def space(cx, cy, cw):
+            def pick(key):
+                self.app.set_setting("space_width", key)
+                self.draw()
+            self.text(cx, cy + 14, "スペースの幅", 13.5, anchor="w")
+            self.segmented(cx + cw, cy, SPACE_WIDTHS, st["space_width"], pick)
+            return cy + 28
         y = self.card(x, y, w, [self.srow("ライブ変換", "打つそばから変換します。Enter で確定、Space で候補。",
                                           st["live_conversion"], flip("live_conversion")),
                                 self.srow("かな入力", "キーボードのかなの刻印どおりに打ちます（JIS 配列）。オフならローマ字入力。",
-                                          st["kana_input"], kana)])
+                                          st["kana_input"], kana), space])
         y = self.label(x, y + 14, "表示")
 
         def cand_size(cx, cy, cw):
@@ -1195,8 +1203,9 @@ class SettingsWindow:
         r, w = self.value(er), self.value(ew)
         if not r or not w:
             return
-        if not all("ぁ" <= c <= "ゖ" or c == "ー" for c in r):
-            self.notify("読みはひらがなで入れてください。")
+        r = dictio.to_reading(r)
+        if not r:
+            self.notify(dictio.BAD_READING)
             return
         self.app.engine.user_words.add(r, w, "manual", n=2)  # 手で足した語は初めから先頭に出す
         self.draw()

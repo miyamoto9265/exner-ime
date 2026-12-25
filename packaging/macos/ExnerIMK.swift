@@ -150,9 +150,12 @@ struct InfoPayload: Decodable {
     let live_conversion: Bool
     let kana_input: Bool?
     let candidate_size: String?
+    let space_width: String?
     let support_dir: String
 }
 
+/// スペースの幅の選択肢 (config.SPACE_WIDTHS と同じ)
+let spaceWidths: [(String, String)] = [("half", "半角"), ("full", "全角")]
 /// 候補ウィンドウの大きさの選択肢 (キー, メニューに出す名前)。倍率は常駐プロセスの config.CANDIDATE_SIZES が持つ
 let candidateSizes: [(String, String)] = [("small", "小"), ("medium", "標準"), ("large", "大"), ("xlarge", "特大")]
 
@@ -638,6 +641,7 @@ final class ExnerInputController: IMKInputController {
         var liveOn = false
         var kanaOn = false
         var candSize = "medium"
+        var spaceWidth = "half"
         if let raw = EngineSocket.shared.request(clientID: clientID, line: "INFO"),
            let data = raw.data(using: .utf8),
            let info = try? JSONDecoder().decode(InfoPayload.self, from: data) {
@@ -645,6 +649,7 @@ final class ExnerInputController: IMKInputController {
             liveOn = info.live_conversion
             kanaOn = info.kana_input ?? false
             candSize = info.candidate_size ?? "medium"
+            spaceWidth = info.space_width ?? "half"
         }
 
         let aiItem = NSMenuItem(title: "AI 変換 (F9)", action: #selector(toggleAI(_:)), keyEquivalent: "")
@@ -661,6 +666,19 @@ final class ExnerInputController: IMKInputController {
         kanaItem.target = self
         kanaItem.state = kanaOn ? .on : .off
         m.addItem(kanaItem)
+
+        // スペースの幅: 文字を入力していないときの Space。Shift を押すと逆の幅
+        let spaceItem = NSMenuItem(title: "スペースの幅", action: nil, keyEquivalent: "")
+        let spaceMenu = NSMenu(title: "スペースの幅")
+        for (key, name) in spaceWidths {
+            let item = NSMenuItem(title: name, action: #selector(setSpaceWidth(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = key
+            item.state = key == spaceWidth ? .on : .off
+            spaceMenu.addItem(item)
+        }
+        spaceItem.submenu = spaceMenu
+        m.addItem(spaceItem)
 
         // 候補ウィンドウの大きさ: 小・標準・大・特大から選ぶ(次に候補を出したときから変わる)
         let sizeItem = NSMenuItem(title: "候補ウィンドウの大きさ", action: nil, keyEquivalent: "")
@@ -748,6 +766,11 @@ final class ExnerInputController: IMKInputController {
         _ = EngineSocket.shared.request(clientID: clientID, line: "SET_CAND_SIZE\t\(key)")
     }
 
+    @objc func setSpaceWidth(_ sender: Any?) {
+        guard let key = (sender as? NSMenuItem)?.representedObject as? String else { return }
+        _ = EngineSocket.shared.request(clientID: clientID, line: "SET_SPACE\t\(key)")
+    }
+
     /// ご意見のページを既定のブラウザーで開くだけ (IME 自身は通信しない)。付けるのは版と OS だけで、入力した内容は付けない
     @objc func openFeedback(_ sender: Any?) {
         let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -776,6 +799,12 @@ final class ExnerInputController: IMKInputController {
     /// src/exner/kana_input.py の MAC_KEYCODE_TO_VK と同じ表
     private static let jisPos: [UInt16: Int] = [
         0: 0x41, 1: 0x53, 2: 0x44, 3: 0x46, 4: 0x48, 5: 0x47, 6: 0x5A, 7: 0x58, 8: 0x43, 9: 0x56, 11: 0x42, 12: 0x51, 13: 0x57, 14: 0x45, 15: 0x52, 16: 0x59, 17: 0x54, 18: 0x31, 19: 0x32, 20: 0x33, 21: 0x34, 22: 0x36, 23: 0x35, 24: 0xDE, 25: 0x39, 26: 0x37, 27: 0xBD, 28: 0x38, 29: 0x30, 30: 0xDB, 31: 0x4F, 32: 0x55, 33: 0xC0, 34: 0x49, 35: 0x50, 37: 0x4C, 38: 0x4A, 39: 0xBA, 40: 0x4B, 41: 0xBB, 42: 0xDD, 43: 0xBC, 44: 0xBF, 45: 0x4E, 46: 0x4D, 47: 0xBE, 93: 0xDC, 94: 0xE2
+    ]
+
+    /// テンキーの keyCode → 仮想キー。入力中でなければアプリに渡し、入力中は半角のまま足す(engine.py の NUMPAD)
+    private static let keypad: [UInt16: Int] = [
+        82: 0x60, 83: 0x61, 84: 0x62, 85: 0x63, 86: 0x64, 87: 0x65, 88: 0x66, 89: 0x67, 91: 0x68, 92: 0x69,
+        67: 0x6A, 69: 0x6B, 95: 0x6C, 78: 0x6D, 65: 0x6E, 75: 0x6F, 81: 0x92
     ]
 
     private func mapKey(_ event: NSEvent) -> (vk: Int, mods: Int, ch: String)? {
@@ -815,6 +844,8 @@ final class ExnerInputController: IMKInputController {
         default: break
         }
 
+        if let k = Self.keypad[event.keyCode] { return (k, mods, "") }
+
         // 文字にならないキー(JIS の Shift+0 など)も、かなのキーならかな入力のために送る
         let pos = Self.jisPos[event.keyCode]
         guard let chars = event.characters, let scalar = chars.unicodeScalars.first else {
@@ -824,6 +855,11 @@ final class ExnerInputController: IMKInputController {
         // Mac JIS キーボードの ¥ キー(U+00A5)は Engine の "\\" (→ 全角「￥」、変換で半角可)に渡す
         if scalar.value == 0xA5 {
             return (0xBA, mods, "\\")
+        }
+        // Option で打つ記号(Option+; の … など)は文字のまま送る。Engine は入力中なら入力に足し、
+        // 入力中でなければアプリに渡す(F700〜F8FF は矢印などのキーに macOS が割り当てている番号)
+        if scalar.value > 0xA0 && !(0xF700...0xF8FF).contains(scalar.value) && !flags.contains(.control) {
+            return (pos ?? 0xBA, mods, chars)
         }
         guard scalar.value > 0x20 && scalar.value <= 0x7E else {
             if let p = pos { return (p, mods, "") }

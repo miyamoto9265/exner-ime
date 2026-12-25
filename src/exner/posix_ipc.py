@@ -12,7 +12,7 @@ import threading
 import time
 
 from . import dictio, exner_lm, local_lm, posix_update
-from .config import CANDIDATE_SIZES, LOCAL, Settings, candidate_zoom, setup_logging
+from .config import CANDIDATE_SIZES, LOCAL, SPACE_WIDTHS, Settings, candidate_zoom, setup_logging
 from .converter import Converter
 from .engine import Engine
 
@@ -130,6 +130,7 @@ class HeadlessDaemon:
                 "live_conversion": bool(self.engine.live_enabled),
                 "kana_input": bool(self.engine.kana_mode),
                 "candidate_size": self.settings["candidate_size"],
+                "space_width": self.settings["space_width"],
                 "support_dir": LOCAL,
             }, ensure_ascii=False)
         if line == "TOGGLE_AI":
@@ -156,6 +157,12 @@ class HeadlessDaemon:
             if key not in [k for k, _, _ in CANDIDATE_SIZES]:
                 return "NG"
             self.settings["candidate_size"] = key
+            return "OK"
+        if line.startswith("SET_SPACE\t"):  # 同じく「スペースの幅」
+            key = line.split("\t", 1)[1]
+            if key not in [k for k, _ in SPACE_WIDTHS]:
+                return "NG"
+            self.settings["space_width"] = key
             return "OK"
         if line.startswith("UPDATE_"):
             return self.updates.handle(line)
@@ -191,11 +198,12 @@ class HeadlessDaemon:
             return {"auto": bool(self.settings["user_words_auto"]),
                     "items": [[r, w, v.get("added", ""), v.get("how", "auto")] for r, w, v in words.items()]}
         if cmd == "WORDS_ADD" and len(rest) == 2:
-            r, w = dictio.to_hiragana(rest[0].strip()), rest[1].strip()
-            if not r or not w:
+            w = rest[1].strip()
+            if not rest[0].strip() or not w:
                 return {"ok": False, "message": "読みと語を入れてください。"}
-            if not dictio.reading_ok(r):
-                return {"ok": False, "message": "読みはひらがなで入れてください。"}
+            r = dictio.to_reading(rest[0])
+            if not r:
+                return {"ok": False, "message": dictio.BAD_READING}
             words.add(r, w, "manual", n=2)
             return {"ok": True, "message": f"「{w}」を登録しました。"}
         if cmd == "WORDS_DEL" and rest and len(rest) % 2 == 0:

@@ -11,6 +11,8 @@ Microsoft IME はそのまま、Google 日本語入力も先頭の行で Microso
 """
 import time
 
+from .romaji import reading_of
+
 MAX_BYTES = 32 * 1024 * 1024
 MAX_WORD = 64       # 語の長さの上限(文字)
 MAX_READING = 64
@@ -35,7 +37,7 @@ class ImportResult:
         if self.existing:
             parts.append(f"{self.existing} 語は登録済みのため飛ばしました。")
         if self.skipped:
-            parts.append(f"{self.skipped} 語は読みにひらがな以外の文字があるか、"
+            parts.append(f"{self.skipped} 語は読みにひらがなと記号以外の文字があるか、"
                          "抑制単語などの登録のため飛ばしました。")
         if self.broken:
             parts.append(f"{self.broken} 行は形が合わないため飛ばしました。")
@@ -67,12 +69,13 @@ def decode(raw):
         raise DictFormatError("文字コードが分かりませんでした。") from None
 
 
-def to_hiragana(s):
-    return "".join(chr(ord(c) - 0x60) if "ァ" <= c <= "ヶ" else c for c in s)
+BAD_READING = "読みはひらがなか記号で入れてください。"
 
 
-def reading_ok(r):
-    return 0 < len(r) <= MAX_READING and all("ぁ" <= c <= "ゖ" or c == "ー" for c in r)
+def to_reading(s):
+    """登録する読みにする(romaji.reading_of)。読みに使えない文字があるか、長すぎれば None。"""
+    r = reading_of(s.strip())
+    return r if r and len(r) <= MAX_READING else None
 
 
 def parse(text):
@@ -87,12 +90,13 @@ def parse(text):
         if len(cols) < 2:
             res.broken += 1
             continue
-        reading, word = to_hiragana(cols[0].strip()), cols[1].strip()
+        reading, word = cols[0].strip(), cols[1].strip()
         pos = cols[2].strip().rstrip("$*") if len(cols) > 2 else ""
         if not reading or not word or len(word) > MAX_WORD:
             res.broken += 1
             continue
-        if pos in SKIP_POS or not reading_ok(reading):
+        reading = to_reading(reading)
+        if pos in SKIP_POS or not reading:
             res.skipped += 1
             continue
         out.append((reading, word, pos))
