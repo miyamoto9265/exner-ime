@@ -340,7 +340,7 @@ namespace ExnerSetup
             catch (Win32Exception ex)
             {
                 string msg = ex.NativeErrorCode == 1223
-                    ? "アンインストールには管理者の許可が必要です。もう一度「アンインストール」を押してください。"
+                    ? "管理者の許可が必要です。もう一度お試しください。"
                     : "アンインストーラーを起動できませんでした: " + ex.Message;
                 Dispatcher.Invoke(new Action(delegate { busy = false; go.IsEnabled = true; close.Visibility = Visibility.Visible; Show(start); SetError(msg); }));
                 return;

@@ -475,6 +475,8 @@ namespace ExnerSetup
             doneNote = Theme.Label("Win ＋ Space で入力方法を切り替えて、\n" + AppName + " を選んでください。", 11.5, Theme.Ink, FontWeights.Normal);
             doneNote.Margin = new Thickness(0, 8, 0, 0);
             doneNote.LineHeight = 18;
+            doneNote.TextWrapping = TextWrapping.Wrap;   // 長い文（再起動できなかった理由など）も途切れずに出す
+            doneNote.MaxWidth = 392;
             done.Children.Add(doneNote);
             doneBtn = Theme.Pill("はじめる");
             doneBtn.Margin = new Thickness(0, 16, 0, 0);
@@ -623,7 +625,7 @@ namespace ExnerSetup
             catch (Win32Exception ex)
             {
                 Fail(ex.NativeErrorCode == 1223
-                    ? "インストールには管理者の許可が必要です。もう一度「インストール」を押してください。"
+                    ? "管理者の許可が必要です。もう一度お試しください。"
                     : "インストーラーを起動できませんでした: " + ex.Message);
                 return;
             }
@@ -698,7 +700,7 @@ namespace ExnerSetup
         {
             restartMode = true;
             doneTitle.Text = "インストールが完了しました";
-            doneNote.Text = "タスクバーや入力方式の一覧の表示は、パソコンの再起動後に新しくなります。";
+            doneNote.Text = "パソコンを再起動すると、すべて新しい版に切り替わります。";
             ((TextBlock)doneBtn.Content).Text = "今すぐ再起動";
             laterBtn.Visibility = Visibility.Visible;
         }
