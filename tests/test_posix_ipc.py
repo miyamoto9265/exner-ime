@@ -9,6 +9,7 @@ import unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(__file__)), "src"))
 
 from exner import posix_ipc  # noqa: E402
+from exner.userwords import UserWords  # noqa: E402
 
 
 def _req_ephemeral(sock_path, client_id, line):
@@ -32,6 +33,7 @@ class PosixIPCTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.sock_path = os.path.join(self.tmp.name, "exner-test.sock")
         self.daemon = posix_ipc.HeadlessDaemon(socket_path=self.sock_path)
+        self.daemon.engine.user_words = UserWords(os.path.join(self.tmp.name, "user_words.json"))
         # 本人の設定ファイルを読み書きしない(切り替えのテストが本物の設定を変えてしまう)
         from exner.config import DEFAULTS
         self.daemon.settings.path = os.path.join(self.tmp.name, "settings.json")
@@ -137,7 +139,6 @@ class PosixIPCTest(unittest.TestCase):
         self.assertTrue(json.loads(_req_ephemeral(self.sock_path, cid, "WORDS_ADD\t()\t（）"))["ok"])
         self.assertEqual(self.daemon.engine.user_words.lookup("（）"), [("（）", 2)])  # 打って入る形で登録する
         self.assertFalse(json.loads(_req_ephemeral(self.sock_path, cid, "WORDS_ADD\tabc\tABC"))["ok"])
-        self.daemon.engine.user_words.remove("（）", "（）")
 
     def test_candidate_size(self):
         """mac・Linux の入力メニューの「候補ウィンドウの大きさ」。VIEW の zoom に倍率が乗る。"""
