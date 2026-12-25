@@ -12,7 +12,7 @@ import threading
 import time
 
 from . import dictio, exner_lm, local_lm, posix_update
-from .config import LOCAL, Settings, setup_logging
+from .config import CANDIDATE_SIZES, LOCAL, Settings, candidate_zoom, setup_logging
 from .converter import Converter
 from .engine import Engine
 
@@ -113,7 +113,10 @@ class HeadlessDaemon:
 
     def handle(self, client, line):
         if line == "VIEW":
-            return json.dumps(self.engine.view(), ensure_ascii=False)
+            view = self.engine.view()
+            if view is not None:  # mac の候補ウィンドウはこの倍率で文字と余白を大きくする(設定の「候補ウィンドウの大きさ」)
+                view = dict(view, zoom=candidate_zoom(self.settings["candidate_size"]))
+            return json.dumps(view, ensure_ascii=False)
         if line == "NEW_WORD":  # macOS の自動登録の知らせ(キーのたびに聞きに来る)
             return json.dumps(self._take_new_word(), ensure_ascii=False)
         if line == "MODE":
@@ -126,6 +129,7 @@ class HeadlessDaemon:
                 "ai_enabled": bool(self.engine.ai_enabled),
                 "live_conversion": bool(self.engine.live_enabled),
                 "kana_input": bool(self.engine.kana_mode),
+                "candidate_size": self.settings["candidate_size"],
                 "support_dir": LOCAL,
             }, ensure_ascii=False)
         if line == "TOGGLE_AI":
@@ -146,6 +150,12 @@ class HeadlessDaemon:
         if line.startswith("SET_AI\t") or line.startswith("SET_LIVE\t"):  # Linux の IBus の窓口から
             key = "ai_enabled" if line.startswith("SET_AI") else "live_conversion"
             self.settings[key] = line.endswith("\t1")
+            return "OK"
+        if line.startswith("SET_CAND_SIZE\t"):  # mac・Linux の入力メニューの「候補ウィンドウの大きさ」
+            key = line.split("\t", 1)[1]
+            if key not in [k for k, _, _ in CANDIDATE_SIZES]:
+                return "NG"
+            self.settings["candidate_size"] = key
             return "OK"
         if line.startswith("UPDATE_"):
             return self.updates.handle(line)

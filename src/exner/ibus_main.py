@@ -18,7 +18,7 @@ gi.require_version("IBus", "1.0")
 from gi.repository import GLib, IBus  # noqa: E402
 
 from exner import APP_NAME, __version__  # noqa: E402
-from exner.config import LOCAL, setup_logging  # noqa: E402
+from exner.config import CANDIDATE_SIZES, LOCAL, candidate_zoom, setup_logging  # noqa: E402
 from exner.kana_input import EVDEV_TO_VK  # noqa: E402
 
 # Engine と同じ値(tests/test_ibus_engine.py で一致を確かめる)。
@@ -34,6 +34,8 @@ PAGE_SIZE = 9
 SOCKET_PATH = os.environ.get("EXNER_SOCKET") or os.path.join(LOCAL, "exner.sock")
 POLL_MS = 35          # 変換待ちのあいだ常駐プロセスに様子を聞く間隔
 POLL_MAX = 60         # 聞く回数の上限(約 2 秒)
+PANEL_SCHEMA = "org.freedesktop.ibus.panel"
+PANEL_SAVED = os.path.join(LOCAL, "ibus-panel-font.json")  # 大きさを変える前の IBus の文字の設定(標準に戻すときに使う)
 
 
 def escape(s):
@@ -151,7 +153,11 @@ class LocalCore:
         if line == "INFO":
             return json.dumps({"ai_enabled": bool(self.settings["ai_enabled"]),
                                "live_conversion": bool(self.settings["live_conversion"]),
-                               "kana_input": bool(self.settings["kana_input"])})
+                               "kana_input": bool(self.settings["kana_input"]),
+                               "candidate_size": self.settings["candidate_size"]})
+        if line.startswith("SET_CAND_SIZE\t"):
+            self.settings["candidate_size"] = line.split("\t", 1)[1]
+            return "OK"
         if line in ("SET_AI\t1", "SET_AI\t0"):
             self.settings["ai_enabled"] = line.endswith("1")
             return "OK"
@@ -248,6 +254,69 @@ def feedback_url():
     return f"{FEEDBACK_URL}?v={__version__}&os=linux"
 
 
+def split_font(desc):
+    """Pango の書体の指定("Noto Sans CJK JP Bold 11")を (名前, 大きさ) に分ける。大きさが無ければ 11。"""
+    name, _, size = desc.strip().rpartition(" ")
+    try:
+        return name or "Sans", float(size)
+    except ValueError:
+        return desc.strip() or "Sans", 11.0
+
+
+def apply_panel_font(zoom, saved_path=PANEL_SAVED):
+    """IBus の候補の窓の文字を zoom 倍にする。Linux の候補の窓は IBus のパネルが描くので、Exner からは
+    パネルの「独自のフォント」(org.freedesktop.ibus.panel の use-custom-font・custom-font、ibus-setup の
+    「カスタムフォントを使う」と同じ)を書き換えるしかない。これは IBus 全体の設定なので、変える前の値を
+    saved_path に取っておき、標準(1.0)に戻したら元に戻す。GNOME Shell の候補の窓はこの設定を読まない
+    (GNOME の方針。大きくするには GNOME の「大きな文字」)。設定を書けたら True。"""
+    try:
+        from gi.repository import Gio
+    except ImportError:
+        return False
+    src = Gio.SettingsSchemaSource.get_default()
+    if src is None or src.lookup(PANEL_SCHEMA, True) is None:
+        return False
+    gs = Gio.Settings.new(PANEL_SCHEMA)
+    try:
+        with open(saved_path, encoding="utf-8") as f:
+            saved = json.load(f)
+    except (OSError, ValueError):
+        saved = None
+    if abs(zoom - 1.0) < 1e-6:
+        if saved:
+            gs.set_boolean("use-custom-font", bool(saved.get("use")))
+            gs.set_string("custom-font", str(saved.get("font") or "Sans 10"))
+            Gio.Settings.sync()
+            try:
+                os.remove(saved_path)
+            except OSError:
+                pass
+        return True
+    if not saved:
+        saved = {"use": gs.get_boolean("use-custom-font"), "font": gs.get_string("custom-font")}
+        os.makedirs(os.path.dirname(saved_path), exist_ok=True)
+        with open(saved_path, "w", encoding="utf-8") as f:
+            json.dump(saved, f, ensure_ascii=False)
+    base = saved["font"] if saved.get("use") else system_font() or saved["font"]
+    name, size = split_font(base)
+    gs.set_string("custom-font", f"{name} {round(size * zoom, 1):g}")
+    gs.set_boolean("use-custom-font", True)
+    Gio.Settings.sync()
+    return True
+
+
+def system_font():
+    """デスクトップの文字の書体(GNOME 系の org.gnome.desktop.interface font-name)。わからなければ None。"""
+    try:
+        from gi.repository import Gio
+        src = Gio.SettingsSchemaSource.get_default()
+        if src is not None and src.lookup("org.gnome.desktop.interface", True) is not None:
+            return Gio.Settings.new("org.gnome.desktop.interface").get_string("font-name") or None
+    except Exception:  # noqa: BLE001 — 書体が分からないだけなので、IBus の設定の値を使う
+        pass
+    return None
+
+
 def update_label(st):
     """入力メニューの更新の項目の文。状態の一言があれば後ろに添える。"""
     if st.get("version"):
@@ -337,6 +406,24 @@ class ExnerIBusEngine(IBus.Engine):
             True, True,
             IBus.PropState.CHECKED if info.get("kana_input") else IBus.PropState.UNCHECKED, None,
         )
+        # 候補ウィンドウの大きさ: 小・標準・大・特大の中から 1 つ(ラジオ)
+        size = info.get("candidate_size", "medium")
+        self.size_props = IBus.PropList()
+        self.prop_sizes = {}
+        for key, name, _ in CANDIDATE_SIZES:
+            p = IBus.Property.new(
+                "exner.size." + key, IBus.PropType.RADIO,
+                IBus.Text.new_from_string(name), None, IBus.Text.new_from_string(name), True, True,
+                IBus.PropState.CHECKED if key == size else IBus.PropState.UNCHECKED, None,
+            )
+            self.prop_sizes[key] = p
+            self.size_props.append(p)
+        self.prop_size = IBus.Property.new(
+            "exner.size", IBus.PropType.MENU,
+            IBus.Text.new_from_string("候補ウィンドウの大きさ"), None,
+            IBus.Text.new_from_string("IBus の候補の窓の文字の大きさ(GNOME では変わりません)"),
+            True, True, IBus.PropState.UNCHECKED, self.size_props,
+        )
         self.prop_dict = IBus.Property.new(
             "exner.dict", IBus.PropType.NORMAL,
             IBus.Text.new_from_string("ユーザー辞書…"), None,
@@ -366,6 +453,7 @@ class ExnerIBusEngine(IBus.Engine):
         self.props.append(self.prop_ai)
         self.props.append(self.prop_live)
         self.props.append(self.prop_kana)
+        self.props.append(self.prop_size)
         self.props.append(self.prop_dict)
         self.props.append(self.prop_feedback)
         self.props.append(self.prop_update)
@@ -405,7 +493,13 @@ class ExnerIBusEngine(IBus.Engine):
         self.prop_kana.set_state(IBus.PropState.CHECKED if info.get("kana_input") else IBus.PropState.UNCHECKED)
         self.update_property(self.prop_live)
         self.update_property(self.prop_kana)
+        self._refresh_sizes(info.get("candidate_size", "medium"))
         self._refresh_update()
+
+    def _refresh_sizes(self, size):
+        for key, p in self.prop_sizes.items():
+            p.set_state(IBus.PropState.CHECKED if key == size else IBus.PropState.UNCHECKED)
+            self.update_property(p)
 
     def do_enable(self):
         self.register_properties(self.props)
@@ -425,6 +519,17 @@ class ExnerIBusEngine(IBus.Engine):
             self._ask(f"SET_LIVE\t{on}")
         elif prop_name == "exner.kana":
             self._ask(f"SET_KANA\t{on}")
+        elif prop_name.startswith("exner.size."):
+            key = prop_name[len("exner.size."):]
+            if prop_state != IBus.PropState.CHECKED:
+                return  # ラジオは外れた項目にも知らせが来る。選ばれた項目だけを見る
+            self._ask(f"SET_CAND_SIZE\t{key}")
+            try:
+                apply_panel_font(candidate_zoom(key))
+            except Exception:  # noqa: BLE001 — 文字の大きさが変わらないだけで、入力は続けられる
+                log.exception("panel font")
+            self._refresh_sizes(key)
+            return
         elif prop_name == "exner.dict":
             open_dictionary(self.daemon_launcher)
             return

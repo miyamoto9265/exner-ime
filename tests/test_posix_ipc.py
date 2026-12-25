@@ -126,6 +126,24 @@ class PosixIPCTest(unittest.TestCase):
         self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_KANA\t0"), "OK")
         self.assertFalse(self.daemon.settings["kana_input"])
 
+    def test_candidate_size(self):
+        """mac・Linux の入力メニューの「候補ウィンドウの大きさ」。VIEW の zoom に倍率が乗る。"""
+        cid = "mac:size"
+        self.assertEqual(json.loads(_req_ephemeral(self.sock_path, cid, "INFO"))["candidate_size"], "medium")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_CAND_SIZE\tlarge"), "OK")
+        self.assertEqual(_req_ephemeral(self.sock_path, cid, "SET_CAND_SIZE\thuge"), "NG")  # 知らない大きさは受けない
+        self.assertEqual(json.loads(_req_ephemeral(self.sock_path, cid, "INFO"))["candidate_size"], "large")
+        self.assertEqual(json.loads(_req_ephemeral(self.sock_path, cid, "VIEW")), None)  # 候補が無ければ null のまま
+        for ch in "kyou":
+            _req_ephemeral(self.sock_path, cid, f"KEY\t{ord(ch.upper())}\t0\t\t{ch}")
+        _req_ephemeral(self.sock_path, cid, "KEY\t32\t0\t\t")  # Space
+        deadline = time.monotonic() + 2.0
+        while _req_ephemeral(self.sock_path, cid, "PENDING") == "1" and time.monotonic() < deadline:
+            time.sleep(0.01)
+        view = json.loads(_req_ephemeral(self.sock_path, cid, "VIEW"))
+        self.assertTrue(view["cands"])
+        self.assertAlmostEqual(view["zoom"], 1.2)
+
     def test_user_dictionary_commands(self):
         """ユーザー辞書の窓(macOS の入力メニュー・Linux の dict_window)が使う WORDS_* 命令。"""
         from exner.userwords import UserWords
