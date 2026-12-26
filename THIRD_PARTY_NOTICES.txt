@@ -9,11 +9,21 @@ Mozc 辞書データ (Mozc 3.34.6239, mozcpy 経由)
   ICOT Free Software に由来します。沖縄辞書 (Public Domain) も含みます。
   IPAdic・ICOT の条件 (NO WARRANTY の節を含む) と全文: _internal\licenses\mozc\LICENSE
 
-Mozc の記号・絵文字・顔文字・単漢字のデータ (Mozc 26a0f5ee, src/data/symbol, emoji, emoticon, single_kanji)
+Mozc の記号・絵文字・顔文字・単漢字・異体字のデータ (Mozc 26a0f5ee, src/data/symbol, emoji, emoticon, single_kanji)
   https://github.com/google/mozc
   BSD 3-Clause License — Copyright 2010-2018, Google Inc.  全文: _internal\licenses\mozc\LICENSE
-  tools/make_symbols.py で、候補の辞書 (assets\symbols.json) に作り直したもの (並び順・全角半角の組を足した)。
+  tools/make_symbols.py で、候補の辞書 (assets\symbols.json) に作り直したもの (並び順・全角半角の組・異体字説明を足した)。
   絵文字のデータは、Mozc が Unicode の絵文字のデータから作ったものです。
+
+日本郵便 郵便番号データ (assets\zipcode.json.gz)
+  https://www.post.japanpost.jp/zipcode/download.html
+  日本郵便株式会社が公開する郵便番号データ (KEN_ALL.CSV・JIGYOSYO.CSV、著作権を主張しない公開データ) を
+  tools/make_zipcode.py で郵便番号→住所の辞書に変換したもの。
+
+英単語読みデータ (assets\english.json.gz)
+  公開テキストコーパスからの統計抽出および SudachiDict (Works Applications Co., Ltd.) に由来する読み対応を含みます。
+  https://github.com/WorksApplications/SudachiDict
+  Apache License 2.0 — Copyright (c) 2017-2026 Works Applications Co., Ltd.  全文はこのファイルの末尾にあります。
 
 mozcpy 0.3.0
   https://github.com/ikegami-yukino/mozcpy

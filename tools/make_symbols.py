@@ -25,6 +25,7 @@ FILES = {
     "emoji": "src/data/emoji/emoji_data.tsv",
     "emoticon": "src/data/emoticon/emoticon.tsv",
     "kanji": "src/data/single_kanji/single_kanji.tsv",
+    "variant": "src/data/single_kanji/variant_rule.txt",
 }
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "assets", "symbols.json")
@@ -205,6 +206,27 @@ def kanji(text):
     return out
 
 
+def variants(text):
+    """Mozc の variant_rule.txt から {対象字: '<標準字>の<種別>'} を作る。"""
+    out = {}
+    kind = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if "\t" not in line:
+            kind = line
+            continue
+        target, orig = line.split("\t", 1)[:2]
+        if target and orig and kind and target not in out:
+            out[target] = f"{orig}の{kind}"
+    # 字形が紛らわしい記号の Unicode 区別
+    for ch, note in (("〜", "波ダッシュ (U+301C)"), ("～", "全角チルダ (U+FF5E)"),
+                     ("−", "マイナス (U+2212)"), ("－", "全角ハイフン (U+FF0D)")):
+        out.setdefault(ch, note)
+    return out
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--src", help="Mozc の tsv を置いたフォルダー (無ければ GitHub から取る)")
@@ -215,6 +237,7 @@ def main():
         "source": f"Mozc {MOZC_COMMIT} (BSD 3-Clause License, Copyright 2010-2018 Google Inc.)",
         "symbols": sym, "promote": promote, "rare": rare, "emoji": emoji(fetch(args.src, "emoji")),
         "emoticons": emoticons(fetch(args.src, "emoticon")), "kanji": kanji(fetch(args.src, "kanji")),
+        "variants": variants(fetch(args.src, "variant")),
     }
     with open(args.out, "w", encoding="utf-8", newline="\n") as f:
         json.dump(data, f, ensure_ascii=False, separators=(",", ":"))

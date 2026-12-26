@@ -142,6 +142,7 @@ struct ViewPayload: Decodable {
     let segs: [[AnyDecodable]]
     let cands: [[AnyDecodable]]
     let zoom: Double?  // 設定の「候補ウィンドウの大きさ」の倍率 (標準 1.0。古い常駐プロセスは送らない)
+    let suggest: Bool?
 }
 
 struct InfoPayload: Decodable {
@@ -149,8 +150,12 @@ struct InfoPayload: Decodable {
     let ai_enabled: Bool
     let live_conversion: Bool
     let kana_input: Bool?
+    let secret_mode: Bool?
+    let suggest_enabled: Bool?
     let candidate_size: String?
     let space_mode: String?
+    let punct_mode: String?
+    let keymap_preset: String?
     let support_dir: String
 }
 
@@ -158,6 +163,10 @@ struct InfoPayload: Decodable {
 let spaceWidths: [(String, String)] = [("auto", "自動"), ("full", "全角"), ("half", "半角")]
 /// 候補ウィンドウの大きさの選択肢 (キー, メニューに出す名前)。倍率は常駐プロセスの config.CANDIDATE_SIZES が持つ
 let candidateSizes: [(String, String)] = [("small", "小"), ("medium", "標準"), ("large", "大"), ("xlarge", "特大")]
+/// 句読点の選択肢 (config.PUNCT_MODES と同じ)
+let punctModes: [(String, String)] = [("ten_maru", "、 。"), ("comma_period", "， ．"), ("comma_maru", "， 。"), ("ten_period", "、 ．")]
+/// キー設定プリセット (config.KEYMAP_PRESETS と同じ)
+let keymapPresets: [(String, String)] = [("google", "Google 日本語入力"), ("msime", "MS-IME"), ("atok", "ATOK"), ("macos", "macOS ことえり")]
 
 /// 常駐プロセスの UPDATE_* の返事(新しい版の確認。通信するのは Python の updater.py だけ)
 struct UpdatePayload: Decodable {
@@ -223,13 +232,15 @@ private enum CandColors {
 // MARK: - フォーカスを奪わない候補ウィンドウ (Exner 1.0 ブランドデザイン NSPanel)
 
 private final class CandidateRowView: NSView {
+    private let pageIndex: Int
     private let selected: Bool
     private let aiPick: Bool
     private let candLabel: NSTextField
-
     private let z: CGFloat  // 設定の大きさの倍率。文字・余白・縦線・点をまとめて大きくする
+    var onClick: ((Int) -> Void)?
 
-    init(num: Int, cand: String, selected: Bool, aiPick: Bool, desc: String, zoom: CGFloat = 1.0) {
+    init(pageIndex: Int, num: Int, cand: String, selected: Bool, aiPick: Bool, desc: String, zoom: CGFloat = 1.0) {
+        self.pageIndex = pageIndex
         self.selected = selected
         self.aiPick = aiPick
         let z = zoom
@@ -286,6 +297,14 @@ private final class CandidateRowView: NSView {
 
     required init?(coder: NSCoder) { nil }
 
+    override func mouseDown(with event: NSEvent) {
+        onClick?(pageIndex)
+    }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         if selected {
@@ -316,6 +335,9 @@ final class CandidatePanel: NSPanel {
     static let shared = CandidatePanel()
     private let card = NSView()
     private let stack = NSStackView()
+    private var scrollAccum: CGFloat = 0
+    var onCandidateClick: ((Int) -> Void)?
+    var onPageTurn: ((Int) -> Void)?
 
     private init() {
         super.init(
@@ -351,6 +373,16 @@ final class CandidatePanel: NSPanel {
         contentView = card
     }
 
+    override func scrollWheel(with event: NSEvent) {
+        if event.phase == .began { scrollAccum = 0 }
+        scrollAccum += event.scrollingDeltaY
+        let threshold: CGFloat = event.hasPreciseScrollingDeltas ? 28 : 1
+        if abs(scrollAccum) >= threshold {
+            onPageTurn?(scrollAccum < 0 ? 1 : -1)
+            scrollAccum = 0
+        }
+    }
+
     func hidePanel() {
         orderOut(nil)
     }
@@ -371,14 +403,15 @@ final class CandidatePanel: NSPanel {
         stack.spacing = 1.5 * z
         stack.edgeInsets = NSEdgeInsets(top: 5 * z, left: 5 * z, bottom: 5 * z, right: 5 * z)
 
-        for item in view.cands {
+        for (idx, item) in view.cands.enumerated() {
             guard item.count >= 5 else { continue }
             let num = item[0].intValue ?? 0
             let cand = item[1].stringValue ?? ""
             let selected = item[2].boolValue ?? false
             let aiPick = item[3].boolValue ?? false
             let desc = item[4].stringValue ?? ""
-            let row = CandidateRowView(num: num, cand: cand, selected: selected, aiPick: aiPick, desc: desc, zoom: z)
+            let row = CandidateRowView(pageIndex: idx, num: num, cand: cand, selected: selected, aiPick: aiPick, desc: desc, zoom: z)
+            row.onClick = { [weak self] i in self?.onCandidateClick?(i) }
             row.translatesAutoresizingMaskIntoConstraints = false
             stack.addArrangedSubview(row)
             // どの行も窓の内側いっぱいの幅にする (番号の列と候補の左端がそろう)
@@ -607,13 +640,23 @@ private func unescapeTSV(_ s: String) -> String {
 
 @objc(ExnerInputController)
 final class ExnerInputController: IMKInputController {
+    private static weak var activeController: ExnerInputController?
     private lazy var clientID: String = "mac:\(ObjectIdentifier(self).hashValue)"
+    private weak var lastClient: IMKTextInput?
     private var composing = false
     private var pollGen: UInt64 = 0
     private var lastCaretRect: NSRect?  // 最後に入力中だった場所 (自動登録の知らせを出す位置)
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
+        Self.activeController = self
+        if let c = sender as? IMKTextInput { lastClient = c }
+        CandidatePanel.shared.onCandidateClick = { idx in
+            Self.activeController?.handleCandidateClick(idx)
+        }
+        CandidatePanel.shared.onPageTurn = { delta in
+            Self.activeController?.handlePageTurn(delta)
+        }
     }
 
     override func deactivateServer(_ sender: Any!) {
@@ -634,25 +677,51 @@ final class ExnerInputController: IMKInputController {
         super.commitComposition(sender)
     }
 
-    // メニューバーの入力メニュー項目(AI 切り替え・ライブ変換切り替え・ユーザー辞書・設定フォルダー)
+    private func handleCandidateClick(_ pageIdx: Int) {
+        guard let client = lastClient else { return }
+        if EngineSocket.shared.request(clientID: clientID, line: "CLICK_CAND\t\(pageIdx)") == "1",
+           let st = EngineSocket.shared.request(clientID: clientID, line: "STATE_EX") {
+            pollGen &+= 1
+            applyResponse(st, client: client, gen: pollGen, allowPoll: false)
+            showNewWord()
+        }
+    }
+
+    private func handlePageTurn(_ delta: Int) {
+        guard let client = lastClient else { return }
+        if EngineSocket.shared.request(clientID: clientID, line: "PAGE\t\(delta)") == "1",
+           let st = EngineSocket.shared.request(clientID: clientID, line: "STATE_EX") {
+            applyResponse(st, client: client, gen: pollGen, allowPoll: false)
+        }
+    }
+
+    // メニューバーの入力メニュー項目(AI 切り替え・ライブ変換・シークレット・予測候補・句読点・キー設定・再変換・辞書)
     override func menu() -> NSMenu! {
         let m = NSMenu(title: "Exner IME")
         var aiOn = true
         var liveOn = false
         var kanaOn = false
+        var secretOn = false
+        var suggestOn = false
         var candSize = "medium"
         var spaceWidth = "auto"
+        var punctMode = "ten_maru"
+        var keymapPreset = "google"
         if let raw = EngineSocket.shared.request(clientID: clientID, line: "INFO"),
            let data = raw.data(using: .utf8),
            let info = try? JSONDecoder().decode(InfoPayload.self, from: data) {
             aiOn = info.ai_enabled
             liveOn = info.live_conversion
             kanaOn = info.kana_input ?? false
+            secretOn = info.secret_mode ?? false
+            suggestOn = info.suggest_enabled ?? false
             candSize = info.candidate_size ?? "medium"
             spaceWidth = info.space_mode ?? "auto"
+            punctMode = info.punct_mode ?? "ten_maru"
+            keymapPreset = info.keymap_preset ?? "google"
         }
 
-        let aiItem = NSMenuItem(title: "AI 変換 (F9)", action: #selector(toggleAI(_:)), keyEquivalent: "")
+        let aiItem = NSMenuItem(title: "AI で変換", action: #selector(toggleAI(_:)), keyEquivalent: "")
         aiItem.target = self
         aiItem.state = aiOn ? .on : .off
         m.addItem(aiItem)
@@ -662,10 +731,20 @@ final class ExnerInputController: IMKInputController {
         liveItem.state = liveOn ? .on : .off
         m.addItem(liveItem)
 
+        let suggestItem = NSMenuItem(title: "予測候補（Tab で補完）", action: #selector(toggleSuggest(_:)), keyEquivalent: "")
+        suggestItem.target = self
+        suggestItem.state = suggestOn ? .on : .off
+        m.addItem(suggestItem)
+
         let kanaItem = NSMenuItem(title: "かな入力", action: #selector(toggleKana(_:)), keyEquivalent: "")
         kanaItem.target = self
         kanaItem.state = kanaOn ? .on : .off
         m.addItem(kanaItem)
+
+        let secretItem = NSMenuItem(title: "シークレットモード（学習停止）", action: #selector(toggleSecret(_:)), keyEquivalent: "")
+        secretItem.target = self
+        secretItem.state = secretOn ? .on : .off
+        m.addItem(secretItem)
 
         // スペースの幅: 文字を入力していないときの Space。Shift を押すと逆の幅
         let spaceItem = NSMenuItem(title: "スペースの幅", action: nil, keyEquivalent: "")
@@ -679,6 +758,32 @@ final class ExnerInputController: IMKInputController {
         }
         spaceItem.submenu = spaceMenu
         m.addItem(spaceItem)
+
+        // 句読点の組み合わせ
+        let punctItem = NSMenuItem(title: "句読点", action: nil, keyEquivalent: "")
+        let punctMenu = NSMenu(title: "句読点")
+        for (key, name) in punctModes {
+            let item = NSMenuItem(title: name, action: #selector(setPunctMode(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = key
+            item.state = key == punctMode ? .on : .off
+            punctMenu.addItem(item)
+        }
+        punctItem.submenu = punctMenu
+        m.addItem(punctItem)
+
+        // キー設定プリセット
+        let kmItem = NSMenuItem(title: "キー設定", action: nil, keyEquivalent: "")
+        let kmMenu = NSMenu(title: "キー設定")
+        for (key, name) in keymapPresets {
+            let item = NSMenuItem(title: name, action: #selector(setKeymapPreset(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = key
+            item.state = key == keymapPreset ? .on : .off
+            kmMenu.addItem(item)
+        }
+        kmItem.submenu = kmMenu
+        m.addItem(kmItem)
 
         // 候補ウィンドウの大きさ: 小・標準・大・特大から選ぶ(次に候補を出したときから変わる)
         let sizeItem = NSMenuItem(title: "候補ウィンドウの大きさ", action: nil, keyEquivalent: "")
@@ -694,7 +799,10 @@ final class ExnerInputController: IMKInputController {
         m.addItem(sizeItem)
 
         m.addItem(.separator())
-        let dictItem = NSMenuItem(title: "ユーザー辞書…", action: #selector(openDictionary(_:)), keyEquivalent: "")
+        let reconvItem = NSMenuItem(title: "選択範囲を再変換", action: #selector(reconvertSelection(_:)), keyEquivalent: "")
+        reconvItem.target = self
+        m.addItem(reconvItem)
+        let dictItem = NSMenuItem(title: "ユーザー辞書（単語登録）…", action: #selector(openDictionary(_:)), keyEquivalent: "")
         dictItem.target = self
         m.addItem(dictItem)
         let openItem = NSMenuItem(title: "モデル・設定フォルダーを開く…", action: #selector(openSupportDir(_:)), keyEquivalent: "")
@@ -756,6 +864,14 @@ final class ExnerInputController: IMKInputController {
         _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_LIVE")
     }
 
+    @objc func toggleSuggest(_ sender: Any?) {
+        _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_SUGGEST")
+    }
+
+    @objc func toggleSecret(_ sender: Any?) {
+        _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_SECRET")
+    }
+
     /// かな入力とローマ字入力の切り替え。入力中の文字は常駐プロセスが確定して、次のキーで届く
     @objc func toggleKana(_ sender: Any?) {
         _ = EngineSocket.shared.request(clientID: clientID, line: "TOGGLE_KANA")
@@ -769,6 +885,31 @@ final class ExnerInputController: IMKInputController {
     @objc func setSpaceWidth(_ sender: Any?) {
         guard let key = (sender as? NSMenuItem)?.representedObject as? String else { return }
         _ = EngineSocket.shared.request(clientID: clientID, line: "SET_SPACE\t\(key)")
+    }
+
+    @objc func setPunctMode(_ sender: Any?) {
+        guard let key = (sender as? NSMenuItem)?.representedObject as? String else { return }
+        _ = EngineSocket.shared.request(clientID: clientID, line: "SET_OPT\tpunct_mode\t\(key)")
+    }
+
+    @objc func setKeymapPreset(_ sender: Any?) {
+        guard let key = (sender as? NSMenuItem)?.representedObject as? String else { return }
+        _ = EngineSocket.shared.request(clientID: clientID, line: "SET_OPT\tkeymap_preset\t\(key)")
+    }
+
+    @objc func reconvertSelection(_ sender: Any?) {
+        guard !composing, let client = lastClient else { return }
+        let sel = client.selectedRange()
+        guard sel.location != NSNotFound && sel.length > 0 && sel.length <= 64,
+              let text = client.attributedSubstring(from: sel)?.string, !text.isEmpty else { return }
+        let beforeLen = min(sel.location, 120)
+        let before = beforeLen > 0
+            ? (client.attributedSubstring(from: NSRange(location: sel.location - beforeLen, length: beforeLen))?.string ?? "")
+            : ""
+        guard let resp = EngineSocket.shared.request(clientID: clientID, line: "RECONVERT\t\(escapeTSV(text))\t\(escapeTSV(before))"),
+              resp.hasPrefix("1\t") else { return }
+        pollGen &+= 1
+        applyResponse(resp, client: client, gen: pollGen, explicitReplacement: sel)
     }
 
     /// ご意見のページを既定のブラウザーで開くだけ (IME 自身は通信しない)。付けるのは版と OS だけで、入力した内容は付けない
@@ -824,12 +965,19 @@ final class ExnerInputController: IMKInputController {
         switch event.keyCode {
         case 36, 76: return (0x0D, mods, "")   // Return / Keypad Enter
         case 48:     return (0x09, mods, "")   // Tab
-        case 49:
-            if flags.contains(.control) { return (0xF3, 0, "") } // Ctrl+Space で切り替え
-            return (0x20, mods, "")            // Space
+        case 49:     return (0x20, mods, "")   // Space (Ctrl+Space は Engine 側で toggle_ctrl_space に従う)
+        case 50:
+            // US 配列の Option + ` で日本語 / 英字をトグル
+            if flags.contains(.option) && !flags.contains(.control) && !flags.contains(.command) {
+                return (0xC0, mods, "")
+            }
         case 51:     return (0x08, mods, "")   // Delete (BackSpace)
         case 117:    return (0x2E, mods, "")   // Forward Delete
         case 53:     return (0x1B, mods, "")   // Escape
+        case 115:    return (0x24, mods, "")   // Home
+        case 119:    return (0x23, mods, "")   // End
+        case 116:    return (0x21, mods, "")   // PageUp
+        case 121:    return (0x22, mods, "")   // PageDown
         case 123:    return (0x25, mods, "")   // Left
         case 124:    return (0x27, mods, "")   // Right
         case 125:    return (0x28, mods, "")   // Down
@@ -883,7 +1031,7 @@ final class ExnerInputController: IMKInputController {
     }
 
     override func recognizedEvents(_ sender: Any!) -> Int {
-        // Shift だけを押したこと(flagsChanged)も受け取る。英字の語を終える Shift のタップに使う
+        // Shift だけを押したこと(flagsChanged)や左右 Option 単押し切り替えも受け取る
         return Int(NSEvent.EventTypeMask.keyDown.rawValue | NSEvent.EventTypeMask.flagsChanged.rawValue)
     }
 
@@ -912,10 +1060,22 @@ final class ExnerInputController: IMKInputController {
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         if Self.isPasswordField(sender) { return false }
+        Self.activeController = self
+        if let c = sender as? IMKTextInput { lastClient = c }
         if let event = event, event.type == .flagsChanged {
-            // 左右の Shift(56・60)が押されたときだけ知らせる。表示は変わらないので返事は使わず、アプリにも渡す
             if (event.keyCode == 56 || event.keyCode == 60) && event.modifierFlags.contains(.shift) {
-                _ = EngineSocket.shared.request(clientID: clientID, line: "KEY\t16\t1\t\t")
+                _ = EngineSocket.shared.request(clientID: clientID, line: "KEY_EX\t16\t1\t\t")
+            } else if event.keyCode == 58 || event.keyCode == 61 {
+                let vk = event.keyCode == 58 ? 0xA4 : 0xA5
+                if event.modifierFlags.contains(.option) {
+                    var mods = 4
+                    if event.modifierFlags.contains(.shift) { mods |= 1 }
+                    if event.modifierFlags.contains(.control) { mods |= 2 }
+                    if event.modifierFlags.contains(.command) { mods |= 8 }
+                    _ = EngineSocket.shared.request(clientID: clientID, line: "TEST\t\(vk)\t\(mods)")
+                } else {
+                    _ = EngineSocket.shared.request(clientID: clientID, line: "MOD_UP\t\(vk)")
+                }
             }
             return false
         }
@@ -933,16 +1093,25 @@ final class ExnerInputController: IMKInputController {
             let wantOn = (mapped.vk == -104)
             let curOn = (EngineSocket.shared.request(clientID: clientID, line: "MODE") == "1")
             if curOn != wantOn {
-                if let resp = EngineSocket.shared.request(clientID: clientID, line: "KEY\t243\t0\t\t") {
+                if let resp = EngineSocket.shared.request(clientID: clientID, line: "KEY_EX\t243\t0\t\t") {
                     applyResponse(resp, client: client, gen: gen)
                 }
             }
             return true
         }
 
+        // Ctrl+F7: 日本語入力がオンのときだけ単語登録(ユーザー辞書)を開く
+        if mapped.vk == 0x76 && mapped.mods == 2 {
+            if EngineSocket.shared.request(clientID: clientID, line: "MODE") == "1" {
+                openDictionary(nil)
+                return true
+            }
+            return false
+        }
+
         let doc = escapeTSV(surroundingContext(client))
         let pos = Self.jisPos[event.keyCode].map { String($0) } ?? ""
-        let cmd = "KEY\t\(mapped.vk)\t\(mapped.mods)\t\(doc)\t\(escapeTSV(mapped.ch))\t\(pos)"
+        let cmd = "KEY_EX\t\(mapped.vk)\t\(mapped.mods)\t\(doc)\t\(escapeTSV(mapped.ch))\t\(pos)"
         guard let resp = EngineSocket.shared.request(clientID: clientID, line: cmd) else {
             return false
         }
@@ -978,13 +1147,22 @@ final class ExnerInputController: IMKInputController {
         return try? JSONDecoder().decode(ViewPayload.self, from: data)
     }
 
-    private func buildMarkedString(disp: String, view: ViewPayload?) -> (NSAttributedString, NSRange, Int) {
-        guard let view = view, !view.cands.isEmpty else {
+    private static func utf16Offset(in s: String, codePoints cp: Int) -> Int {
+        if cp <= 0 { return 0 }
+        let scalars = s.unicodeScalars
+        if cp >= scalars.count { return s.utf16.count }
+        return String(scalars.prefix(cp)).utf16.count
+    }
+
+    private func buildMarkedString(disp: String, view: ViewPayload?, caretCp: Int) -> (NSAttributedString, NSRange, Int) {
+        let isSuggest = view?.suggest == true
+        guard let view = view, !view.cands.isEmpty, !isSuggest else {
             let attr = NSAttributedString(
                 string: disp,
                 attributes: [.underlineStyle: NSUnderlineStyle.single.rawValue]
             )
-            return (attr, NSRange(location: disp.utf16.count, length: 0), 0)
+            let u16 = caretCp >= 0 ? Self.utf16Offset(in: disp, codePoints: caretCp) : disp.utf16.count
+            return (attr, NSRange(location: u16, length: 0), u16)
         }
         if view.segs.isEmpty {
             let attr = NSAttributedString(
@@ -1020,23 +1198,43 @@ final class ExnerInputController: IMKInputController {
     }
 
     @discardableResult
-    private func applyResponse(_ resp: String, client: IMKTextInput, gen: UInt64, allowPoll: Bool = true) -> Bool {
+    private func applyResponse(_ resp: String, client: IMKTextInput, gen: UInt64, allowPoll: Bool = true, explicitReplacement: NSRange? = nil) -> Bool {
         let parts = resp.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
         let eat = (parts.first == "1")
         let commit = parts.count > 1 ? unescapeTSV(parts[1]) : ""
         let disp = parts.count > 2 ? unescapeTSV(parts[2]) : ""
+        let caretCp = parts.count > 3 ? (Int(parts[3]) ?? -1) : -1
+        let delBack = parts.count > 4 ? (Int(parts[4]) ?? 0) : 0
+
+        var repRange = explicitReplacement ?? NSRange(location: NSNotFound, length: NSNotFound)
+        if repRange.location == NSNotFound && delBack > 0 && !composing {
+            let sel = client.selectedRange()
+            if sel.location != NSNotFound && sel.location > 0 {
+                let fetchLen = min(sel.location, delBack * 2)
+                let probe = NSRange(location: sel.location - fetchLen, length: fetchLen)
+                if let prev = client.attributedSubstring(from: probe)?.string {
+                    let scalars = Array(prev.unicodeScalars)
+                    let tailScalars = scalars.suffix(min(delBack, scalars.count))
+                    let u16Del = String(String.UnicodeScalarView(tailScalars)).utf16.count
+                    if u16Del > 0 && sel.location >= u16Del {
+                        repRange = NSRange(location: sel.location - u16Del, length: u16Del)
+                    }
+                }
+            }
+        }
 
         if !commit.isEmpty {
-            client.insertText(commit, replacementRange: NSRange(location: NSNotFound, length: NSNotFound))
+            client.insertText(commit, replacementRange: repRange)
+            repRange = NSRange(location: NSNotFound, length: NSNotFound)
         }
         if !disp.isEmpty {
             composing = true
             let view = decodeView(EngineSocket.shared.request(clientID: clientID, line: "VIEW"))
-            let (marked, selRange, focusCharIdx) = buildMarkedString(disp: disp, view: view)
+            let (marked, selRange, focusCharIdx) = buildMarkedString(disp: disp, view: view, caretCp: caretCp)
             client.setMarkedText(
                 marked,
                 selectionRange: selRange,
-                replacementRange: NSRange(location: NSNotFound, length: NSNotFound)
+                replacementRange: repRange
             )
             var rect = NSRect.zero
             _ = client.attributes(forCharacterIndex: focusCharIdx, lineHeightRectangle: &rect)
@@ -1054,6 +1252,9 @@ final class ExnerInputController: IMKInputController {
                 schedulePendingPoll(client: client, lastDisp: disp, gen: gen, remaining: 40)
             }
         } else {
+            if repRange.location != NSNotFound {
+                client.insertText("", replacementRange: repRange)
+            }
             if composing {
                 client.setMarkedText(
                     "",
@@ -1071,7 +1272,7 @@ final class ExnerInputController: IMKInputController {
         guard remaining > 0 else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.035) { [weak self] in
             guard let self = self, self.composing, self.pollGen == gen else { return }
-            guard let st = EngineSocket.shared.request(clientID: self.clientID, line: "STATE") else { return }
+            guard let st = EngineSocket.shared.request(clientID: self.clientID, line: "STATE_EX") else { return }
             let sp = st.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
             let c2 = sp.count > 1 ? unescapeTSV(sp[1]) : ""
             let d2 = sp.count > 2 ? unescapeTSV(sp[2]) : ""

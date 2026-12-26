@@ -239,9 +239,11 @@ std::wstring ClientId() {
 
 // ------------------------------------------------------------------ 入力中の文字の見た目
 
+enum AttrKind { kAttrInput = 0, kAttrConverted = 1, kAttrTarget = 2, kAttrCount = 3 };
+
 class DisplayAttributeInfo : public ITfDisplayAttributeInfo {
 public:
-    DisplayAttributeInfo() { InterlockedIncrement(&g_refs); }
+    explicit DisplayAttributeInfo(AttrKind kind = kAttrInput) : kind_(kind) { InterlockedIncrement(&g_refs); }
     virtual ~DisplayAttributeInfo() { InterlockedDecrement(&g_refs); }
 
     STDMETHODIMP QueryInterface(REFIID riid, void **ppv) override {
@@ -260,33 +262,52 @@ public:
         return r;
     }
     STDMETHODIMP GetGUID(GUID *pguid) override {
-        *pguid = GUID_ExnerAttrInput;
+        if (!pguid) return E_INVALIDARG;
+        *pguid = kind_ == kAttrTarget ? GUID_ExnerAttrTarget
+               : kind_ == kAttrConverted ? GUID_ExnerAttrConverted
+               : GUID_ExnerAttrInput;
         return S_OK;
     }
     STDMETHODIMP GetDescription(BSTR *desc) override {
-        *desc = SysAllocString(L"Exner IME 入力中");
+        if (!desc) return E_INVALIDARG;
+        const wchar_t *s = kind_ == kAttrTarget ? L"Exner IME 注目文節"
+                         : kind_ == kAttrConverted ? L"Exner IME 変換文節"
+                         : L"Exner IME 入力中";
+        *desc = SysAllocString(s);
         return *desc ? S_OK : E_OUTOFMEMORY;
     }
     STDMETHODIMP GetAttributeInfo(TF_DISPLAYATTRIBUTE *pda) override {
-        *pda = Attr();
+        if (!pda) return E_INVALIDARG;
+        *pda = Attr(kind_);
         return S_OK;
     }
     STDMETHODIMP SetAttributeInfo(const TF_DISPLAYATTRIBUTE *) override { return E_NOTIMPL; }
     STDMETHODIMP Reset() override { return S_OK; }
 
-    static TF_DISPLAYATTRIBUTE Attr() {
+    static TF_DISPLAYATTRIBUTE Attr(AttrKind kind) {
         TF_DISPLAYATTRIBUTE a = {};
         a.crText.type = TF_CT_NONE;
         a.crBk.type = TF_CT_NONE;
-        a.lsStyle = TF_LS_DOT;  // Microsoft IME と同じ点線の下線
-        a.fBoldLine = FALSE;
         a.crLine.type = TF_CT_NONE;
-        a.bAttr = TF_ATTR_INPUT;
+        if (kind == kAttrTarget) {
+            a.lsStyle = TF_LS_SOLID;
+            a.fBoldLine = TRUE;  // 注目文節は太い実線(文節区切りが一目で分かる)
+            a.bAttr = TF_ATTR_TARGET_CONVERTED;
+        } else if (kind == kAttrConverted) {
+            a.lsStyle = TF_LS_SOLID;
+            a.fBoldLine = FALSE;  // 非注目文節は細い実線
+            a.bAttr = TF_ATTR_CONVERTED;
+        } else {
+            a.lsStyle = TF_LS_DOT;  // 未変換の入力中は点線
+            a.fBoldLine = FALSE;
+            a.bAttr = TF_ATTR_INPUT;
+        }
         return a;
     }
 
 private:
     LONG refs_ = 1;
+    AttrKind kind_;
 };
 
 class EnumDisplayAttributeInfo : public IEnumTfDisplayAttributeInfo {
@@ -317,10 +338,8 @@ public:
     }
     STDMETHODIMP Next(ULONG count, ITfDisplayAttributeInfo **info, ULONG *fetched) override {
         ULONG n = 0;
-        if (count > 0 && pos_ == 0) {
-            info[0] = new DisplayAttributeInfo();
-            n = 1;
-            pos_ = 1;
+        while (n < count && pos_ < (ULONG)kAttrCount) {
+            info[n++] = new DisplayAttributeInfo((AttrKind)pos_++);
         }
         if (fetched) *fetched = n;
         return n == count ? S_OK : S_FALSE;
@@ -330,8 +349,10 @@ public:
         return S_OK;
     }
     STDMETHODIMP Skip(ULONG count) override {
-        if (count > 0 && pos_ == 0) pos_ = 1;
-        return pos_ == 1 && count <= 1 ? S_OK : S_FALSE;
+        ULONG avail = pos_ < (ULONG)kAttrCount ? (ULONG)kAttrCount - pos_ : 0;
+        ULONG step = count < avail ? count : avail;
+        pos_ += step;
+        return step == count ? S_OK : S_FALSE;
     }
 
 private:
@@ -343,7 +364,7 @@ private:
 
 // ------------------------------------------------------------------ 言語バーの「入力モード」の項目
 // Windows 8 以降のタスクバーの入力インジケーターと入力方式の一覧(Win+Space)は、この項目のアイコンを使う。
-// 無いと言語の略号(「日本」)が出る。アイコンは tip.rc の 2 番(あ、日本語)と 3 番(A、英字)。押すと切り替わる。
+// 無いと言語の略号(「日本」)が出る。アイコンは tip.rc の 2 番(あ、日本語)と 3 番(A、英字)。左クリックで切り替え、右クリックでメニューを出す。
 
 // {2C77A81E-41CC-4178-A3A7-5F8A987568E6}
 const GUID GUID_LBI_INPUTMODE_ = {0x2c77a81e, 0x41cc, 0x4178, {0xa3, 0xa7, 0x5f, 0x8a, 0x98, 0x75, 0x68, 0xe6}};
@@ -423,13 +444,25 @@ public:
     STDMETHODIMP Show(BOOL) override { return S_OK; }
     STDMETHODIMP GetTooltipString(BSTR *tip) override {
         if (!tip) return E_INVALIDARG;
-        *tip = SysAllocString(on_ ? L"Exner IME — 日本語" : L"Exner IME — 英字");
+        *tip = SysAllocString(on_ ? L"Exner IME — 日本語（右クリックで設定・辞書）"
+                                  : L"Exner IME — 英字（右クリックで設定・辞書）");
         return *tip ? S_OK : E_OUTOFMEMORY;
     }
     // ITfLangBarItemButton
-    STDMETHODIMP OnClick(TfLBIClick click, POINT, const RECT *) override;
-    STDMETHODIMP InitMenu(ITfMenu *) override { return E_NOTIMPL; }
-    STDMETHODIMP OnMenuSelect(UINT) override { return E_NOTIMPL; }
+    STDMETHODIMP OnClick(TfLBIClick click, POINT pt, const RECT *) override;
+    STDMETHODIMP InitMenu(ITfMenu *pMenu) override {
+        if (!pMenu) return E_INVALIDARG;
+        auto add = [&](UINT id, const wchar_t *label) {
+            pMenu->AddMenuItem(id, 0, nullptr, nullptr, label, (ULONG)wcslen(label), nullptr);
+        };
+        add(1, L"設定…");
+        add(2, L"ユーザー辞書（単語登録）…");
+        add(3, L"AI で変換（オン/オフ）");
+        add(4, L"ライブ変換（オン/オフ）");
+        add(5, L"シークレットモード（オン/オフ）");
+        return S_OK;
+    }
+    STDMETHODIMP OnMenuSelect(UINT wID) override;
     STDMETHODIMP GetIcon(HICON *icon) override {
         if (!icon) return E_INVALIDARG;
         int cx = GetSystemMetrics(SM_CXSMICON), cy = GetSystemMetrics(SM_CYSMICON);
@@ -496,12 +529,61 @@ private:
     LONG refs_ = 1;
 };
 
+struct PreservedKeySpec {
+    GUID guid;
+    TF_PRESERVEDKEY pk;
+    int exnerMods;
+    const wchar_t *desc;
+};
+
+// Windows の WM_SYSKEYDOWN 等で OS/メニューに吸われてしまう切り替えキーを TSF に保持登録する。
+// OnPreservedKey の中で ExnerIME.exe に TEST を聞き、設定で無効なら *eaten = FALSE でアプリへそのまま通す。
+const PreservedKeySpec kPreservedKeys[] = {
+    // Alt + ` (US 配列の IME 切り替え: Alt + VK_OEM_3)
+    {{0x9b6e0d11, 0x3f24, 0x4b77, {0x92, 0x51, 0x4e, 0x71, 0x80, 0x15, 0x00, 0x01}}, {0xC0, TF_MOD_ALT}, 4, L"Exner IME 切り替え (Alt+`)"},
+    // Alt + 半角/全角 (JIS 配列: Alt + VK_KANJI)
+    {{0x9b6e0d11, 0x3f24, 0x4b77, {0x92, 0x51, 0x4e, 0x71, 0x80, 0x15, 0x00, 0x02}}, {0x19, TF_MOD_ALT}, 4, L"Exner IME 切り替え (Alt+半角/全角)"},
+    // 半角/全角 (0x19, 0xF3, 0xF4)
+    {{0x9b6e0d11, 0x3f24, 0x4b77, {0x92, 0x51, 0x4e, 0x71, 0x80, 0x15, 0x00, 0x03}}, {0x19, 0}, 0, L"Exner IME 切り替え (半角/全角)"},
+    {{0x9b6e0d11, 0x3f24, 0x4b77, {0x92, 0x51, 0x4e, 0x71, 0x80, 0x15, 0x00, 0x04}}, {0xF3, 0}, 0, L"Exner IME 切り替え (半角/全角)"},
+    {{0x9b6e0d11, 0x3f24, 0x4b77, {0x92, 0x51, 0x4e, 0x71, 0x80, 0x15, 0x00, 0x05}}, {0xF4, 0}, 0, L"Exner IME 切り替え (半角/全角)"},
+    // Ctrl + Space (設定が off または JIS 自動のときは *eaten = FALSE でアプリへそのまま渡す)
+    {{0x9b6e0d11, 0x3f24, 0x4b77, {0x92, 0x51, 0x4e, 0x71, 0x80, 0x15, 0x00, 0x06}}, {0x20, TF_MOD_CONTROL}, 2, L"Exner IME 切り替え (Ctrl+Space)"},
+    // Shift + CapsLock / 英数 (設定で有効にしたときだけ反応)
+    {{0x9b6e0d11, 0x3f24, 0x4b77, {0x92, 0x51, 0x4e, 0x71, 0x80, 0x15, 0x00, 0x07}}, {0x14, TF_MOD_SHIFT}, 1, L"Exner IME 切り替え (Shift+CapsLock)"},
+    {{0x9b6e0d11, 0x3f24, 0x4b77, {0x92, 0x51, 0x4e, 0x71, 0x80, 0x15, 0x00, 0x08}}, {0xF0, 0}, 0, L"Exner IME 切り替え (英数)"},
+};
+
+// コードポイント単位のオフセットを UTF-16 (wchar_t) のインデックスに変換する(サロゲートペアの絵文字を割らない)
+size_t Utf16Offset(const std::wstring &s, int cpOffset) {
+    if (cpOffset <= 0) return 0;
+    size_t i = 0;
+    int cp = 0;
+    while (i < s.size() && cp < cpOffset) {
+        if (s[i] >= 0xD800 && s[i] <= 0xDBFF && i + 1 < s.size() && s[i + 1] >= 0xDC00 && s[i + 1] <= 0xDFFF)
+            i += 2;
+        else
+            i += 1;
+        cp++;
+    }
+    return i;
+}
+
+int ParseInt(const std::wstring &s, int defVal = 0) {
+    if (s.empty()) return defVal;
+    wchar_t *end = nullptr;
+    long v = wcstol(s.c_str(), &end, 10);
+    return end && end != s.c_str() ? (int)v : defVal;
+}
+
 class TextService : public ITfTextInputProcessorEx_,
                     public ITfThreadMgrEventSink,
                     public ITfKeyEventSink,
                     public ITfCompositionSink,
                     public ITfCompartmentEventSink,
-                    public ITfDisplayAttributeProvider_ {
+                    public ITfDisplayAttributeProvider_,
+                    public ITfFunctionProvider,
+                    public ITfFnReconversion_ {
 public:
     TextService() { InterlockedIncrement(&g_refs); }
     virtual ~TextService() { InterlockedDecrement(&g_refs); }
@@ -520,6 +602,10 @@ public:
             *ppv = static_cast<ITfCompartmentEventSink *>(this);
         else if (riid == IID_ITfDisplayAttributeProvider_)
             *ppv = static_cast<ITfDisplayAttributeProvider_ *>(this);
+        else if (riid == IID_ITfFunctionProvider)
+            *ppv = static_cast<ITfFunctionProvider *>(this);
+        else if (riid == IID_ITfFunction_ || riid == IID_ITfFnReconversion_)
+            *ppv = static_cast<ITfFnReconversion_ *>(this);
         else {
             *ppv = nullptr;
             return E_NOINTERFACE;
@@ -552,12 +638,26 @@ public:
         ITfKeystrokeMgr *keys = nullptr;
         if (SUCCEEDED(tm_->QueryInterface(IID_ITfKeystrokeMgr, (void **)&keys))) {
             keys->AdviseKeyEventSink(cid_, static_cast<ITfKeyEventSink *>(this), TRUE);
+            if (!disabled_) {
+                for (const auto &sp : kPreservedKeys)
+                    keys->PreserveKey(cid_, sp.guid, &sp.pk, sp.desc, (ULONG)wcslen(sp.desc));
+                preserved_ = true;
+            }
             keys->Release();
+        }
+        ITfSourceSingle *single = nullptr;
+        if (!disabled_ && SUCCEEDED(tm_->QueryInterface(IID_ITfSourceSingle, (void **)&single))) {
+            if (SUCCEEDED(single->AdviseSingleSink(cid_, IID_ITfFunctionProvider,
+                                                   static_cast<ITfFunctionProvider *>(this))))
+                funcAdvised_ = true;
+            single->Release();
         }
         ITfCategoryMgr *cat = nullptr;
         if (SUCCEEDED(CoCreateInstance(CLSID_TF_CategoryMgr, nullptr, CLSCTX_INPROC_SERVER, IID_ITfCategoryMgr,
                                        (void **)&cat))) {
             cat->RegisterGUID(GUID_ExnerAttrInput, &attrAtom_);
+            cat->RegisterGUID(GUID_ExnerAttrConverted, &attrConvAtom_);
+            cat->RegisterGUID(GUID_ExnerAttrTarget, &attrTargetAtom_);
             cat->Release();
         }
         ITfLangBarItemMgr *lbm = nullptr;
@@ -602,8 +702,20 @@ public:
             compCtx_->Release();
             compCtx_ = nullptr;
         }
+        if (funcAdvised_ && tm_) {
+            ITfSourceSingle *single = nullptr;
+            if (SUCCEEDED(tm_->QueryInterface(IID_ITfSourceSingle, (void **)&single))) {
+                single->UnadviseSingleSink(cid_, IID_ITfFunctionProvider);
+                single->Release();
+            }
+            funcAdvised_ = false;
+        }
         ITfKeystrokeMgr *keys = nullptr;
         if (tm_ && SUCCEEDED(tm_->QueryInterface(IID_ITfKeystrokeMgr, (void **)&keys))) {
+            if (preserved_) {
+                for (const auto &sp : kPreservedKeys) keys->UnpreserveKey(sp.guid, &sp.pk);
+                preserved_ = false;
+            }
             keys->UnadviseKeyEventSink(cid_);
             keys->Release();
         }
@@ -647,27 +759,35 @@ public:
     // ITfKeyEventSink
     STDMETHODIMP OnSetFocus(BOOL) override { return S_OK; }
 
-    STDMETHODIMP OnTestKeyDown(ITfContext *ctx, WPARAM wp, LPARAM, BOOL *eaten) override {
+    STDMETHODIMP OnTestKeyDown(ITfContext *ctx, WPARAM wp, LPARAM lp, BOOL *eaten) override {
         *eaten = FALSE;
+        if (disabled_ || PassThrough(ctx) || !EnsureConnected()) return S_OK;
+        unsigned vk = NormalizeVk(wp, lp);
+        int mods = KeyMods();
+        if (!comp_ && vk == VK_CONVERT && (mods & (2 | 4 | 8)) == 0 && HasSelection(ctx)) {
+            *eaten = TRUE;
+            return S_OK;
+        }
         std::wstring resp;
-        if (!disabled_ && !PassThrough(ctx) && EnsureConnected() && pipe_.Call(L"TEST\t" + KeyArgs(wp), resp)) *eaten = resp == L"1";
+        if (pipe_.Call(L"TEST\t" + KeyArgsWithMods(vk, mods), resp)) *eaten = resp == L"1";
         return S_OK;
     }
 
-    STDMETHODIMP OnKeyDown(ITfContext *ctx, WPARAM wp, LPARAM, BOOL *eaten) override;
+    STDMETHODIMP OnKeyDown(ITfContext *ctx, WPARAM wp, LPARAM lp, BOOL *eaten) override;
 
     STDMETHODIMP OnTestKeyUp(ITfContext *, WPARAM, LPARAM, BOOL *eaten) override {
         *eaten = FALSE;
         return S_OK;
     }
-    STDMETHODIMP OnKeyUp(ITfContext *, WPARAM, LPARAM, BOOL *eaten) override {
+    STDMETHODIMP OnKeyUp(ITfContext *, WPARAM wp, LPARAM lp, BOOL *eaten) override {
         *eaten = FALSE;
+        if (!disabled_ && (wp == VK_MENU || wp == VK_LMENU || wp == VK_RMENU) && pipe_.Connected()) {
+            unsigned vk = NormalizeVk(wp, lp);
+            Notify(L"MOD_UP\t" + std::to_wstring(vk));
+        }
         return S_OK;
     }
-    STDMETHODIMP OnPreservedKey(ITfContext *, REFGUID, BOOL *eaten) override {
-        *eaten = FALSE;
-        return S_OK;
-    }
+    STDMETHODIMP OnPreservedKey(ITfContext *ctx, REFGUID rguid, BOOL *eaten) override;
 
     // ITfCompositionSink: アプリ側が入力中の文字を確定させた(クリックで別の場所に移ったなど)
     STDMETHODIMP OnCompositionTerminated(TfEditCookie, ITfComposition *comp) override {
@@ -704,23 +824,75 @@ public:
         return S_OK;
     }
     STDMETHODIMP GetDisplayAttributeInfo(REFGUID guid, ITfDisplayAttributeInfo **info) override {
-        if (guid != GUID_ExnerAttrInput) {
-            *info = nullptr;
-            return E_INVALIDARG;
+        if (!info) return E_INVALIDARG;
+        if (guid == GUID_ExnerAttrInput) {
+            *info = new DisplayAttributeInfo(kAttrInput);
+            return S_OK;
         }
-        *info = new DisplayAttributeInfo();
+        if (guid == GUID_ExnerAttrConverted) {
+            *info = new DisplayAttributeInfo(kAttrConverted);
+            return S_OK;
+        }
+        if (guid == GUID_ExnerAttrTarget) {
+            *info = new DisplayAttributeInfo(kAttrTarget);
+            return S_OK;
+        }
+        *info = nullptr;
+        return E_INVALIDARG;
+    }
+
+    // ITfFunctionProvider & ITfFnReconversion (右クリックメニューやアプリの「再変換」要求に対応)
+    STDMETHODIMP GetType(GUID *guid) override {
+        if (!guid) return E_INVALIDARG;
+        static const GUID kGuidNull = {};
+        *guid = kGuidNull;
         return S_OK;
     }
+    STDMETHODIMP GetDescription(BSTR *desc) override {
+        if (!desc) return E_INVALIDARG;
+        *desc = SysAllocString(L"Exner IME Function Provider");
+        return *desc ? S_OK : E_OUTOFMEMORY;
+    }
+    STDMETHODIMP GetFunction(REFGUID rguid, REFIID riid, IUnknown **func) override {
+        if (!func) return E_INVALIDARG;
+        *func = nullptr;
+        static const GUID kGuidNull = {};
+        if (rguid != kGuidNull && rguid != CLSID_Exner) return E_NOINTERFACE;
+        if (riid == IID_ITfFnReconversion_ || riid == IID_ITfFunction_ || riid == IID_IUnknown) {
+            *func = static_cast<ITfFnReconversion_ *>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP GetDisplayName(BSTR *name) override {
+        if (!name) return E_INVALIDARG;
+        *name = SysAllocString(L"再変換");
+        return *name ? S_OK : E_OUTOFMEMORY;
+    }
+    STDMETHODIMP QueryRange(ITfRange *range, ITfRange **newRange, BOOL *convertable) override;
+    STDMETHODIMP GetReconversion(ITfRange *, ITfCandidateList_ **candList) override {
+        if (candList) *candList = nullptr;
+        return E_NOTIMPL;
+    }
+    STDMETHODIMP Reconvert(ITfRange *range) override;
 
     // ---- edit session から使う
     bool IsPasswordField(TfEditCookie ec, ITfContext *ctx);
-    void Apply(TfEditCookie ec, ITfContext *ctx, const std::wstring &commit, const std::wstring &text, bool hasText);
+    void Apply(TfEditCookie ec, ITfContext *ctx, const std::wstring &commit, const std::wstring &text, bool hasText,
+               int caretCp = -1, int deleteBackCp = 0, ITfRange *replaceRange = nullptr, int focusLenCp = 0);
     std::wstring ReadContext(TfEditCookie ec, ITfContext *ctx);
+    void ReadSelectionAndContext(TfEditCookie ec, ITfContext *ctx, ITfRange *target, std::wstring &selOut,
+                                 std::wstring &beforeOut);
     void Refresh();
     void SyncMode();
     void ToggleMode();
+    void OpenTrayMenu(POINT pt);
+    void OnLangBarMenu(UINT id);
 
 private:
+    bool HasSelection(ITfContext *ctx);
+    bool ProcessKey(ITfContext *ctx, unsigned vk, int mods);
     // キーを ExnerIME.exe に送らず、そのままアプリに渡す欄か
     bool PassThrough(ITfContext *ctx);
     static bool ContextFlag(ITfContext *ctx, REFGUID guid) {
@@ -821,12 +993,20 @@ private:
         if (pipe_.Connected()) pipe_.Call(msg, resp);
     }
 
-    static std::wstring KeyArgs(WPARAM vk) {
-        int mods = (GetKeyState(VK_SHIFT) < 0 ? 1 : 0) | (GetKeyState(VK_CONTROL) < 0 ? 2 : 0) |
-                   (GetKeyState(VK_MENU) < 0 ? 4 : 0) |
-                   ((GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) ? 8 : 0) |
-                   ((GetKeyState(VK_CAPITAL) & 1) ? 16 : 0);
-        return std::to_wstring((unsigned)vk) + L"\t" + std::to_wstring(mods);
+    static unsigned NormalizeVk(WPARAM wp, LPARAM lp) {
+        if (wp == VK_MENU) return (lp & (1L << 24)) ? VK_RMENU : VK_LMENU;
+        return (unsigned)wp;
+    }
+
+    static int KeyMods() {
+        return (GetKeyState(VK_SHIFT) < 0 ? 1 : 0) | (GetKeyState(VK_CONTROL) < 0 ? 2 : 0) |
+               (GetKeyState(VK_MENU) < 0 ? 4 : 0) |
+               ((GetKeyState(VK_LWIN) < 0 || GetKeyState(VK_RWIN) < 0) ? 8 : 0) |
+               ((GetKeyState(VK_CAPITAL) & 1) ? 16 : 0);
+    }
+
+    static std::wstring KeyArgsWithMods(unsigned vk, int mods) {
+        return std::to_wstring(vk) + L"\t" + std::to_wstring(mods);
     }
 
     LONG refs_ = 1;
@@ -834,6 +1014,8 @@ private:
     TfClientId cid_ = TF_CLIENTID_NULL;
     DWORD tmCookie_ = TF_INVALID_COOKIE;
     TfGuidAtom attrAtom_ = TF_INVALID_GUIDATOM;
+    TfGuidAtom attrConvAtom_ = TF_INVALID_GUIDATOM;
+    TfGuidAtom attrTargetAtom_ = TF_INVALID_GUIDATOM;
     ITfComposition *comp_ = nullptr;
     ITfContext *compCtx_ = nullptr;
     Pipe pipe_;
@@ -841,6 +1023,8 @@ private:
     HWND msgWnd_ = nullptr;
     HANDLE eventsThread_ = nullptr, stopEvents_ = nullptr;
     bool disabled_ = false;
+    bool preserved_ = false;
+    bool funcAdvised_ = false;
     InputModeItem *modeItem_ = nullptr;
     DWORD ocCookie_ = TF_INVALID_COOKIE;
     bool modeOn_ = false, syncing_ = false;
@@ -867,18 +1051,54 @@ public:
     std::wstring text;
 };
 
+class ReadSelectionSession : public EditSession {
+public:
+    ReadSelectionSession(TextService *ts, ITfContext *ctx, ITfRange *target = nullptr)
+        : EditSession(ts, ctx), target_(target) {
+        if (target_) target_->AddRef();
+    }
+    ~ReadSelectionSession() override {
+        if (target_) target_->Release();
+    }
+    STDMETHODIMP DoEditSession(TfEditCookie ec) override {
+        ts_->ReadSelectionAndContext(ec, ctx_, target_, selected, before);
+        return S_OK;
+    }
+    std::wstring selected, before;
+
+private:
+    ITfRange *target_;
+};
+
 class ApplySession : public EditSession {
 public:
-    ApplySession(TextService *ts, ITfContext *ctx, std::wstring commit, std::wstring text, bool hasText)
-        : EditSession(ts, ctx), commit_(std::move(commit)), text_(std::move(text)), hasText_(hasText) {}
+    ApplySession(TextService *ts, ITfContext *ctx, std::wstring commit, std::wstring text, bool hasText,
+                 int caretCp = -1, int deleteBackCp = 0, ITfRange *replaceRange = nullptr, int focusLenCp = 0)
+        : EditSession(ts, ctx),
+          commit_(std::move(commit)),
+          text_(std::move(text)),
+          hasText_(hasText),
+          caretCp_(caretCp),
+          deleteBackCp_(deleteBackCp),
+          replaceRange_(replaceRange),
+          focusLenCp_(focusLenCp) {
+        if (replaceRange_) replaceRange_->AddRef();
+    }
+    ~ApplySession() override {
+        if (replaceRange_) replaceRange_->Release();
+    }
     STDMETHODIMP DoEditSession(TfEditCookie ec) override {
-        ts_->Apply(ec, ctx_, commit_, text_, hasText_);
+        ts_->Apply(ec, ctx_, commit_, text_, hasText_, caretCp_, deleteBackCp_, replaceRange_, focusLenCp_);
         return S_OK;
     }
 
 private:
     std::wstring commit_, text_;
     bool hasText_;
+    int caretCp_;
+    int deleteBackCp_;
+    ITfRange *replaceRange_;
+    int focusLenCp_;
 };
 
 class PasswordCheckSession : public EditSession {
@@ -937,10 +1157,56 @@ bool TextService::IsPasswordField(TfEditCookie ec, ITfContext *ctx) {
     return password;
 }
 
-// 応答: "<アプリに渡さない 0/1>\t<確定する文字>\t<入力中の文字>"
-STDMETHODIMP TextService::OnKeyDown(ITfContext *ctx, WPARAM wp, LPARAM, BOOL *eaten) {
-    *eaten = FALSE;
-    if (disabled_ || PassThrough(ctx) || !EnsureConnected()) return S_OK;
+bool TextService::HasSelection(ITfContext *ctx) {
+    if (!ctx) return false;
+    auto *s = new ReadSelectionSession(this, ctx);
+    HRESULT hr = E_FAIL;
+    bool ok = SUCCEEDED(ctx->RequestEditSession(cid_, s, TF_ES_SYNC | TF_ES_READ, &hr)) && SUCCEEDED(hr) &&
+              !s->selected.empty() && s->selected.size() <= 64;
+    s->Release();
+    return ok;
+}
+
+// KEY_EX 応答: "<0/1>\t<確定する文字>\t<入力中の文字>\t<カーソル位置>\t<直前削除文字数>\t<注目文節長>"
+bool TextService::ProcessKey(ITfContext *ctx, unsigned vk, int mods) {
+    if (disabled_ || PassThrough(ctx) || !EnsureConnected()) return false;
+    if (!comp_ && vk == VK_CONVERT && (mods & (2 | 4 | 8)) == 0) {
+        auto *rs = new ReadSelectionSession(this, ctx);
+        HRESULT hr = S_OK;
+        ctx->RequestEditSession(cid_, rs, TF_ES_SYNC | TF_ES_READ, &hr);
+        std::wstring sel = rs->selected, before = rs->before;
+        rs->Release();
+        if (!sel.empty() && sel.size() <= 64) {
+            std::wstring resp;
+            if (pipe_.Call(L"RECONVERT\t" + Escape(sel) + L"\t" + Escape(before), resp)) {
+                auto parts = Split(resp);
+                if (parts.size() >= 3 && parts[0] == L"1" && !parts[2].empty()) {
+                    int caret = parts.size() >= 4 ? ParseInt(parts[3], -1) : -1;
+                    int focusLen = parts.size() >= 6 ? ParseInt(parts[5], 0) : 0;
+                    auto *as = new ApplySession(this, ctx, Unescape(parts[1]), Unescape(parts[2]), true, caret, 0,
+                                                nullptr, focusLen);
+                    ctx->RequestEditSession(cid_, as, TF_ES_SYNC | TF_ES_READWRITE, &hr);
+                    as->Release();
+                    return true;
+                }
+            }
+        }
+    }
+    // 未入力時の Ctrl+F7: 選択文字列があればそれを単語登録画面の「語」に引き渡す(IME オフ時は TEST=0 なので通さない)
+    if (!comp_ && vk == VK_F7 && mods == 2) {
+        std::wstring testResp;
+        if (!pipe_.Call(L"TEST\t" + KeyArgsWithMods(vk, mods), testResp) || testResp != L"1") return false;
+        auto *rs = new ReadSelectionSession(this, ctx);
+        HRESULT hr = S_OK;
+        ctx->RequestEditSession(cid_, rs, TF_ES_SYNC | TF_ES_READ, &hr);
+        std::wstring sel = rs->selected;
+        rs->Release();
+        if (!sel.empty() && sel.size() <= 64) {
+            std::wstring resp;
+            pipe_.Call(L"OPEN_DICT\t" + Escape(sel), resp);
+            return true;
+        }
+    }
     std::wstring before;
     if (!comp_) {  // 打ち始め: カーソルの前の文章を文脈として渡す
         auto *s = new ReadContextSession(this, ctx);
@@ -950,15 +1216,88 @@ STDMETHODIMP TextService::OnKeyDown(ITfContext *ctx, WPARAM wp, LPARAM, BOOL *ea
         s->Release();
     }
     std::wstring resp;
-    if (!pipe_.Call(L"KEY\t" + KeyArgs(wp) + L"\t" + Escape(before), resp)) return S_OK;
+    if (!pipe_.Call(L"KEY_EX\t" + KeyArgsWithMods(vk, mods) + L"\t" + Escape(before), resp)) return false;
     auto parts = Split(resp);
-    if (parts.size() < 3 || parts[0] != L"1") return S_OK;
-    *eaten = TRUE;
-    auto *s = new ApplySession(this, ctx, Unescape(parts[1]), Unescape(parts[2]), !parts[2].empty());
+    if (parts.size() < 3 || parts[0] != L"1") return false;
+    int caret = parts.size() >= 4 ? ParseInt(parts[3], -1) : -1;
+    int delBack = parts.size() >= 5 ? ParseInt(parts[4], 0) : 0;
+    int focusLen = parts.size() >= 6 ? ParseInt(parts[5], 0) : 0;
+    auto *s = new ApplySession(this, ctx, Unescape(parts[1]), Unescape(parts[2]), !parts[2].empty(), caret, delBack,
+                               nullptr, focusLen);
     HRESULT hr = S_OK;
     ctx->RequestEditSession(cid_, s, TF_ES_SYNC | TF_ES_READWRITE, &hr);
     s->Release();
+    return true;
+}
+
+STDMETHODIMP TextService::OnKeyDown(ITfContext *ctx, WPARAM wp, LPARAM lp, BOOL *eaten) {
+    *eaten = ProcessKey(ctx, NormalizeVk(wp, lp), KeyMods()) ? TRUE : FALSE;
     return S_OK;
+}
+
+STDMETHODIMP TextService::OnPreservedKey(ITfContext *ctx, REFGUID rguid, BOOL *eaten) {
+    *eaten = FALSE;
+    if (disabled_ || PassThrough(ctx) || !EnsureConnected()) return S_OK;
+    for (const auto &sp : kPreservedKeys) {
+        if (sp.guid == rguid) {
+            int mods = (KeyMods() & 16) | sp.exnerMods;
+            std::wstring resp;
+            if (!pipe_.Call(L"TEST\t" + KeyArgsWithMods(sp.pk.uVKey, mods), resp) || resp != L"1") return S_OK;
+            if (ProcessKey(ctx, sp.pk.uVKey, mods)) {
+                *eaten = TRUE;
+                SyncMode();  // タスクバーの「あ/A」を即座に同期する
+            }
+            return S_OK;
+        }
+    }
+    return S_OK;
+}
+
+STDMETHODIMP TextService::QueryRange(ITfRange *range, ITfRange **newRange, BOOL *convertable) {
+    if (!range || !convertable) return E_INVALIDARG;
+    *convertable = FALSE;
+    if (newRange) *newRange = nullptr;
+    if (disabled_ || comp_) return S_OK;
+    ITfContext *ctx = nullptr;
+    if (FAILED(range->GetContext(&ctx)) || !ctx) return S_OK;
+    auto *rs = new ReadSelectionSession(this, ctx, range);
+    HRESULT hr = E_FAIL;
+    if (SUCCEEDED(ctx->RequestEditSession(cid_, rs, TF_ES_SYNC | TF_ES_READ, &hr)) && SUCCEEDED(hr) &&
+        !rs->selected.empty() && rs->selected.size() <= 64) {
+        *convertable = TRUE;
+        if (newRange) range->Clone(newRange);
+    }
+    rs->Release();
+    ctx->Release();
+    return S_OK;
+}
+
+STDMETHODIMP TextService::Reconvert(ITfRange *range) {
+    if (!range || disabled_ || comp_ || !EnsureConnected()) return E_FAIL;
+    ITfContext *ctx = nullptr;
+    if (FAILED(range->GetContext(&ctx)) || !ctx) return E_FAIL;
+    auto *rs = new ReadSelectionSession(this, ctx, range);
+    HRESULT hr = E_FAIL;
+    ctx->RequestEditSession(cid_, rs, TF_ES_SYNC | TF_ES_READ, &hr);
+    std::wstring sel = rs->selected, before = rs->before;
+    rs->Release();
+    HRESULT ret = E_FAIL;
+    if (!sel.empty() && sel.size() <= 64) {
+        std::wstring resp;
+        if (pipe_.Call(L"RECONVERT\t" + Escape(sel) + L"\t" + Escape(before), resp)) {
+            auto parts = Split(resp);
+            if (parts.size() >= 3 && parts[0] == L"1" && !parts[2].empty()) {
+                int caret = parts.size() >= 4 ? ParseInt(parts[3], -1) : -1;
+                int focusLen = parts.size() >= 6 ? ParseInt(parts[5], 0) : 0;
+                auto *as = new ApplySession(this, ctx, Unescape(parts[1]), Unescape(parts[2]), true, caret, 0, range,
+                                            focusLen);
+                if (SUCCEEDED(ctx->RequestEditSession(cid_, as, TF_ES_SYNC | TF_ES_READWRITE, &hr))) ret = S_OK;
+                as->Release();
+            }
+        }
+    }
+    ctx->Release();
+    return ret;
 }
 
 std::wstring TextService::ReadContext(TfEditCookie ec, ITfContext *ctx) {
@@ -980,6 +1319,38 @@ std::wstring TextService::ReadContext(TfEditCookie ec, ITfContext *ctx) {
     return out;
 }
 
+void TextService::ReadSelectionAndContext(TfEditCookie ec, ITfContext *ctx, ITfRange *target, std::wstring &selOut,
+                                          std::wstring &beforeOut) {
+    selOut.clear();
+    beforeOut.clear();
+    ITfRange *base = nullptr;
+    if (target) {
+        target->Clone(&base);
+    } else {
+        TF_SELECTION sel = {};
+        ULONG fetched = 0;
+        if (SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched) base = sel.range;
+    }
+    if (!base) return;
+    BOOL empty = TRUE;
+    if (SUCCEEDED(base->IsEmpty(ec, &empty)) && !empty) {
+        wchar_t sbuf[129];
+        ULONG scch = 0;
+        if (SUCCEEDED(base->GetText(ec, 0, sbuf, 128, &scch))) selOut.assign(sbuf, scch);
+    }
+    ITfRange *r = nullptr;
+    if (SUCCEEDED(base->Clone(&r))) {
+        r->Collapse(ec, TF_ANCHOR_START);
+        LONG shifted = 0;
+        r->ShiftStart(ec, -kContextChars, &shifted, nullptr);
+        wchar_t buf[kContextChars + 1];
+        ULONG cch = 0;
+        if (SUCCEEDED(r->GetText(ec, 0, buf, kContextChars, &cch))) beforeOut.assign(buf, cch);
+        r->Release();
+    }
+    base->Release();
+}
+
 static void SetCaretAfter(TfEditCookie ec, ITfContext *ctx, ITfRange *range) {
     ITfRange *caret = nullptr;
     if (SUCCEEDED(range->Clone(&caret))) {
@@ -993,10 +1364,75 @@ static void SetCaretAfter(TfEditCookie ec, ITfContext *ctx, ITfRange *range) {
     }
 }
 
+static void SetCaretInRange(TfEditCookie ec, ITfContext *ctx, ITfRange *range, const std::wstring &text, int caretCp) {
+    size_t woff = caretCp >= 0 ? Utf16Offset(text, caretCp) : text.size();
+    if (woff >= text.size()) {
+        SetCaretAfter(ec, ctx, range);
+        return;
+    }
+    ITfRange *caret = nullptr;
+    if (SUCCEEDED(range->Clone(&caret))) {
+        caret->Collapse(ec, TF_ANCHOR_START);
+        LONG shifted = 0;
+        if (woff > 0) caret->ShiftEnd(ec, (LONG)woff, &shifted, nullptr);
+        caret->Collapse(ec, TF_ANCHOR_END);
+        TF_SELECTION sel = {};
+        sel.range = caret;
+        sel.style.ase = TF_AE_NONE;
+        sel.style.fInterimChar = FALSE;
+        ctx->SetSelection(ec, 1, &sel);
+        caret->Release();
+    }
+}
+
 void TextService::Apply(TfEditCookie ec, ITfContext *ctx, const std::wstring &commit, const std::wstring &text,
-                        bool hasText) {
+                        bool hasText, int caretCp, int deleteBackCp, ITfRange *replaceRange, int focusLenCp) {
     ITfProperty *attr = nullptr;
     ctx->GetProperty(GUID_PROP_ATTRIBUTE, &attr);
+
+    // 0. 直前の確定の取り消し (Ctrl+BackSpace): カーソル直前の確定済み文字を消してから変換状態を復元する
+    if (deleteBackCp > 0 && !comp_) {
+        TF_SELECTION sel = {};
+        ULONG fetched = 0;
+        if (SUCCEEDED(ctx->GetSelection(ec, TF_DEFAULT_SELECTION, 1, &sel, &fetched)) && fetched) {
+            ITfRange *probe = nullptr;
+            LONG wlen = (LONG)deleteBackCp;
+            if (SUCCEEDED(sel.range->Clone(&probe))) {
+                probe->Collapse(ec, TF_ANCHOR_START);
+                LONG maxShift = (LONG)(deleteBackCp * 2);
+                LONG shifted = 0;
+                probe->ShiftStart(ec, -maxShift, &shifted, nullptr);
+                std::wstring buf((size_t)(maxShift + 1), L'\0');
+                ULONG cch = 0;
+                if (SUCCEEDED(probe->GetText(ec, 0, buf.data(), (ULONG)maxShift, &cch)) && cch > 0) {
+                    buf.resize(cch);
+                    // 末尾から deleteBackCp コードポイント分の wchar_t 長を数える
+                    size_t idx = buf.size();
+                    int rem = deleteBackCp;
+                    while (idx > 0 && rem > 0) {
+                        if (idx >= 2 && buf[idx - 1] >= 0xDC00 && buf[idx - 1] <= 0xDFFF &&
+                            buf[idx - 2] >= 0xD800 && buf[idx - 2] <= 0xDBFF)
+                            idx -= 2;
+                        else
+                            idx -= 1;
+                        rem--;
+                    }
+                    wlen = (LONG)(buf.size() - idx);
+                }
+                probe->Release();
+            }
+            ITfRange *delR = nullptr;
+            if (wlen > 0 && SUCCEEDED(sel.range->Clone(&delR))) {
+                delR->Collapse(ec, TF_ANCHOR_START);
+                LONG shifted = 0;
+                delR->ShiftStart(ec, -wlen, &shifted, nullptr);
+                delR->SetText(ec, 0, L"", 0);
+                SetCaretAfter(ec, ctx, delR);
+                delR->Release();
+            }
+            sel.range->Release();
+        }
+    }
 
     // 1. 確定: 入力中の文字を確定する文字に置き換えて終える(入力中でなければ、その場に入れる)
     if (!commit.empty() || (!hasText && comp_)) {
@@ -1025,15 +1461,21 @@ void TextService::Apply(TfEditCookie ec, ITfContext *ctx, const std::wstring &co
         }
     }
 
-    // 2. 入力中の文字: なければ始め、文字を差し替え、点線の下線を付ける
+    // 2. 入力中の文字: なければ始め、文字を差し替え、下線(未変換=点線、変換文節=細実線、注目文節=太実線)を付ける
     if (hasText) {
         if (!comp_) {
-            ITfInsertAtSelection *ins = nullptr;
             ITfContextComposition *cc = nullptr;
             ITfRange *start = nullptr;
-            if (SUCCEEDED(ctx->QueryInterface(IID_ITfInsertAtSelection, (void **)&ins)) &&
-                SUCCEEDED(ins->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, nullptr, 0, &start)) &&
-                SUCCEEDED(ctx->QueryInterface(IID_ITfContextComposition, (void **)&cc))) {
+            if (replaceRange) {
+                replaceRange->Clone(&start);
+            } else {
+                ITfInsertAtSelection *ins = nullptr;
+                if (SUCCEEDED(ctx->QueryInterface(IID_ITfInsertAtSelection, (void **)&ins))) {
+                    ins->InsertTextAtSelection(ec, TF_IAS_QUERYONLY, nullptr, 0, &start);
+                    ins->Release();
+                }
+            }
+            if (start && SUCCEEDED(ctx->QueryInterface(IID_ITfContextComposition, (void **)&cc))) {
                 if (SUCCEEDED(cc->StartComposition(ec, start, static_cast<ITfCompositionSink *>(this), &comp_)) &&
                     comp_) {
                     compCtx_ = ctx;
@@ -1042,42 +1484,71 @@ void TextService::Apply(TfEditCookie ec, ITfContext *ctx, const std::wstring &co
             }
             if (cc) cc->Release();
             if (start) start->Release();
-            if (ins) ins->Release();
         }
         ITfRange *r = nullptr;
         if (comp_ && SUCCEEDED(comp_->GetRange(&r))) {
             r->SetText(ec, 0, text.c_str(), (LONG)text.size());
-            if (attr && attrAtom_ != TF_INVALID_GUIDATOM) {
-                VARIANT v;
+            ITfRange *focusRange = nullptr;
+            if (focusLenCp > 0) {
+                TfGuidAtom baseAtom = attrConvAtom_ != TF_INVALID_GUIDATOM ? attrConvAtom_ : attrAtom_;
+                if (attr && baseAtom != TF_INVALID_GUIDATOM) {
+                    VARIANT v = {};
+                    v.vt = VT_I4;
+                    v.lVal = (LONG)baseAtom;
+                    attr->SetValue(ec, r, &v);
+                }
+                int startCp = caretCp >= 0 ? caretCp : 0;
+                size_t wStart = Utf16Offset(text, startCp);
+                size_t wEnd = Utf16Offset(text, startCp + focusLenCp);
+                if (wEnd > wStart && SUCCEEDED(r->Clone(&focusRange))) {
+                    focusRange->Collapse(ec, TF_ANCHOR_START);
+                    LONG shifted = 0;
+                    focusRange->ShiftEnd(ec, (LONG)wEnd, &shifted, nullptr);
+                    if (wStart > 0) focusRange->ShiftStart(ec, (LONG)wStart, &shifted, nullptr);
+                    TfGuidAtom targetAtom = attrTargetAtom_ != TF_INVALID_GUIDATOM ? attrTargetAtom_ : baseAtom;
+                    if (attr && targetAtom != TF_INVALID_GUIDATOM) {
+                        VARIANT vt = {};
+                        vt.vt = VT_I4;
+                        vt.lVal = (LONG)targetAtom;
+                        attr->SetValue(ec, focusRange, &vt);
+                    }
+                }
+            } else if (attr && attrAtom_ != TF_INVALID_GUIDATOM) {
+                VARIANT v = {};
                 v.vt = VT_I4;
                 v.lVal = (LONG)attrAtom_;
                 attr->SetValue(ec, r, &v);
             }
-            SetCaretAfter(ec, ctx, r);
-            // 候補ウィンドウを入力中の文字のすぐ下に出すため、画面上の位置を知らせる
+            SetCaretInRange(ec, ctx, r, text, caretCp);
+            // 候補ウィンドウを注目文節(未変換時は入力全体)のすぐ下に出すため、画面上の位置を知らせる
             ITfContextView *view = nullptr;
             if (SUCCEEDED(ctx->GetActiveView(&view))) {
                 RECT rc = {};
                 BOOL clipped = FALSE;
-                if (SUCCEEDED(view->GetTextExt(ec, r, &rc, &clipped)))
+                if (SUCCEEDED(view->GetTextExt(ec, focusRange ? focusRange : r, &rc, &clipped)))
                     Notify(L"RECT\t" + std::to_wstring(rc.left) + L"\t" + std::to_wstring(rc.top) + L"\t" +
                            std::to_wstring(rc.right) + L"\t" + std::to_wstring(rc.bottom));
                 view->Release();
             }
+            if (focusRange) focusRange->Release();
             r->Release();
         }
     }
     if (attr) attr->Release();
 }
 
-// AI の結果が後から届いたときなど、ExnerIME.exe から知らせが来たら入力中の文字を取り直す
+// AI の結果や候補クリックが後から届いたとき、ExnerIME.exe から知らせが来たら入力中の文字を取り直す
 void TextService::Refresh() {
     if (!comp_ || !compCtx_) return;
     std::wstring resp;
-    if (!pipe_.Call(L"STATE", resp)) return;
+    if (!pipe_.Call(L"STATE_EX", resp)) return;
     auto parts = Split(resp);
     if (parts.size() < 3) return;
-    auto *s = new ApplySession(this, compCtx_, Unescape(parts[1]), Unescape(parts[2]), !parts[2].empty());
+    int caret = parts.size() >= 4 ? ParseInt(parts[3], -1) : -1;
+    int delBack = parts.size() >= 5 ? ParseInt(parts[4], 0) : 0;
+    int focusLen = parts.size() >= 6 ? ParseInt(parts[5], 0) : 0;
+    auto *s = new ApplySession(this, compCtx_, Unescape(parts[1]), Unescape(parts[2]), !parts[2].empty(), caret,
+                               delBack, nullptr, focusLen);
     HRESULT hr = S_OK;
     compCtx_->RequestEditSession(cid_, s, TF_ES_ASYNCDONTCARE | TF_ES_READWRITE, &hr);
     s->Release();
@@ -1103,8 +1574,33 @@ void TextService::ToggleMode() {
     SyncMode();
 }
 
-STDMETHODIMP InputModeItem::OnClick(TfLBIClick click, POINT, const RECT *) {
-    if (click == TF_LBI_CLK_LEFT && ts_) ts_->ToggleMode();
+// タスクバーの あ/A を右クリック: ExnerIME.exe のトレイメニューをその座標に出す
+void TextService::OpenTrayMenu(POINT pt) {
+    std::wstring resp;
+    if (disabled_ || !EnsureConnected()) return;
+    pipe_.Call(L"TRAY_MENU\t" + std::to_wstring(pt.x) + L"\t" + std::to_wstring(pt.y), resp);
+}
+
+// TSF 言語バーホスト経由のメニュー選択
+void TextService::OnLangBarMenu(UINT id) {
+    std::wstring resp;
+    if (disabled_ || !EnsureConnected()) return;
+    if (id == 1) pipe_.Call(L"OPEN_SETTINGS", resp);
+    else if (id == 2) pipe_.Call(L"OPEN_DICT", resp);
+    else if (id == 3) pipe_.Call(L"TOGGLE_SETTING\tai_enabled", resp);
+    else if (id == 4) pipe_.Call(L"TOGGLE_SETTING\tlive_conversion", resp);
+    else if (id == 5) pipe_.Call(L"TOGGLE_SETTING\tsecret_mode", resp);
+}
+
+STDMETHODIMP InputModeItem::OnClick(TfLBIClick click, POINT pt, const RECT *) {
+    if (!ts_) return S_OK;
+    if (click == TF_LBI_CLK_LEFT) ts_->ToggleMode();
+    else if (click == TF_LBI_CLK_RIGHT) ts_->OpenTrayMenu(pt);
+    return S_OK;
+}
+
+STDMETHODIMP InputModeItem::OnMenuSelect(UINT wID) {
+    if (ts_) ts_->OnLangBarMenu(wID);
     return S_OK;
 }
 

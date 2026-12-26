@@ -240,9 +240,14 @@ final class ConfirmOverlay: NSView {
 // MARK: - 窓
 
 final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
+    private static let posChoices = [
+        "名詞", "固有名詞", "人名", "地名", "短縮よみ",
+        "サ変名詞", "五段動詞", "一段動詞", "形容詞", "顔文字", "抑制単語",
+    ]
     let window: NSWindow
     private let reading = NSTextField()
     private let word = NSTextField()
+    private let posPopup = NSPopUpButton()
     private let autoSwitch = ExSwitch()
     private let table = WordTable()
     private let empty = Ex.label("まだ登録した語はありません", size: 14)
@@ -250,8 +255,10 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
     private let toast = NSView()
     private let toastLabel = Ex.label("", size: 13, color: .white)
     private var toastGen = 0
-    private var rows: [[String]] = []  // [読み, 語, 登録日, auto|manual]
-    private let columns: [(String, String, CGFloat)] = [("r", "読み", 0.33), ("w", "語", 0.33), ("d", "登録日", 0.22), ("h", "", 0.12)]
+    private var rows: [[String]] = []  // [読み, 語, 登録日, auto|manual, 品詞]
+    private let columns: [(String, String, CGFloat)] = [
+        ("r", "読み", 0.27), ("w", "語", 0.28), ("p", "品詞", 0.17), ("d", "登録日", 0.18), ("h", "", 0.10)
+    ]
 
     override init() {
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 580),
@@ -302,12 +309,15 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
         let head = NSStackView(views: [title, NSView(), autoSwitch, Ex.label("自動で登録", size: 13)])
         head.spacing = 10
 
-        // 追加の欄: 白いカードに 読み｜語 と グラデーションの「追加」
+        // 追加の欄: 白いカードに 読み｜語｜品詞 と グラデーションの「追加」
         let addCard = Ex.card(line: Ex.fieldLine)
         field(reading, "読み")
         field(word, "語")
         reading.action = #selector(readingEntered(_:))
         word.action = #selector(addWord(_:))
+        posPopup.addItems(withTitles: Self.posChoices)
+        posPopup.font = .systemFont(ofSize: 13)
+        posPopup.setContentHuggingPriority(.required, for: .horizontal)
         let bar = NSBox()
         bar.boxType = .custom
         bar.titlePosition = .noTitle
@@ -315,7 +325,7 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
         bar.borderWidth = 0
         bar.widthAnchor.constraint(equalToConstant: 1).isActive = true
         bar.heightAnchor.constraint(equalToConstant: 22).isActive = true
-        let addRow = NSStackView(views: [reading, bar, word, PillButton("追加", primary: true, target: self, action: #selector(addWord(_:)))])
+        let addRow = NSStackView(views: [reading, bar, word, posPopup, PillButton("追加", primary: true, target: self, action: #selector(addWord(_:)))])
         addRow.spacing = 10
         addRow.edgeInsets = NSEdgeInsets(top: 6, left: 14, bottom: 6, right: 6)
         reading.widthAnchor.constraint(equalTo: word.widthAnchor).isActive = true
@@ -498,9 +508,10 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
     @objc func addWord(_ sender: Any?) {
         let r = reading.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let w = word.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pos = posPopup.titleOfSelectedItem ?? "名詞"
         if r.isEmpty || w.isEmpty { return }
         if (r + w).contains(where: { $0 == "\t" || $0 == "\n" || $0 == "\r" }) { return }
-        guard let res = ask(["WORDS_ADD", r, w]) else { return }
+        guard let res = ask(["WORDS_ADD", r, w, pos]) else { return }
         if res["ok"] as? Bool != true {
             say(res["message"] as? String ?? "")
             return
@@ -519,12 +530,17 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
         }
     }
 
-    /// ほかの IME の辞書の読み込みと、書き出しを選ぶ小さなメニュー (Windows と同じ)
+    /// ほかの IME の辞書の読み込み・書き出し・ローマ字表・学習消去メニュー
     @objc func ioMenu(_ sender: Any?) {
         guard let b = sender as? NSView else { return }
         let m = NSMenu()
         m.addItem(withTitle: "ほかの IME の辞書を読み込む…", action: #selector(importWords(_:)), keyEquivalent: "").target = self
         m.addItem(withTitle: "テキストファイルに書き出す…", action: #selector(exportWords(_:)), keyEquivalent: "").target = self
+        m.addItem(.separator())
+        m.addItem(withTitle: "ローマ字表（TSV）を読み込む…", action: #selector(importRomaji(_:)), keyEquivalent: "").target = self
+        m.addItem(withTitle: "標準のローマ字表に戻す", action: #selector(resetRomaji(_:)), keyEquivalent: "").target = self
+        m.addItem(.separator())
+        m.addItem(withTitle: "覚えた変換をすべて消去…", action: #selector(clearLearned(_:)), keyEquivalent: "").target = self
         _ = m.popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
     }
 
@@ -548,7 +564,33 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
         say(res["message"] as? String ?? "")
     }
 
-    // MARK: NSTableView (読み・太字の語・登録日・自動は緑/手動は墨)
+    @objc func importRomaji(_ sender: Any?) {
+        let panel = NSOpenPanel()
+        panel.title = "ローマ字表（TSV）を読み込む"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let res = ask(["ROMAJI_IMPORT", url.path]) else { return }
+        say(res["message"] as? String ?? "")
+    }
+
+    @objc func resetRomaji(_ sender: Any?) {
+        confirm("標準のローマ字表に戻しますか？", "読み込んだカスタムローマ字定義を削除します。", ok: "戻す") { [weak self] in
+            if let res = self?.ask(["ROMAJI_RESET"]) {
+                self?.say(res["message"] as? String ?? "")
+            }
+        }
+    }
+
+    @objc func clearLearned(_ sender: Any?) {
+        confirm("覚えた変換をすべて消去しますか？", "消すと元に戻せません。", ok: "消去する") { [weak self] in
+            if let res = self?.ask(["CLEAR_LEARNED"]) {
+                self?.say(res["message"] as? String ?? "")
+            }
+        }
+    }
+
+    // MARK: NSTableView (読み・太字の語・品詞・登録日・自動は緑/手動は墨)
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
 
@@ -564,6 +606,7 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
         switch id {
         case "r": text = r[0]
         case "w": text = r[1]; weight = .bold
+        case "p": text = r.count >= 5 ? r[4] : "名詞"
         case "d": text = r[2].count >= 10 ? String(r[2].dropFirst(5)).replacingOccurrences(of: "-", with: "/") : r[2]
         default:
             text = r[3] == "manual" ? "手動" : "自動"
@@ -571,7 +614,7 @@ final class DictionaryController: NSObject, NSWindowDelegate, NSTableViewDataSou
             align = .right
         }
         let cell = NSView()
-        let l = Ex.label(text, size: id == "d" || id == "h" ? 13.5 : 15, weight: weight, color: color)
+        let l = Ex.label(text, size: id == "d" || id == "h" || id == "p" ? 13.5 : 15, weight: weight, color: color)
         l.alignment = align
         l.lineBreakMode = .byTruncatingTail
         l.translatesAutoresizingMaskIntoConstraints = false

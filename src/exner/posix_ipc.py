@@ -11,13 +11,49 @@ import sys
 import threading
 import time
 
-from . import dictio, exner_lm, local_lm, posix_update
-from .config import CANDIDATE_SIZES, LOCAL, SPACE_MODES, Settings, candidate_zoom, setup_logging
+from . import dictio, exner_lm, local_lm, posix_update, romaji
+from .config import (
+    ALPHA_WIDTHS,
+    ALT_TAP_MODES,
+    BRACKET_MODES,
+    CANDIDATE_SIZES,
+    CTRL_SPACE_MODES,
+    DEFAULTS,
+    DIGIT_WIDTHS,
+    HENKAN_MODES,
+    KEYMAP_PRESETS,
+    LOCAL,
+    PUNCT_MODES,
+    ROMAJI_TABLE_PATH,
+    SLASH_MODES,
+    SPACE_MODES,
+    SYMBOL_WIDTHS,
+    WAVE_MODES,
+    Settings,
+    candidate_zoom,
+    setup_logging,
+)
 from .converter import Converter
 from .engine import Engine
 
 log = logging.getLogger(__name__)
 SOCKET_PATH = os.environ.get("EXNER_SOCKET") or os.path.join(LOCAL, "exner.sock")
+
+_CHOICE_SETS = {
+    "candidate_size": {k for k, _, _ in CANDIDATE_SIZES},
+    "space_mode": {k for k, _ in SPACE_MODES},
+    "toggle_ctrl_space": {k for k, _ in CTRL_SPACE_MODES},
+    "henkan_muhenkan_mode": {k for k, _ in HENKAN_MODES},
+    "alt_tap_mode": {k for k, _ in ALT_TAP_MODES},
+    "keymap_preset": {k for k, _ in KEYMAP_PRESETS},
+    "punct_mode": {k for k, _ in PUNCT_MODES},
+    "slash_mode": {k for k, _ in SLASH_MODES},
+    "bracket_mode": {k for k, _ in BRACKET_MODES},
+    "wave_mode": {k for k, _ in WAVE_MODES},
+    "alpha_width": {k for k, _ in ALPHA_WIDTHS},
+    "digit_width": {k for k, _ in DIGIT_WIDTHS},
+    "symbol_width": {k for k, _ in SYMBOL_WIDTHS},
+}
 
 
 class UnixSocketServer:
@@ -111,6 +147,33 @@ class HeadlessDaemon:
                         return True
             return False
 
+    def _reset_if_idle(self):
+        with self.engine.lock:
+            if not self.engine.composing():
+                self.engine.reset()
+
+    def _set_option(self, key, raw_val):
+        if key not in DEFAULTS:
+            return False
+        if key == "kana_input":
+            self._set_kana(raw_val in ("1", "true", "True"))
+            return True
+        if key in _CHOICE_SETS:
+            if raw_val not in _CHOICE_SETS[key]:
+                return False
+            self.settings[key] = raw_val
+        elif isinstance(DEFAULTS[key], bool):
+            self.settings[key] = raw_val in ("1", "true", "True")
+        elif isinstance(DEFAULTS[key], int):
+            try:
+                self.settings[key] = int(raw_val)
+            except ValueError:
+                return False
+        else:
+            self.settings[key] = raw_val
+        self._reset_if_idle()
+        return True
+
     def handle(self, client, line):
         if line == "VIEW":
             view = self.engine.view()
@@ -129,8 +192,26 @@ class HeadlessDaemon:
                 "ai_enabled": bool(self.engine.ai_enabled),
                 "live_conversion": bool(self.engine.live_enabled),
                 "kana_input": bool(self.engine.kana_mode),
+                "secret_mode": bool(self.engine.secret_mode),
+                "suggest_enabled": bool(self.settings["suggest_enabled"]),
+                "calc_enabled": bool(self.engine.calc_enabled),
+                "per_app_mode": bool(self.settings["per_app_mode"]),
                 "candidate_size": self.settings["candidate_size"],
                 "space_mode": self.settings["space_mode"],
+                "punct_mode": self.settings["punct_mode"],
+                "slash_mode": self.settings["slash_mode"],
+                "bracket_mode": self.settings["bracket_mode"],
+                "wave_mode": self.settings["wave_mode"],
+                "alpha_width": self.settings["alpha_width"],
+                "digit_width": self.settings["digit_width"],
+                "symbol_width": self.settings["symbol_width"],
+                "keymap_preset": self.settings["keymap_preset"],
+                "ctrl_shortcuts": bool(self.settings["ctrl_shortcuts"]),
+                "toggle_ctrl_space": self.settings["toggle_ctrl_space"],
+                "toggle_shift_caps": bool(self.settings["toggle_shift_caps"]),
+                "henkan_muhenkan_mode": self.settings["henkan_muhenkan_mode"],
+                "alt_tap_mode": self.settings["alt_tap_mode"],
+                "custom_romaji": os.path.exists(ROMAJI_TABLE_PATH),
                 "support_dir": LOCAL,
             }, ensure_ascii=False)
         if line == "TOGGLE_AI":
@@ -145,6 +226,37 @@ class HeadlessDaemon:
             val = not bool(self.settings["kana_input"])
             self._set_kana(val)
             return "1" if val else "0"
+        if line == "TOGGLE_SECRET":
+            val = not bool(self.settings["secret_mode"])
+            self.settings["secret_mode"] = val
+            self._reset_if_idle()
+            return "1" if val else "0"
+        if line == "TOGGLE_SUGGEST":
+            val = not bool(self.settings["suggest_enabled"])
+            self.settings["suggest_enabled"] = val
+            self._reset_if_idle()
+            return "1" if val else "0"
+        if line == "CLEAR_LEARNED":
+            self.engine.clear_learned()
+            return json.dumps({"ok": True, "message": "覚えた変換を消去しました。"}, ensure_ascii=False)
+        if line.startswith("ROMAJI_IMPORT\t"):
+            path = line.split("\t", 1)[1]
+            try:
+                n = romaji.import_romaji_table(path)
+                self._reset_if_idle()
+                return json.dumps({"ok": True, "message": f"{n} 件のローマ字定義を読み込みました。"}, ensure_ascii=False)
+            except (OSError, ValueError) as e:
+                msg = str(e) if isinstance(e, ValueError) else "ファイルを開けませんでした。"
+                return json.dumps({"ok": False, "message": msg}, ensure_ascii=False)
+        if line == "ROMAJI_RESET":
+            romaji.reset_romaji_table()
+            self._reset_if_idle()
+            return json.dumps({"ok": True, "message": "標準のローマ字表に戻しました。"}, ensure_ascii=False)
+        if line.startswith("SET_OPT\t"):
+            parts = line.split("\t", 2)
+            if len(parts) == 3 and self._set_option(parts[1], parts[2]):
+                return "OK"
+            return "NG"
         if line.startswith("SET_KANA\t"):
             self._set_kana(line.endswith("\t1"))
             return "OK"
@@ -154,16 +266,10 @@ class HeadlessDaemon:
             return "OK"
         if line.startswith("SET_CAND_SIZE\t"):  # mac・Linux の入力メニューの「候補ウィンドウの大きさ」
             key = line.split("\t", 1)[1]
-            if key not in [k for k, _, _ in CANDIDATE_SIZES]:
-                return "NG"
-            self.settings["candidate_size"] = key
-            return "OK"
+            return "OK" if self._set_option("candidate_size", key) else "NG"
         if line.startswith("SET_SPACE\t"):  # 同じく「スペースの幅」
             key = line.split("\t", 1)[1]
-            if key not in [k for k, _ in SPACE_MODES]:
-                return "NG"
-            self.settings["space_mode"] = key
-            return "OK"
+            return "OK" if self._set_option("space_mode", key) else "NG"
         if line.startswith("UPDATE_"):
             return self.updates.handle(line)
         if line == "WORDS" or line.startswith("WORDS_"):
@@ -185,8 +291,8 @@ class HeadlessDaemon:
     def words(self, args):
         """ユーザー辞書の窓(macOS の入力メニュー・Linux の exner.dict_window)から。返事はどれも JSON。
 
-        WORDS                       → {"auto": 自動で登録するか, "items": [[読み, 語, 登録日, "auto"|"manual"], …]}(新しい順)
-        WORDS_ADD\t読み\t語          → {"ok", "message"}(手で足した語は初めから先頭に出す)
+        WORDS                       → {"auto": 自動で登録するか, "items": [[読み, 語, 登録日, "auto"|"manual", 品詞], …]}
+        WORDS_ADD\t読み\t語[\t品詞]  → {"ok", "message"}(手で足した語は初めから先頭に出す)
         WORDS_DEL\t読み\t語[\t読み\t語 …] → {"ok", "removed"}
         WORDS_AUTO\t0|1             → {"ok", "auto"}
         WORDS_IMPORT\tファイル       → {"ok", "message"}(ほかの IME の辞書。処理は dictio.py)
@@ -196,16 +302,18 @@ class HeadlessDaemon:
         words = self.engine.user_words
         if cmd == "WORDS":
             return {"auto": bool(self.settings["user_words_auto"]),
-                    "items": [[r, w, v.get("added", ""), v.get("how", "auto")] for r, w, v in words.items()]}
-        if cmd == "WORDS_ADD" and len(rest) == 2:
+                    "items": [[r, w, v.get("added", ""), v.get("how", "auto"), v.get("pos") or "名詞"]
+                              for r, w, v in words.items()]}
+        if cmd == "WORDS_ADD" and len(rest) in (2, 3):
             w = rest[1].strip()
             if not rest[0].strip() or not w:
                 return {"ok": False, "message": "読みと語を入れてください。"}
             r = dictio.to_reading(rest[0])
             if not r:
                 return {"ok": False, "message": dictio.BAD_READING}
-            words.add(r, w, "manual", n=2)
-            return {"ok": True, "message": f"「{w}」を登録しました。"}
+            pos = rest[2].strip() if len(rest) == 3 and rest[2].strip() in dictio.POS_CHOICES else "名詞"
+            words.add(r, w, "manual", n=2, pos=pos)
+            return {"ok": True, "message": f"「{w}」（{pos}）を登録しました。"}
         if cmd == "WORDS_DEL" and rest and len(rest) % 2 == 0:
             pairs = list(zip(rest[0::2], rest[1::2]))
             for r, w in pairs:

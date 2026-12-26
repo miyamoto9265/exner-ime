@@ -7,8 +7,8 @@
 3 ICON "../assets/tray_off.ico"
 
 VS_VERSION_INFO VERSIONINFO
-FILEVERSION 0,3,3,0
-PRODUCTVERSION 0,3,3,0
+FILEVERSION 1,5,0,0
+PRODUCTVERSION 1,5,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_DLL
 BEGIN
@@ -19,9 +19,9 @@ BEGIN
       VALUE "CompanyName", "xoughn"
       VALUE "LegalCopyright", "(c) 2026 xoughn"
       VALUE "FileDescription", "Exner IME"
-      VALUE "FileVersion", "0.3.3"
+      VALUE "FileVersion", "1.5.0"
       VALUE "ProductName", "Exner IME"
-      VALUE "ProductVersion", "0.3.3"
+      VALUE "ProductVersion", "1.5.0"
     END
   END
   BLOCK "VarFileInfo"

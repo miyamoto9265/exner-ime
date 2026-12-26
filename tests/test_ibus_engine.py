@@ -61,9 +61,12 @@ class IBusEngineTest(unittest.TestCase):
     def test_constants_match_engine(self):
         from exner import engine
         im = self.im
-        for name in ("VK_BACK", "VK_TAB", "VK_RETURN", "VK_ESCAPE", "VK_SPACE", "VK_LEFT", "VK_UP", "VK_RIGHT",
-                     "VK_DOWN", "VK_F6", "VK_F7", "VK_F8", "VK_F9", "VK_F10", "VK_OEM_3", "SHIFT", "CTRL", "ALT", "WIN", "CAPS",
-                     "PAGE_SIZE"):
+        for name in ("VK_BACK", "VK_TAB", "VK_RETURN", "VK_ESCAPE", "VK_SPACE", "VK_PRIOR", "VK_NEXT",
+                     "VK_END", "VK_HOME", "VK_LEFT", "VK_UP", "VK_RIGHT", "VK_DOWN", "VK_DELETE",
+                     "VK_F6", "VK_F7", "VK_F8", "VK_F9", "VK_F10", "VK_CAPITAL", "VK_KANA",
+                     "VK_CONVERT", "VK_NONCONVERT", "VK_LALT", "VK_RALT", "VK_DBE_ALPHANUMERIC",
+                     "VK_DBE_KATAKANA", "VK_DBE_HIRAGANA", "VK_OEM_3",
+                     "SHIFT", "CTRL", "ALT", "WIN", "CAPS", "PAGE_SIZE"):
             self.assertEqual(getattr(im, name), getattr(engine, name), name)
         for s in ("a\tb\\c\nd\re", ""):
             self.assertEqual(im.escape(s), engine.escape(s))
@@ -83,7 +86,8 @@ class IBusEngineTest(unittest.TestCase):
         self.assertEqual(im._map_key(IBus.KEY_k, 0), (75, 0, "k"))
         self.assertEqual(im._map_key(IBus.KEY_A, IBus.ModifierType.SHIFT_MASK), (65, 1, "A"))
         self.assertEqual(im._map_key(IBus.KEY_yen, 0), (0xBA, 0, "\\"))
-        self.assertEqual(im._map_key(IBus.KEY_space, IBus.ModifierType.CONTROL_MASK), (0xF3, 0, ""))
+        self.assertEqual(im._map_key(IBus.KEY_space, IBus.ModifierType.CONTROL_MASK), (im.VK_SPACE, im.CTRL, ""))
+        self.assertEqual(im._map_key(IBus.KEY_grave, IBus.ModifierType.MOD1_MASK), (im.VK_OEM_3, im.ALT, ""))
 
         eng = im.ExnerIBusEngine()
         tmp = tempfile.TemporaryDirectory()
@@ -270,7 +274,7 @@ class IBusDaemonFrontendTest(unittest.TestCase):
         from unittest import mock
         eng = self.im.ExnerIBusEngine()
         _capture(eng)
-        self.assertEqual(eng.prop_dict.get_label().get_text(), "ユーザー辞書…")
+        self.assertIn("ユーザー辞書", eng.prop_dict.get_label().get_text())
         with mock.patch.object(self.im.subprocess, "Popen") as popen:
             eng.do_property_activate("exner.dict", IBus.PropState.UNCHECKED)
         self.assertEqual(popen.call_args[0][0], [sys.executable, "-m", "exner.dict_window"])
@@ -282,6 +286,43 @@ class IBusDaemonFrontendTest(unittest.TestCase):
             with mock.patch.object(self.im.subprocess, "Popen") as popen:
                 self.im.open_dictionary(os.path.join(d, "exner-daemon"))
             self.assertEqual(popen.call_args[0][0], [side])
+
+    def test_150_menus_click_and_shortcuts(self):
+        """1.5.0: シークレット・予測・句読点・キー設定メニュー、候補クリック、Ctrl+Space、Alt+`、Ctrl+F7。"""
+        from unittest import mock
+        eng = self.im.ExnerIBusEngine()
+        got = _capture(eng)
+        eng.do_property_activate("exner.secret", IBus.PropState.CHECKED)
+        self.assertTrue(self.daemon.settings["secret_mode"])
+        eng.do_property_activate("exner.secret", IBus.PropState.UNCHECKED)
+        self.assertFalse(self.daemon.settings["secret_mode"])
+        eng.do_property_activate("exner.suggest", IBus.PropState.UNCHECKED)
+        self.assertFalse(self.daemon.settings["suggest_enabled"])
+        eng.do_property_activate("exner.punct.comma_period", IBus.PropState.CHECKED)
+        self.assertEqual(self.daemon.settings["punct_mode"], "comma_period")
+        eng.do_property_activate("exner.keymap.atok", IBus.PropState.CHECKED)
+        self.assertEqual(self.daemon.settings["keymap_preset"], "atok")
+
+        # Ctrl+F7: オン時は辞書を開き、Alt+` でオフにしたときはアプリに譲る
+        with mock.patch.object(self.im.subprocess, "Popen") as popen:
+            self.assertTrue(eng.do_process_key_event(IBus.KEY_F7, 0, IBus.ModifierType.CONTROL_MASK))
+            self.assertEqual(popen.call_count, 1)
+            # Alt+` でオフ
+            self.assertTrue(eng.do_process_key_event(IBus.KEY_grave, 0, IBus.ModifierType.MOD1_MASK))
+            self.assertFalse(self.daemon.engine.enabled)
+            self.assertFalse(eng.do_process_key_event(IBus.KEY_F7, 0, IBus.ModifierType.CONTROL_MASK))
+            self.assertEqual(popen.call_count, 1)
+            # Ctrl+Space で再びオン
+            self.assertTrue(eng.do_process_key_event(IBus.KEY_space, 0, IBus.ModifierType.CONTROL_MASK))
+            self.assertTrue(self.daemon.engine.enabled)
+
+        # 変換中の候補クリックで確定
+        for ch in "tesuto":
+            eng.do_process_key_event(getattr(IBus, "KEY_" + ch), 0, 0)
+        eng.do_process_key_event(IBus.KEY_space, 0, 0)
+        self._run_loop_until(lambda: got["lookup"] and got["lookup"][-1][0] > 0)
+        eng.do_candidate_clicked(0, 1, 0)
+        self.assertTrue(got["commit"])
 
     def test_update_menu_talks_to_daemon(self):
         calls = []

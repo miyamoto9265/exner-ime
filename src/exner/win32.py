@@ -516,6 +516,7 @@ NIM_ADD, NIM_MODIFY, NIM_DELETE = 0, 1, 2
 NIF_MESSAGE, NIF_ICON, NIF_TIP, NIF_INFO = 1, 2, 4, 0x10
 NIN_BALLOONUSERCLICK = 0x405
 WM_TRAY = WM_APP + 10
+WM_SHOW_MENU = WM_APP + 11
 WM_LBUTTONUP, WM_RBUTTONUP = 0x0202, 0x0205
 MF_STRING, MF_SEPARATOR, MF_CHECKED = 0x0, 0x800, 0x8
 TPM_RIGHTBUTTON, TPM_RETURNCMD, TPM_NONOTIFY = 0x2, 0x100, 0x80
@@ -532,6 +533,7 @@ class TrayIcon(threading.Thread):
         self.on_balloon = lambda: None
         self.proc = WNDPROC(self.wndproc)
         self.state, self.tip = "off", ""
+        self._menu_pos = None
         self.ready = threading.Event()
         self.taskbar_created = user32.RegisterWindowMessageW("TaskbarCreated")
 
@@ -558,6 +560,13 @@ class TrayIcon(threading.Thread):
         if self.ready.is_set():
             self._notify(NIM_MODIFY)
 
+    def show_menu(self, x=None, y=None):
+        """指定座標(または現在のカーソル位置)にトレイメニューを出す(タスクバーの「あ/A」右クリック用)。"""
+        if not self.ready.is_set():
+            return
+        self._menu_pos = (int(x), int(y)) if (x is not None and y is not None and (x or y)) else None
+        user32.PostMessageW(self.hwnd, WM_SHOW_MENU, 0, 0)
+
     def balloon(self, title, text, on_click=lambda: None):
         """Windows の通知を出す。押されたら on_click。"""
         self.on_balloon = on_click
@@ -580,12 +589,16 @@ class TrayIcon(threading.Thread):
             elif lparam == NIN_BALLOONUSERCLICK:
                 self.on_balloon()
             return 0
+        if msg == WM_SHOW_MENU:
+            pos, self._menu_pos = self._menu_pos, None
+            self._show_menu(pos)
+            return 0
         if msg == self.taskbar_created:  # エクスプローラーが再起動したら付け直す
             self._notify(NIM_ADD)
             return 0
         return user32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
-    def _show_menu(self):
+    def _show_menu(self, pos=None):
         menu = user32.CreatePopupMenu()
         for item in self.menu():
             if item is None:
@@ -593,10 +606,14 @@ class TrayIcon(threading.Thread):
             else:
                 cid, label, checked = item
                 user32.AppendMenuW(menu, MF_STRING | (MF_CHECKED if checked else 0), cid, label)
-        pt = wintypes.POINT()
-        user32.GetCursorPos(ctypes.byref(pt))
+        if pos is not None:
+            px, py = pos
+        else:
+            pt = wintypes.POINT()
+            user32.GetCursorPos(ctypes.byref(pt))
+            px, py = pt.x, pt.y
         user32.SetForegroundWindow(self.hwnd)
-        cid = user32.TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0,
+        cid = user32.TrackPopupMenu(menu, TPM_RIGHTBUTTON | TPM_RETURNCMD | TPM_NONOTIFY, px, py, 0,
                                     self.hwnd, None)
         user32.PostMessageW(self.hwnd, 0, 0, 0)
         user32.DestroyMenu(menu)
@@ -634,3 +651,9 @@ def key_char(vk, shift):
     ch = buf.value[:n] if n == 1 and buf.value[:1].isprintable() else None
     _layout_cache[key] = ch
     return ch
+
+
+def is_us_layout():
+    """前面のウィンドウのキーボード配列が英語(US 101/102 等)配列か。JIS 配列では Shift+2 が '\"'、US 配列では '@'。"""
+    ch = key_char(0x32, True)
+    return ch == "@" if ch is not None else False

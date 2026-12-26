@@ -34,8 +34,66 @@ def is_kanji(s):
     return bool(s) and bool(KANJI.match(s))
 
 
+# 五段活用の語尾表: 終止 → (未然a, 連用i, 音便, 仮定/命令e, 意志o, 音便が濁音か)
+_GODAN_ROWS = {
+    "う": ("わ", "い", "っ", "え", "お", False),
+    "く": ("か", "き", "い", "け", "こ", False),
+    "ぐ": ("が", "ぎ", "い", "げ", "ご", True),
+    "す": ("さ", "し", None, "せ", "そ", False),
+    "つ": ("た", "ち", "っ", "て", "と", False),
+    "ぬ": ("な", "に", "ん", "ね", "の", True),
+    "ぶ": ("ば", "び", "ん", "べ", "ぼ", True),
+    "む": ("ま", "み", "ん", "め", "も", True),
+    "る": ("ら", "り", "っ", "れ", "ろ", False),
+}
+
+
+def inflected_forms(reading, word, pos):
+    """用言(五段動詞・一段動詞・形容詞)として登録された (reading, word) から活用形の組 [(読み, 表記)] を生成する。"""
+    if not pos or len(reading) < 2 or len(word) < 2:
+        return [(reading, word)]
+    out = [(reading, word)]
+    if pos == "五段動詞" and reading[-1] in _GODAN_ROWS and reading[-1] == word[-1]:
+        end = reading[-1]
+        rs, ws = reading[:-1], word[:-1]
+        a, i_row, onbin, e_row, o_row, voiced = _GODAN_ROWS[end]
+        for sfx in (a, i_row, e_row, o_row):
+            out.append((rs + sfx, ws + sfx))
+        if onbin:
+            if reading in ("いく", "ゆく") and word.endswith("く"):
+                out.append((rs + "っ", ws + "っ"))
+            out.append((rs + onbin, ws + onbin))
+            for t_sfx in (("だ", "で", "だり", "だら") if voiced else ("た", "て", "たり", "たら")):
+                out.append((rs + onbin + t_sfx, ws + onbin + t_sfx))
+        for a_sfx in ("ない", "ず", "ぬ", "れる", "せる"):
+            out.append((rs + a + a_sfx, ws + a + a_sfx))
+        for i_sfx in ("ます", "ました", "ません", "たい", "たく"):
+            out.append((rs + i_row + i_sfx, ws + i_row + i_sfx))
+        if end == "す":
+            for s_sfx in ("た", "て", "たり", "たら"):
+                out.append((rs + "し" + s_sfx, ws + "し" + s_sfx))
+        out.append((rs + e_row + "ば", ws + e_row + "ば"))
+        out.append((rs + o_row + "う", ws + o_row + "う"))
+    elif pos == "一段動詞" and reading.endswith("る") and word.endswith("る"):
+        rs, ws = reading[:-1], word[:-1]
+        out.append((rs, ws))
+        for sfx in ("ない", "ず", "ます", "ました", "ません", "た", "て", "たり", "たら", "たい",
+                    "れば", "ろ", "よ", "よう", "られる", "させる"):
+            out.append((rs + sfx, ws + sfx))
+    elif pos == "形容詞" and reading.endswith("い") and word.endswith("い"):
+        rs, ws = reading[:-1], word[:-1]
+        for sfx in ("く", "くない", "くて", "かった", "ければ", "さ", "そう"):
+            out.append((rs + sfx, ws + sfx))
+    seen, uniq = set(), []
+    for pair in out:
+        if pair not in seen and pair[0] and pair[1]:
+            seen.add(pair)
+            uniq.append(pair)
+    return uniq
+
+
 class UserWords:
-    """{読み: {語: {"n": 回数, "added": 日付, "last": 日付, "how": "auto" か "manual"}}} を JSON に保存する。"""
+    """{読み: {語: {"n": 回数, "added": 日付, "last": 日付, "how": "auto" か "manual", "pos": 品詞}}} を JSON に保存する。"""
 
     def __init__(self, path):
         self.path = path
@@ -47,32 +105,130 @@ class UserWords:
         except (OSError, ValueError):
             self.data = {}
 
-    def lookup(self, reading):
-        """[(語, 回数)]。回数の多い順。"""
+    def suppressed(self, reading):
+        """この読みで「抑制単語」として登録された表記の集合。"""
         with self.lock:
             words = self.data.get(reading) or {}
-            return sorted(((w, v["n"]) for w, v in words.items()), key=lambda x: -x[1])
+            return {w for w, v in words.items() if v.get("pos") == "抑制単語"}
+
+    def all_suppressed_within(self, reading):
+        """読みの中に含まれるすべての抑制単語 [(読み, 表記)]。"""
+        with self.lock:
+            return [(r, w) for r, ws in self.data.items() if r in reading
+                    for w, v in ws.items() if v.get("pos") == "抑制単語"]
+
+    def lookup(self, reading):
+        """[(語, 回数)]。回数の多い順(抑制単語は含めない。用言の活用形も照合する)。"""
+        with self.lock:
+            out = {}
+            words = self.data.get(reading) or {}
+            for w, v in words.items():
+                if v.get("pos") != "抑制単語":
+                    out[w] = max(out.get(w, 0), v["n"])
+            # 用言として登録された語の活用形照合
+            for r, ws in self.data.items():
+                if not reading.startswith(r[:-1]) or len(r) < 2:
+                    continue
+                for w, v in ws.items():
+                    pos = v.get("pos")
+                    if pos in ("五段動詞", "一段動詞", "形容詞"):
+                        for rf, wf in inflected_forms(r, w, pos):
+                            if rf == reading:
+                                out[wf] = max(out.get(wf, 0), v["n"])
+            return sorted(out.items(), key=lambda x: -x[1])
+
+    def lookup_detail(self, reading):
+        """[(候補語, 回数, 元の登録読み, 元の登録語)]。活用形も元の登録とひも付けて返す。"""
+        with self.lock:
+            out = []
+            seen = set()
+            words = self.data.get(reading) or {}
+            for w, v in sorted(words.items(), key=lambda kv: -kv[1]["n"]):
+                if v.get("pos") != "抑制単語":
+                    seen.add(w)
+                    out.append((w, v["n"], reading, w))
+            for r, ws in self.data.items():
+                if len(r) < 2 or not reading.startswith(r[:-1]):
+                    continue
+                for w, v in ws.items():
+                    pos = v.get("pos")
+                    if pos in ("五段動詞", "一段動詞", "形容詞"):
+                        for rf, wf in inflected_forms(r, w, pos):
+                            if rf == reading and wf not in seen:
+                                seen.add(wf)
+                                out.append((wf, v["n"], r, w))
+            out.sort(key=lambda x: -x[1])
+            return out
 
     def within(self, reading):
-        """読みの中に現れる登録した語 [(読み, 語)](AI の候補の網に足す)。"""
+        """読みの中に現れる登録した語 [(読み, 語)](AI の候補の網に足す。抑制単語は除外、活用形も展開)。"""
         with self.lock:
-            return [(r, w) for r, ws in self.data.items() if r in reading for w in ws]
+            out = []
+            seen = set()
+            for r, ws in self.data.items():
+                for w, v in ws.items():
+                    pos = v.get("pos")
+                    if pos == "抑制単語":
+                        continue
+                    forms = inflected_forms(r, w, pos) if pos in ("五段動詞", "一段動詞", "形容詞") else [(r, w)]
+                    for rf, wf in forms:
+                        if rf in reading and (rf, wf) not in seen:
+                            seen.add((rf, wf))
+                            out.append((rf, wf))
+            return out
+
+    def suggest(self, prefix, limit=5):
+        """前方一致による予測候補 [(読み, 語, 回数)]。短縮よみや手動登録の長い語を優先する。"""
+        if not prefix:
+            return []
+        with self.lock:
+            hits = []
+            for r, ws in self.data.items():
+                if not r.startswith(prefix):
+                    continue
+                for w, v in ws.items():
+                    if v.get("pos") == "抑制単語":
+                        continue
+                    exact = 1 if r == prefix else 0
+                    manual = 1 if v.get("how") == "manual" else 0
+                    hits.append((exact, manual, v.get("n", 1), -len(r), r, w))
+            hits.sort(reverse=True)
+            out, seen = [], set()
+            for _ex, _mn, n, _lr, r, w in hits:
+                if w not in seen:
+                    seen.add(w)
+                    out.append((r, w, n))
+                    if len(out) >= limit:
+                        break
+            return out
 
     def how(self, reading, word):
         """登録のしかた: "auto"(組み立てを見て自動で)か "manual"(設定画面で手で)。"""
         with self.lock:
             return ((self.data.get(reading) or {}).get(word) or {}).get("how", "auto")
 
-    def add(self, reading, word, how="auto", n=1):
+    def pos(self, reading, word):
+        with self.lock:
+            return ((self.data.get(reading) or {}).get(word) or {}).get("pos", "")
+
+    def add(self, reading, word, how="auto", n=1, pos=None):
         """登録する。初めて登録した語なら True(登録済みの語は回数を足して False)。"""
         with self.lock:
             today = time.strftime("%Y-%m-%d")
             e = self.data.setdefault(reading, {}).get(word)
             if e is None:
-                self.data[reading][word] = {"n": n, "added": today, "last": today, "how": how}
+                entry = {"n": n, "added": today, "last": today, "how": how}
+                if pos and pos != "名詞":
+                    entry["pos"] = pos
+                self.data[reading][word] = entry
             else:
                 e["n"] += n
                 e["last"] = today
+                if pos:
+                    if pos == "名詞":
+                        e.pop("pos", None)
+                    else:
+                        e["pos"] = pos
         self.save()
         return e is None
 
@@ -107,10 +263,12 @@ class UserWords:
     def remove(self, reading, word):
         with self.lock:
             words = self.data.get(reading) or {}
-            words.pop(word, None)
+            removed = words.pop(word, None) is not None
             if not words:
                 self.data.pop(reading, None)
-        self.save()
+        if removed:
+            self.save()
+        return removed
 
     def clear(self):
         with self.lock:

@@ -169,8 +169,9 @@ class Analysis:
                 at = self.reading.find(r)
                 while at >= 0:
                     end = at + len(r)
-                    if at in starts and at in cuts and end in cuts:
-                        cand_spans.add((at, end))
+                    tail = self.reading[end:]
+                    if at in starts and at in cuts and (end in cuts or tail in converter_mod.FUNCTION_WORDS):
+                        cand_spans.add((at, len(self.reading) if end not in cuts else end))
                     at = self.reading.find(r, at + 1)
             chosen = []
             for a, b in sorted(cand_spans, key=lambda x: (-(x[1] - x[0]), x[0])):
