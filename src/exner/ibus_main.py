@@ -469,7 +469,7 @@ class ExnerIBusEngine(IBus.Engine):
         info = self._info()
         self.prop_ai = IBus.Property.new(
             "exner.ai", IBus.PropType.TOGGLE,
-            IBus.Text.new_from_string("AI 変換 (F9)"), None,
+            IBus.Text.new_from_string("AI で変換"), None,
             IBus.Text.new_from_string("文脈を使った AI 変換のオン/オフ"),
             True, True,
             IBus.PropState.CHECKED if info.get("ai_enabled", True) else IBus.PropState.UNCHECKED, None,

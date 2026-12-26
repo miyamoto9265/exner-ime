@@ -721,7 +721,7 @@ final class ExnerInputController: IMKInputController {
             keymapPreset = info.keymap_preset ?? "google"
         }
 
-        let aiItem = NSMenuItem(title: "AI 変換 (F9)", action: #selector(toggleAI(_:)), keyEquivalent: "")
+        let aiItem = NSMenuItem(title: "AI で変換", action: #selector(toggleAI(_:)), keyEquivalent: "")
         aiItem.target = self
         aiItem.state = aiOn ? .on : .off
         m.addItem(aiItem)

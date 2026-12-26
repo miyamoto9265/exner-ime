@@ -857,7 +857,7 @@ class Engine:
                 if vk in (VK_CONVERT, VK_DBE_HIRAGANA, VK_KANA):
                     return "on"
             else:
-                if vk in (VK_DBE_HIRAGANA, VK_KANA) and not self.enabled:
+                if vk in (VK_DBE_HIRAGANA, VK_DBE_KATAKANA, VK_KANA) and not self.enabled:
                     return "on"
         return None
 
@@ -889,8 +889,6 @@ class Engine:
             return True
         if mods & (CTRL | ALT | WIN):
             return False
-        if vk == VK_F9:
-            return True
         if vk == VK_SPACE:  # 半角と決まっていればアプリに任せる。自動は直前の文字を見る KEY で決めるので、ひとまず受け取る
             mode = self.settings["space_mode"]
             return mode == "auto" or (mode == "full") != bool(mods & SHIFT)
@@ -900,48 +898,90 @@ class Engine:
         # Shift で打った大文字は英字の語の始まりとして受け取る(Push)。Caps Lock の大文字はアプリにそのまま渡す
         return ch is not None and not (ch.isupper() and mods & CAPS)
 
-    def _translate_ctrl_shortcut(self, vk, mods, converting):
+    def _translate_ctrl_shortcut(self, vk, mods, converting, explicit_ch=None):
         """Ctrl キー操作をプリセット(google / msime / atok / macos)に応じて内部アクション名または仮想キーへ変換する。
-        戻り値: ('vk', new_vk, new_mods) | ('partial',) | ('forget',) | None(何もしない)"""
-        if not self.settings["ctrl_shortcuts"] or not (mods & CTRL) or (mods & (ALT | WIN)):
+        戻り値: ('vk', new_vk, new_mods) | ('partial',) | ('forget',) | ('split',) | ('resize', delta) | ('focus', delta) | None"""
+        if not (mods & CTRL) or (mods & (ALT | WIN)):
             return None
         shift = bool(mods & SHIFT)
         preset = self.settings["keymap_preset"] or "google"
+        pos = getattr(self, "key_pos", None)
+        is_slash = (vk == 0xBF) or (explicit_ch == "/") or (pos == 0xBF and explicit_ch in (None, "", "/"))
+
+        # Ctrl+/ (変換中): 近くの別の文節区切り案へ切り替え(標準キーと競合しない補助ショートカット)
+        if converting and is_slash and not shift:
+            return ("split",)
+
+        if not self.settings["ctrl_shortcuts"]:
+            return None
 
         # Shift+Ctrl+Delete / Ctrl+Delete: 覚えた変換の 1 件削除
         if converting and vk == VK_DELETE:
             return ("forget",)
-        # Ctrl+Down / Ctrl+Return: 部分確定(注目文節まで確定)
-        if converting and vk in (VK_DOWN, VK_RETURN) and not shift:
-            return ("partial",)
+        # ATOK の Ctrl+Shift+← / Ctrl+Shift+→: 文節伸縮
+        if converting and shift and preset == "atok":
+            if vk == VK_LEFT:
+                return ("resize", -1)
+            if vk == VK_RIGHT:
+                return ("resize", 1)
         if shift:
             return None
 
-        ch = chr(vk) if 0x41 <= vk <= 0x5A else ""
-        if vk == 0xDB:  # Ctrl+[ -> Esc
+        # 全プリセット共通の特殊キー + Ctrl
+        if vk == VK_BACK:
+            return ("vk", VK_BACK, 0)
+        if vk == VK_RETURN:
+            return ("vk", VK_RETURN, 0)  # Ctrl+Enter: 全文確定(MS-IME・Google・ATOK 共通)
+        if vk == VK_DOWN:
+            return ("partial",) if converting else ("vk", VK_END, 0)  # 変換中の Ctrl+↓ は部分確定
+        if vk == VK_UP:
+            return ("vk", VK_UP if converting else VK_HOME, 0)
+        if vk == VK_LEFT:
+            return ("vk", VK_HOME, 0)  # Ctrl+←: 先頭へ移動 / 先頭文節へ移動
+        if vk == VK_RIGHT:
+            return ("vk", VK_END, 0)   # Ctrl+→: 末尾へ移動 / 末尾文節へ移動
+        if vk == 0xDB and explicit_ch in (None, "", "["):  # Ctrl+[ -> Esc
             return ("vk", VK_ESCAPE, 0)
 
+        ch = chr(vk) if 0x41 <= vk <= 0x5A else ""
+
         if preset == "macos":
+            # macOS 標準(ことえり): 変換中も Ctrl+J/K/L/; は文字種変換、文節伸縮は Ctrl+I/O(または Ctrl+Q/W)
+            if converting and ch in ("I", "Q"):
+                return ("resize", -1)
+            if converting and ch in ("O", "W"):
+                return ("resize", 1)
+            if converting and ch in ("B", "S"):
+                return ("focus", -1)
+            if converting and ch in ("F", "D"):
+                return ("focus", 1)
             mac_map = {
                 "H": (VK_BACK, 0), "D": (VK_DELETE, 0),
                 "B": (VK_LEFT, 0), "F": (VK_RIGHT, 0),
                 "A": (VK_HOME, 0), "E": (VK_END, 0),
-                "N": (VK_DOWN, 0), "P": (VK_UP, 0) if converting else (VK_F9, 0),
+                "N": (VK_DOWN, 0), "X": (VK_DOWN, 0) if converting else None,
+                "P": (VK_UP, 0) if converting else (VK_F9, 0),
                 "M": (VK_RETURN, 0), "G": (VK_ESCAPE, 0),
-                "J": (VK_F6, 0),
-                "K": (VK_LEFT, SHIFT) if converting else (VK_F7, 0),
-                "L": (VK_RIGHT, SHIFT) if converting else (VK_F9, 0),
+                "J": (VK_F6, 0), "K": (VK_F7, 0), "L": (VK_F9, 0),
                 "U": (VK_F6, 0), "I": (VK_F7, 0), "O": (VK_F8, 0), "T": (VK_F10, 0),
             }
-            if vk == 0xBB or vk == 0xBA:  # Ctrl+; -> F10 (半角英数)
+            if (vk in (0xBB, 0xBA) and explicit_ch in (None, "", ";", ":")) or explicit_ch in (";", ":"):
                 return ("vk", VK_F10, 0)
-            if ch in mac_map:
+            if ch in mac_map and mac_map[ch] is not None:
                 return ("vk", *mac_map[ch])
             return None
 
         if preset == "atok":
             if converting and ch == "N":
                 return ("partial",)
+            if converting and ch == "K":
+                return ("resize", -1)
+            if converting and ch == "L":
+                return ("resize", 1)
+            if converting and ch in ("S", "B"):
+                return ("focus", -1)
+            if converting and ch in ("D", "F"):
+                return ("focus", 1)
             atok_map = {
                 "U": (VK_F6, 0), "I": (VK_F7, 0), "O": (VK_F8, 0), "P": (VK_F9, 0), "T": (VK_F10, 0),
                 "H": (VK_BACK, 0), "G": (VK_ESCAPE if converting else VK_DELETE, 0),
@@ -950,22 +990,33 @@ class Engine:
                 "F": (VK_RIGHT, 0), "D": (VK_RIGHT, 0),
                 "A": (VK_HOME, 0),
                 "E": (VK_UP, 0) if converting else (VK_END, 0),
-                "X": (VK_DOWN, 0),
-                "K": (VK_LEFT, SHIFT), "L": (VK_RIGHT, SHIFT),
+                "X": (VK_SPACE, 0) if converting else (VK_END, 0),
+                "K": (VK_LEFT, 0), "L": (VK_RIGHT, 0),
             }
             if ch in atok_map:
                 return ("vk", *atok_map[ch])
             return None
 
         # google / msime 標準
+        if converting and ch == "K":
+            return ("resize", -1)
+        if converting and ch == "L":
+            return ("resize", 1)
+        if converting and ch in ("B", "S"):
+            return ("focus", -1)
+        if converting and ch in ("D", "F"):
+            return ("focus", 1) if ch == "D" or preset == "google" else ("vk", VK_END, 0)
+        if converting and ch == "N" and preset == "msime":
+            return ("partial",)
         std_map = {
             "U": (VK_F6, 0), "I": (VK_F7, 0), "O": (VK_F8, 0), "P": (VK_F9, 0), "T": (VK_F10, 0),
             "H": (VK_BACK, 0), "D": (VK_DELETE, 0), "G": (VK_ESCAPE if converting else VK_DELETE, 0),
+            "Z": (VK_ESCAPE, 0),
             "M": (VK_RETURN, 0), "J": (VK_RETURN, 0),
             "B": (VK_LEFT, 0), "S": (VK_LEFT, 0), "F": (VK_RIGHT, 0),
+            "K": (VK_LEFT, 0), "L": (VK_RIGHT, 0),
             "A": (VK_HOME, 0), "E": (VK_UP if (converting and preset == "msime") else VK_END, 0),
-            "N": (VK_DOWN, 0),
-            "K": (VK_LEFT, SHIFT), "L": (VK_RIGHT, SHIFT),
+            "N": (VK_DOWN, 0), "X": (VK_DOWN if converting else VK_END, 0),
         }
         if ch in std_map:
             return ("vk", *std_map[ch])
@@ -986,10 +1037,6 @@ class Engine:
         if not self.composing():
             if vk == VK_BACK and (mods & CTRL) and self.can_undo_commit(self.client):
                 return self.undo_last_commit()
-            if vk == VK_F9:  # 入力中でないときの F9 は AI 変換のオン/オフ
-                self.settings["ai_enabled"] = not self.ai_enabled
-                self.on_change("mode")
-                return True
             if vk == VK_SPACE:
                 space = self.space(mods)
                 if space == " " and not self.space_tested:
@@ -1002,7 +1049,7 @@ class Engine:
         self.undo_commit_info = None
         lit = self.literal(vk, mods, explicit_ch)
         if mods & (CTRL | ALT | WIN) and not lit:
-            mapped = self._translate_ctrl_shortcut(vk, mods, self.segments is not None)
+            mapped = self._translate_ctrl_shortcut(vk, mods, self.segments is not None, explicit_ch)
             if mapped is None:
                 return True  # 未割り当ての Ctrl などは無視する(誤って確定・削除しない)
             if mapped[0] == "partial":
@@ -1011,11 +1058,21 @@ class Engine:
             if mapped[0] == "forget":
                 self.forget_selected_candidate()
                 return True
+            if mapped[0] == "split":
+                self.cycle_split()
+                return True
+            if mapped[0] == "resize":
+                self.resize(mapped[1])
+                return True
+            if mapped[0] == "focus":
+                if self.segments is not None:
+                    self.focus = max(0, min(len(self.segments) - 1, self.focus + mapped[1]))
+                return True
             _, vk, mods = mapped
             explicit_ch = None
 
         if self.waiting and self.segments is None:  # 変換結果待ち
-            if vk in (VK_RETURN, VK_TAB):
+            if vk == VK_RETURN:
                 self.commit_when_ready = True  # 届いたらそのまま確定(かなで確定しない)
             elif vk == VK_ESCAPE:
                 self.waiting, self.key = False, None
@@ -1057,12 +1114,20 @@ class Engine:
             self.kana_view = (VK_F7, 0)
             self.suggestions, self.suggest_idx = [], -1
             return True
-        if vk == VK_TAB and self.suggest_enabled and self.suggestions:
-            step = -1 if (mods & SHIFT) else 1
-            if self.suggest_idx < 0:
-                self.suggest_idx = len(self.suggestions) - 1 if step < 0 else 0
-            else:
-                self.suggest_idx = (self.suggest_idx + step) % len(self.suggestions)
+        if vk == VK_TAB:
+            if self.suggest_enabled and self.suggestions:
+                step = -1 if (mods & SHIFT) else 1
+                if self.suggest_idx < 0:
+                    self.suggest_idx = len(self.suggestions) - 1 if step < 0 else 0
+                else:
+                    self.suggest_idx = (self.suggest_idx + step) % len(self.suggestions)
+                return True
+            # 予測候補が出ていないときの Tab は未変換確定ではなく通常の変換を開始する(標準 IME の PredictAndConvert)
+            self.suggestions, self.suggest_idx = [], -1
+            self.start_conversion([self.romaji.flush()])
+            return True
+        if vk == VK_UP and self.suggest_enabled and self.suggestions and self.suggest_idx >= 0:
+            self.suggest_idx = (self.suggest_idx - 1) % len(self.suggestions)
             return True
         if vk == VK_LEFT:
             self.suggest_idx = -1
@@ -1120,7 +1185,7 @@ class Engine:
                 return True
             self.suggestions, self.suggest_idx = [], -1
             self.start_conversion([self.romaji.flush()])
-        elif vk in (VK_RETURN, VK_TAB):
+        elif vk == VK_RETURN:
             if 0 <= self.suggest_idx < len(self.suggestions):
                 self.commit_text(self.suggestions[self.suggest_idx][0], "suggest")
             elif self.live_enabled and len(self.romaji.text()) >= LIVE_MIN_KANA:
@@ -1157,9 +1222,9 @@ class Engine:
         elif vk in FKEYS:
             last, i = self.kana_view
             self.kana_view = (vk, i + 1 if vk == last else 0)
-        elif vk in (VK_RETURN, VK_TAB):
+        elif vk == VK_RETURN:
             self.commit_text(self.kana_view_text(), FKEYS[self.kana_view[0]])
-        elif vk in (VK_SPACE, VK_CONVERT):
+        elif vk in (VK_SPACE, VK_CONVERT, VK_DOWN, VK_TAB):
             self.kana_view = None
             self.start_conversion([self.romaji.flush()])
         elif vk in (VK_ESCAPE, VK_BACK):
@@ -1177,13 +1242,26 @@ class Engine:
     def on_key_converting(self, vk, mods, explicit_ch=None):
         segs, seg = self.segments, self.segments[self.focus]
         shift = bool(mods & SHIFT)
+        preset = self.settings["keymap_preset"] or "google"
+        is_atok = (preset == "atok")
+
         if vk == VK_DELETE and shift:
             self.forget_selected_candidate()
-        elif vk == VK_SPACE and shift:
-            self.cycle_split()
-        elif vk in (VK_SPACE, VK_CONVERT, VK_DOWN) or (vk == VK_TAB and not shift):
+        elif vk == VK_DOWN and shift:
+            if not self.turn_page(1):
+                seg.idx, seg.touched = (seg.idx + 1) % len(seg.cands), True
+        elif vk == VK_UP and shift:
+            if not self.turn_page(-1):
+                seg.idx, seg.touched = (seg.idx - 1) % len(seg.cands), True
+        elif vk == VK_DOWN and is_atok:
+            # ATOK 標準: 変換中の ↓ は部分確定
+            self.commit_partial()
+        elif (vk == VK_SPACE and (not shift or is_atok)) or (vk == VK_CONVERT and not shift) \
+                or vk == VK_DOWN or (vk == VK_TAB and not shift):
             seg.idx, seg.touched = (seg.idx + 1) % len(seg.cands), True
-        elif vk == VK_UP or (vk == VK_TAB and shift):
+        elif (vk == VK_SPACE and shift) or (vk == VK_CONVERT and shift) \
+                or vk == VK_UP or (vk == VK_TAB and shift):
+            # MS-IME・Google 日本語入力・macOS 標準: Shift+Space / Shift+変換 / Shift+Tab / ↑ は前の候補へ戻る
             seg.idx, seg.touched = (seg.idx - 1) % len(seg.cands), True
         elif vk == VK_NEXT:
             self.turn_page(1)
@@ -1195,15 +1273,17 @@ class Engine:
             self.focus = len(segs) - 1
         elif 0x31 <= vk <= 0x39 and not shift and not self.kana_mode and self.pick_number(vk - 0x30):
             pass  # かな入力では数字のキーはかな(ぬ・ふ…)なので、テンキーの数字だけで選べる
-        elif vk == VK_LEFT and shift:
+        elif vk == VK_LEFT and (shift != is_atok):
+            # MS-IME/Google/Mac は Shift+← で文節縮小、ATOK は ← 単打で文節縮小
             self.resize(-1)
-        elif vk == VK_RIGHT and shift:
+        elif vk == VK_RIGHT and (shift != is_atok):
+            # MS-IME/Google/Mac は Shift+→ で文節伸長、ATOK は → 単打で文節伸長
             self.resize(+1)
         elif vk == VK_LEFT:
             self.focus = max(0, self.focus - 1)
         elif vk == VK_RIGHT:
             self.focus = min(len(segs) - 1, self.focus + 1)
-        elif vk in (VK_ESCAPE, VK_BACK):
+        elif vk in (VK_ESCAPE, VK_BACK, VK_DELETE):
             kana, romaji = "".join(s.reading for s in segs), self.romaji
             self.reset()
             if romaji.kana == kana:

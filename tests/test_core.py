@@ -308,9 +308,10 @@ class EngineTest(unittest.TestCase):
         self.app.key(0x79)
         self.assertEqual(self.app.comp, "shasi")
 
-    def test_f9_toggles_ai_when_not_typing(self):
-        self.app.key(0x78)
-        self.assertTrue(self.e.ai_enabled)
+    def test_f9_passes_through_when_not_typing(self):
+        before = self.e.ai_enabled
+        self.assertFalse(self.app.key(0x78))  # 未入力時の F9 はアプリへ素通しし、AI 設定を勝手に切り替えない
+        self.assertEqual(self.e.ai_enabled, before)
         self.assertEqual(self.app.doc, "")
 
     def test_f10_on_segment_while_converting(self):
@@ -1079,8 +1080,19 @@ class EngineTest(unittest.TestCase):
         self.assertNotIn("ため", self.e.forced)
         self.assertEqual(make("ため", ["ため", "為"], {"ため": 0.999, "為": 0.001}).cands[0], "ため")
 
-    def test_split_switch_cycles_and_returns(self):
-        """Shift+Space で区切り替え: 近くの別の区切りの案を順に出し、案が尽きたら元の区切りに戻る。"""
+    def test_shift_space_prev_cand_and_ctrl_slash_split_switch(self):
+        """変換中の Shift+Space は標準の「前の候補」、Ctrl+/ で近くの別の区切り案を順に出して元に戻る。"""
+        self.app.type("au ")
+        self.app.wait()
+        self.app.apply(self.e.handle("1:1", "STATE"))
+        c0, c1 = self.e.segments[0].cands[0], self.e.segments[0].cands[1]
+        self.app.key(0x20)  # Space -> 2 番目
+        self.assertEqual(self.e.segments[0].text, c1)
+        self.app.key(0x20, engine_mod.SHIFT)  # Shift+Space -> 1 番目に戻る
+        self.assertEqual(self.e.segments[0].text, c0)
+        self.e.reset()
+        self.app.comp = ""
+
         self.app.type("kyouhaishaniiku ")
         self.app.wait()
         self.app.apply(self.e.handle("1:1", "STATE"))
@@ -1088,7 +1100,7 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(orig[0], ["きょうは", "いしゃに", "いく"])
         seen = []
         for _ in range(10):
-            self.app.key(0x20, engine_mod.SHIFT)
+            self.app.key(0xBF, engine_mod.CTRL)  # Ctrl+/
             self.app.wait()
             self.app.apply(self.e.handle("1:1", "STATE"))
             got = ([s.reading for s in self.e.segments], self.app.comp)
@@ -1437,11 +1449,11 @@ class ExnerLMTest(unittest.TestCase):
             app.wait()
             app.apply(e.handle("1:1", "STATE"))
             self.assertEqual(([s.reading for s in e.segments], app.comp), (["と", "かげ"], "と影"))
-            app.key(0x20, engine_mod.SHIFT)
+            app.key(0xBF, engine_mod.CTRL)
             app.wait()
             app.apply(e.handle("1:1", "STATE"))
             self.assertEqual(([s.reading for s in e.segments], app.comp), (["とかげ"], "蜥蜴"))
-            app.key(0x20, engine_mod.SHIFT)  # 案は 1 つだけ: 元に戻る
+            app.key(0xBF, engine_mod.CTRL)  # 案は 1 つだけ: 元に戻る
             app.wait()
             app.apply(e.handle("1:1", "STATE"))
             self.assertEqual(([s.reading for s in e.segments], app.comp), (["と", "かげ"], "と影"))
@@ -2330,3 +2342,71 @@ class Release150FeaturesTest(unittest.TestCase):
         self.app.type("kyouhaiitenkidesune")
         self.app.wait()
         self.assertEqual(self.app.doc, "")  # まだ確定されていないこと
+
+    def test_standardized_ime_keys_atok_and_macos(self):
+        # 1. 予測候補オフ時の未変換 Tab は未変換確定せず通常の変換を開始する
+        self.e.settings["suggest_enabled"] = False
+        self.app.doc = ""
+        self.app.type("tesuto")
+        self.app.key(engine_mod.VK_TAB)
+        self.app.wait()
+        self.assertEqual(self.app.doc, "")
+        self.assertIsNotNone(self.e.segments)
+        # Shift+変換 で前候補、Delete 単打で変換キャンセル(かなに戻る)、Ctrl+Enter で全文確定
+        c0, c1 = self.e.segments[0].cands[0], self.e.segments[0].cands[1]
+        self.app.key(engine_mod.VK_CONVERT)
+        self.assertEqual(self.e.segments[0].text, c1)
+        self.app.key(engine_mod.VK_CONVERT, engine_mod.SHIFT)
+        self.assertEqual(self.e.segments[0].text, c0)
+        self.app.key(engine_mod.VK_DELETE)
+        self.assertIsNone(self.e.segments)
+        self.assertEqual(self.e.romaji.kana, "てすと")
+        # 未変換中の Ctrl+← / Ctrl+→ で先頭 / 末尾へ移動、Ctrl+BackSpace で 1 文字削除
+        self.app.key(engine_mod.VK_LEFT, engine_mod.CTRL)
+        self.assertEqual(self.e.romaji.cursor, 0)
+        self.app.key(engine_mod.VK_RIGHT, engine_mod.CTRL)
+        self.assertEqual(self.e.romaji.cursor, 3)
+        self.app.key(engine_mod.VK_BACK, engine_mod.CTRL)
+        self.assertEqual(self.e.romaji.kana, "てす")
+        self.app.key(engine_mod.VK_RETURN, engine_mod.CTRL)
+        self.assertEqual(self.app.doc, "てす")
+
+        # 2. ATOK 風プリセット: ←/→ 単打で文節伸縮、Shift+←/→ で文節移動、Shift+Space で次候補、↓ で部分確定
+        self.e.settings["keymap_preset"] = "atok"
+        self.app.doc = ""
+        self.app.type("kyouhaishaniiku ")
+        self.app.wait()
+        self.assertEqual([s.reading for s in self.e.segments], ["きょうは", "いしゃに", "いく"])
+        self.app.key(engine_mod.VK_LEFT)  # ATOK の ← 単打 = 文節縮小
+        self.app.wait()
+        self.assertEqual([s.reading for s in self.e.segments][:2], ["きょう", "はいしゃに"])
+        self.app.key(engine_mod.VK_RIGHT, engine_mod.SHIFT)  # ATOK の Shift+→ = 注目文節移動
+        self.assertEqual(self.e.focus, 1)
+        self.app.key(engine_mod.VK_LEFT, engine_mod.CTRL)  # Ctrl+← = 先頭文節へ
+        self.assertEqual(self.e.focus, 0)
+        seg0_c1 = self.e.segments[0].cands[1]
+        self.app.key(engine_mod.VK_SPACE, engine_mod.SHIFT)  # ATOK の Shift+Space = 次候補
+        self.assertEqual(self.e.segments[0].text, seg0_c1)
+        resp = self.e.handle("1:1", f"KEY_EX\t{engine_mod.VK_DOWN}\t0\t")  # ATOK の ↓ = 部分確定
+        self.assertEqual(resp.split("\t")[1], seg0_c1)
+        self.assertIsNotNone(self.e.segments)
+        self.e.reset()
+
+        # 3. Mac 風プリセット: 変換中も Ctrl+K でカタカナ・Ctrl+J でひらがな、Ctrl+I / Ctrl+O で文節伸縮
+        self.e.settings["keymap_preset"] = "macos"
+        self.app.doc = ""
+        self.app.type("kyouhaishaniiku ")
+        self.app.wait()
+        self.app.key(ord("K"), engine_mod.CTRL)
+        self.assertEqual(self.e.segments[0].text, "キョウハ")
+        self.app.key(ord("J"), engine_mod.CTRL)
+        self.assertEqual(self.e.segments[0].text, "きょうは")
+        self.app.key(ord("I"), engine_mod.CTRL)  # Mac 風の Ctrl+I = 文節縮小
+        self.app.wait()
+        self.assertEqual(self.e.segments[0].reading, "きょう")
+        self.app.key(ord("O"), engine_mod.CTRL)  # Mac 風の Ctrl+O = 文節伸長
+        self.app.wait()
+        self.assertEqual(self.e.segments[0].reading, "きょうは")
+        self.e.reset()
+        self.e.settings["keymap_preset"] = "google"
+
