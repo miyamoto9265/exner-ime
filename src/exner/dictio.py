@@ -17,19 +17,64 @@ MAX_BYTES = 32 * 1024 * 1024
 MAX_WORD = 64       # 語の長さの上限(文字)
 MAX_READING = 64
 
-# 変換の候補にしない品詞: 抑制単語(その語を出さないための登録)、サジェストのみ(予測入力だけの登録)
-SKIP_POS = {"抑制単語", "サジェストのみ"}
+# UI で選べる品詞一覧
+POS_CHOICES = (
+    "名詞", "固有名詞", "人名", "地名", "短縮よみ",
+    "サ変名詞", "五段動詞", "一段動詞", "形容詞", "顔文字", "抑制単語",
+)
+
+# 変換の候補にしない品詞: サジェストのみ(予測入力だけの登録)。抑制単語(その語を出さないための登録)は有効に取り込む
+SKIP_POS = {"サジェストのみ"}
+
+# 外部 IME の品詞名 → Exner 内部の正規化品詞名
+NORMALIZE_POS = {
+    "名詞": "名詞",
+    "固有名詞": "固有名詞",
+    "人名": "人名", "姓": "人名", "名": "人名",
+    "地名": "地名その他", "地名その他": "地名その他",
+    "短縮よみ": "短縮よみ",
+    "名詞サ変": "サ変名詞", "サ変名詞": "サ変名詞", "サ変": "サ変名詞",
+    "一段動詞": "一段動詞", "動詞一段": "一段動詞", "上一段": "一段動詞", "下一段": "一段動詞",
+    "五段動詞": "五段動詞",
+    "形容詞": "形容詞",
+    "顔文字": "顔文字",
+    "抑制単語": "抑制単語",
+}
+
 # 書き出しで残す品詞(Google 日本語入力と Microsoft IME のどちらも読める名前)。ほかは「名詞」にする
-EXPORT_POS = {"名詞": "名詞", "固有名詞": "固有名詞", "人名": "人名", "地名": "地名その他", "地名その他": "地名その他",
-              "短縮よみ": "短縮よみ", "顔文字": "顔文字"}
-KEEP_POS = set(EXPORT_POS) - {"名詞"}  # 読み込んだ語に覚えておく品詞
+EXPORT_POS = {
+    "名詞": "名詞", "固有名詞": "固有名詞", "人名": "人名",
+    "地名": "地名その他", "地名その他": "地名その他",
+    "短縮よみ": "短縮よみ", "サ変名詞": "名詞サ変",
+    "五段動詞": "動詞五段", "一段動詞": "一段動詞", "形容詞": "形容詞",
+    "顔文字": "顔文字", "抑制単語": "抑制単語",
+}
+KEEP_POS = set(EXPORT_POS) - {"名詞"}
+
+
+def normalize_pos(pos):
+    if not pos:
+        return ""
+    if pos in NORMALIZE_POS:
+        return NORMALIZE_POS[pos]
+    if "五段" in pos:
+        return "五段動詞"
+    if "一段" in pos:
+        return "一段動詞"
+    if "サ変" in pos:
+        return "サ変名詞"
+    if "人名" in pos:
+        return "人名"
+    if "地名" in pos:
+        return "地名その他"
+    return pos
 
 
 class ImportResult:
     def __init__(self):
         self.added = 0       # 新しく入れた語
         self.existing = 0    # 登録済み(ファイルの中の重なりを含む)
-        self.skipped = 0     # 読みに使えない文字がある・抑制単語など
+        self.skipped = 0     # 読みに使えない文字がある・サジェストのみなど
         self.broken = 0      # 読めなかった行(列が足りない・空の欄)
 
     def message(self):
@@ -38,7 +83,7 @@ class ImportResult:
             parts.append(f"{self.existing} 語は登録済みのため飛ばしました。")
         if self.skipped:
             parts.append(f"{self.skipped} 語は読みにひらがなと記号以外の文字があるか、"
-                         "抑制単語などの登録のため飛ばしました。")
+                         "サジェストのみなどの登録のため飛ばしました。")
         if self.broken:
             parts.append(f"{self.broken} 行は形が合わないため飛ばしました。")
         return "\n".join(parts)
@@ -91,14 +136,15 @@ def parse(text):
             res.broken += 1
             continue
         reading, word = cols[0].strip(), cols[1].strip()
-        pos = cols[2].strip().rstrip("$*") if len(cols) > 2 else ""
+        raw_pos = cols[2].strip().rstrip("$*") if len(cols) > 2 else ""
         if not reading or not word or len(word) > MAX_WORD:
             res.broken += 1
             continue
         reading = to_reading(reading)
-        if pos in SKIP_POS or not reading:
+        if raw_pos in SKIP_POS or not reading:
             res.skipped += 1
             continue
+        pos = normalize_pos(raw_pos)
         out.append((reading, word, pos))
     return out, res
 
@@ -118,14 +164,23 @@ def import_file(path, words):
     return res
 
 
+def _export_godan_pos(reading, word, pos):
+    if pos == "五段動詞" and reading:
+        row_map = {"う": "動詞ワ行五段", "く": "動詞カ行五段", "ぐ": "動詞ガ行五段", "す": "動詞サ行五段",
+                   "つ": "動詞タ行五段", "ぬ": "動詞ナ行五段", "ぶ": "動詞バ行五段", "む": "動詞マ行五段",
+                   "る": "動詞ラ行五段"}
+        return row_map.get(reading[-1], "名詞")
+    return EXPORT_POS.get(pos or "名詞", "名詞")
+
+
 def export_text(words):
     lines = ["!Microsoft IME Dictionary Tool", "!Version:", "!Format:WORDLIST",
              "!User Dictionary Name: Exner IME", "!DateTime: " + time.strftime("%Y/%m/%d %H:%M:%S"), ""]
     for r, w, info in sorted(words.items(), key=lambda t: (t[0], t[1])):
         if "\t" in w or "\n" in w or "\r" in w:
             continue
-        lines.append(f"{r}\t{w}\t{EXPORT_POS.get(info.get('pos') or '名詞', '名詞')}")
-    return "\r\n".join(lines) + "\r\n"
+        lines.append(f"{r}\t{w}\t{_export_godan_pos(r, w, info.get('pos'))}")
+    return "\r\n" .join(lines) + "\r\n"
 
 
 def export_file(path, words):

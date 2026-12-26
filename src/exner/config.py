@@ -22,6 +22,7 @@ else:
 SETTINGS_PATH = os.path.join(ROAMING, "settings.json")
 DICT_PATH = os.path.join(ROAMING, "user_dict.json")
 USER_WORDS_PATH = os.path.join(ROAMING, "user_words.json")  # 登録した語(userwords.py)
+ROMAJI_TABLE_PATH = os.path.join(ROAMING, "romaji_table.tsv")  # カスタムローマ字表(無ければ標準)
 LOG_PATH = os.path.join(LOCAL, "exner.log")
 
 DEFAULTS = {
@@ -38,6 +39,8 @@ DEFAULTS = {
     "user_words_auto": True,
     # ライブ変換: Space を押さなくても、打つそばから漢字かな交じりに変換して見せる(Enter で確定、Space で候補)
     "live_conversion": False,
+    # ライブ変換で長い文(28文字以上)を打ち続けているときに、確定が固まった先頭文節を自動確定するか
+    "live_auto_commit": True,
     # かな入力: JIS キーボードのかなの刻印どおりに打つ(オフならローマ字入力)
     "kana_input": False,
     # ライブ変換で、最後のキーからこれだけ待って変換する(ミリ秒)。遅い PC で打鍵中の変換を減らすなら大きく
@@ -50,9 +53,46 @@ DEFAULTS = {
     # 日本語入力がオンで、入力中でないときの Space で入る空白(SPACE_MODES のキー)。Shift+Space はその逆の幅。
     # auto: 全角。ただし直前の文字が半角なら半角
     "space_mode": "auto",
+    # ---- 1.5.0: キー操作とオン/オフ切り替え
+    # Ctrl+Space で日本語/英字を切り替えるか: auto(US 配列または macOS/Linux で有効)、on(常に有効)、off(無効)
+    "toggle_ctrl_space": "auto",
+    # Shift+CapsLock(および英数キー 0xF0)で日本語/英字を切り替えるか
+    "toggle_shift_caps": True,
+    # 変換/無変換キーの役割: standard(変換=再変換)、mac(無変換=英字オフ / 変換=日本語オン)
+    "henkan_muhenkan_mode": "standard",
+    # 左右の Alt(macOS は左右の Option または Command)の単押しで英字/日本語を切り替えるか: off / alt
+    "alt_tap_mode": "off",
+    # キー設定プリセット: google(Google 日本語入力風)、msime(Microsoft IME 風)、atok(ATOK 風)、macos(macOS 風)
+    "keymap_preset": "google",
+    # 入力中・変換中の Ctrl キー操作(Ctrl+U/I/O/P/T で F6〜F10、Ctrl+H/D/B/F/A/E/N/M 等)を有効にするか
+    "ctrl_shortcuts": True,
+    # ---- 1.5.0: 句読点・記号・文字幅
+    "punct_mode": "ten_maru",      # ten_maru(、。) / comma_period(，．) / ten_period(、．) / comma_maru(，。)
+    "slash_mode": "nakaguro",      # nakaguro(・) / slash(／ または /)
+    "bracket_mode": "kagi",        # kagi(「」) / square(［］ または [])
+    "wave_mode": "tilde",          # tilde(～ U+FF5E) / wave(〜 U+301C)
+    "alpha_width": "auto",         # auto(小文字全角・大文字半角) / half(半角) / full(全角)
+    "digit_width": "half",         # half(半角) / full(全角)
+    "symbol_width": "full",        # full(全角) / half(句読点・長音・括弧以外の記号を半角で入力)
+    # ---- 1.5.0: 予測・学習・便利機能
+    "suggest_enabled": False,      # 入力中にユーザー辞書・学習語の予測候補(サジェスト)を出し Tab で補完する
+    "secret_mode": False,          # シークレットモード(学習履歴・自動登録語を出さず、新しい学習も一時停止)
+    "calc_enabled": True,          # 数式(120*1.1= など)の計算結果を候補に出す
+    "per_app_mode": False,         # アプリ・入力欄ごとに日本語/英字のオン・オフ状態を覚える
 }
 
 SPACE_MODES = (("auto", "自動"), ("full", "全角"), ("half", "半角"))
+CTRL_SPACE_MODES = (("auto", "自動（US配列）"), ("on", "オン"), ("off", "オフ"))
+HENKAN_MODES = (("standard", "標準（再変換）"), ("mac", "無変換=英字 / 変換=かな"))
+ALT_TAP_MODES = (("off", "オフ"), ("alt", "左Alt=英字 / 右Alt=かな"))
+KEYMAP_PRESETS = (("google", "Google風"), ("msime", "MS-IME風"), ("atok", "ATOK風"), ("macos", "Mac風"))
+PUNCT_MODES = (("ten_maru", "、。"), ("comma_period", "，．"), ("ten_period", "、．"), ("comma_maru", "，。"))
+SLASH_MODES = (("nakaguro", "・"), ("slash", "／"))
+BRACKET_MODES = (("kagi", "「」"), ("square", "［］"))
+WAVE_MODES = (("tilde", "～ (FF5E)"), ("wave", "〜 (301C)"))
+ALPHA_WIDTHS = (("auto", "自動"), ("half", "半角"), ("full", "全角"))
+DIGIT_WIDTHS = (("half", "半角"), ("full", "全角"))
+SYMBOL_WIDTHS = (("full", "全角"), ("half", "半角"))
 
 # 候補ウィンドウの大きさの選択肢: (キー, 画面に出す名前, 標準に掛ける倍率)。
 # 標準(1.0)は今までの大きさ(Windows は幅 104・行 22 に 1.15 を掛けたもの、mac は文字 13.5pt)

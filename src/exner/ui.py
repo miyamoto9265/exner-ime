@@ -1,13 +1,30 @@
 """画面: 候補ウィンドウ、オン/オフの表示、自動登録の知らせ、設定画面。"""
 import math
+import os
 import re
 import time
 import tkinter as tk
 from tkinter import font as tkfont
 from tkinter import filedialog, ttk
 
-from . import APP_NAME, __version__, color_emoji, dictio, exner_lm, feedback, win32
-from .config import CANDIDATE_SIZES, SPACE_MODES, resource_path
+from . import APP_NAME, __version__, color_emoji, dictio, exner_lm, feedback, romaji, win32
+from .config import (
+    ALPHA_WIDTHS,
+    ALT_TAP_MODES,
+    BRACKET_MODES,
+    CANDIDATE_SIZES,
+    CTRL_SPACE_MODES,
+    DIGIT_WIDTHS,
+    HENKAN_MODES,
+    KEYMAP_PRESETS,
+    PUNCT_MODES,
+    ROMAJI_TABLE_PATH,
+    SLASH_MODES,
+    SPACE_MODES,
+    SYMBOL_WIDTHS,
+    WAVE_MODES,
+    resource_path,
+)
 
 FONT = "Yu Gothic UI"
 EMOJI_FONT = "Segoe UI Emoji"  # Yu Gothic UI には絵文字が無く、□ になる(tkinter は白黒で描くので color_emoji で画像にする)
@@ -116,9 +133,12 @@ class CandidateWindow:
     W, ROW, PAD_TOP, PAD_BOTTOM, MARGIN, INSET, NUM_W, GAP, RIGHT = 104, 22, 4, 5, 2.5, 4, 14, 5, 5
     ZOOM = 1.15  # 窓全体の大きさ(上の数字は 1 倍のときの px)。1.0 は小さすぎ、1.35 は大きすぎた
 
-    def __init__(self, root, on_settings=None, size=None):
+    def __init__(self, root, on_settings=None, size=None, on_pick=None, on_seg=None, on_page=None):
         self.root = root
         self.on_settings = on_settings
+        self.on_pick = on_pick
+        self.on_seg = on_seg
+        self.on_page = on_page
         # 設定の「候補ウィンドウの大きさ」の倍率を返す関数(標準 1.0)。ZOOM にさらに掛ける
         self.size = size or (lambda: 1.0)
         self.base = root.winfo_fpixels("1i") / 96  # メインのモニターの拡大率
@@ -132,9 +152,15 @@ class CandidateWindow:
         self.seg_labels = []
         self.canvas = tk.Canvas(body, bg="#ffffff", highlightthickness=0, bd=0)
         self.canvas.pack()
+        self.win.bind("<MouseWheel>", self._on_wheel)
+        self.canvas.bind("<MouseWheel>", self._on_wheel)
         self.set_scale(self.s)
         self.text_x = 0
         self.visible, self.anchor = False, None
+
+    def _on_wheel(self, e):
+        if self.on_page and getattr(e, "delta", 0):
+            self.on_page(-1 if e.delta > 0 else 1)
 
     def set_scale(self, s):
         self.s = s
@@ -212,7 +238,10 @@ class CandidateWindow:
         # 文節が複数あるときだけ、どの文節を選んでいるかを小さく出す
         if view["segs"]:
             while len(self.seg_labels) < len(view["segs"]):
-                self.seg_labels.append(tk.Label(self.segs, padx=3, pady=1, bd=0))
+                idx_new = len(self.seg_labels)
+                lab_new = tk.Label(self.segs, padx=3, pady=1, bd=0, cursor="hand2")
+                lab_new.bind("<Button-1>", lambda e, k=idx_new: self.on_seg and self.on_seg(k))
+                self.seg_labels.append(lab_new)
             for i, lab in enumerate(self.seg_labels):
                 if i < len(view["segs"]):
                     text, focus = view["segs"][i]
@@ -253,25 +282,32 @@ class CandidateWindow:
                           + (small(desc) + P(12) if desc else 0) for _, cand, _, ai, desc in cands])
         w = max(P(self.W), P(x_text) + need + P(self.RIGHT + self.MARGIN))
         rh, y = P(self.ROW), P(self.PAD_TOP)
-        for n, cand, selected, ai_pick, desc in cands:
+        for row_idx, (n, cand, selected, ai_pick, desc) in enumerate(cands):
             mid = y + rh / 2
+            row_tag = f"cand_row_{row_idx}"
+            c.create_rectangle(0, y, w, y + rh, outline="", fill="", tags=(row_tag,))
             if selected:
                 rw = w - 2 * P(self.MARGIN)
-                c.create_image(P(self.MARGIN), y, anchor="nw", image=self.image("sel", rw, rh, self.selected_row))
+                c.create_image(P(self.MARGIN), y, anchor="nw",
+                               image=self.image("sel", rw, rh, self.selected_row), tags=(row_tag,))
             c.create_text(P(self.MARGIN + self.INSET + self.NUM_W / 2), mid, text=str(n), font=F["num"],
-                          fill=ACCENT if selected else SUBTLE)
+                          fill=ACCENT if selected else SUBTLE, tags=(row_tag,))
             if pics.get(cand):
-                c.create_image(P(x_text) - 1, mid, anchor="w", image=pics[cand])  # 画像の左に 1px の余白がある
+                c.create_image(P(x_text) - 1, mid, anchor="w", image=pics[cand], tags=(row_tag,))  # 画像の左に 1px の余白がある
             else:
                 c.create_text(P(x_text), mid, text=cand, anchor="w", font=F["emoji" if cand in pics else "text"],
-                              fill=INK)
+                              fill=INK, tags=(row_tag,))
             right = w - P(self.MARGIN + self.RIGHT)
             if ai_pick:  # Exner LM が上に上げた候補: 行の右端、上下のまん中に緑の小さな点
                 r = self.s * 2
-                c.create_oval(right - 2 * r, mid - r, right, mid + r, fill=ACCENT, outline="")
+                c.create_oval(right - 2 * r, mid - r, right, mid + r, fill=ACCENT, outline="", tags=(row_tag,))
                 right -= 2 * r + P(6)
             if desc:
-                c.create_text(right, mid, text=desc, anchor="e", font=F["small"], fill=SUBTLE)
+                c.create_text(right, mid, text=desc, anchor="e", font=F["small"], fill=SUBTLE, tags=(row_tag,))
+            if self.on_pick:
+                c.tag_bind(row_tag, "<Button-1>", lambda e, k=row_idx: self.on_pick(k))
+                c.tag_bind(row_tag, "<Enter>", lambda e: c.config(cursor="hand2"))
+                c.tag_bind(row_tag, "<Leave>", lambda e: c.config(cursor=""))
             y += rh
         # 下の帯: 線、左にロゴの輪(押すと設定)、右に頁
         y += P(4)
@@ -599,10 +635,12 @@ class SettingsWindow:
     TOP = 24  # 右の見出しの上端
     # 灰色の文字は使わない(2026-12-20 ユーザー「灰色文字全部消す」)。説明文は出さず、見出しなども墨で
     BG, NAV_BG, CARD_LINE, ROW_LINE, SUB = "#f4f5f7", "#eceef1", "#e4e7ea", "#eef0f2", INK
-    PAGES = [("general", "全般"), ("dict", "ユーザー辞書"), ("about", "Exner について")]
+    PAGES = [("general", "全般"), ("keys", "入力とキー"), ("dict", "ユーザー辞書"), ("about", "Exner について")]
 
-    def __init__(self, root, app, welcome=False, page="general"):
+    def __init__(self, root, app, welcome=False, page="general", prefill=""):
         self.app, self.welcome, self.page = app, welcome, page
+        self.dict_pos = "名詞"
+        self.prefill_word = prefill or ""
         self.win = tk.Toplevel(root, bg=self.BG)
         self.win.withdraw()  # 中身と位置が決まるまで出さない(左上に空の窓が見えないように)
         self.win.title(f"{APP_NAME} の設定")
@@ -888,6 +926,16 @@ class SettingsWindow:
     def heading(self, x, y, txt):
         return self.bottom(self.text(x, y, txt, 21, INK, True)) + 14
 
+    def seg_row(self, title, key, options):
+        def draw(cx, cy, cw):
+            def pick(val):
+                self.app.set_setting(key, val)
+                self.draw()
+            self.text(cx, cy + 14, title, 13.5, anchor="w")
+            self.segmented(cx + cw, cy, options, self.app.settings[key], pick)
+            return cy + 28
+        return draw
+
     # ---- 全般
     def page_general(self, x, y, w):
         st = self.app.settings
@@ -896,7 +944,8 @@ class SettingsWindow:
             def hello(cx, cy, cw):
                 b = self.bottom(self.text(cx, cy, f"{APP_NAME} へようこそ", 13.5, INK, True))
                 return self.bottom(self.text(cx, b + 3, "Win＋Space か、タスクバーの入力方式の一覧から「Exner IME」を選ぶと"
-                                             "使えます。日本語と英字は 半角/全角 キーで切り替えます。", 12, self.SUB, width=cw))
+                                             "使えます。日本語と英字は 半角/全角・Alt＋`・Ctrl＋Space で切り替えます。",
+                                             12, self.SUB, width=cw))
             y = self.card(x, y, w, [hello]) + 12
 
         def flip(key):
@@ -909,6 +958,7 @@ class SettingsWindow:
             win32.set_autostart(APP_NAME, not win32.autostart_enabled(APP_NAME))
             self.draw()
         y = self.card(x, y, w, [self.srow("日本語入力から始める", "オフなら英字から始まります", st["start_on"], flip("start_on")),
+                                self.srow("アプリごとに日本語 / 英字を覚える", "", st["per_app_mode"], flip("per_app_mode")),
                                 self.srow("Windows の起動時に開始する", "", win32.autostart_enabled(APP_NAME), autostart)])
         y = self.label(x, y + 14, "AI による変換")
 
@@ -918,38 +968,32 @@ class SettingsWindow:
         y = self.card(x, y, w, [self.srow("AI で変換する", "文脈から同じ読みの言葉を選び分けます。",
                                           st["ai_enabled"], flip("ai_enabled")), model])
         y = self.label(x, y + 14, "入力")
+
         def kana():
             self.app.set_kana_input(not st["kana_input"])
             self.draw()
 
-        def space(cx, cy, cw):
-            def pick(key):
-                self.app.set_setting("space_mode", key)
-                self.draw()
-            self.text(cx, cy + 14, "スペースの幅", 13.5, anchor="w")
-            self.segmented(cx + cw, cy, SPACE_MODES, st["space_mode"], pick)
-            return cy + 28
-        y = self.card(x, y, w, [self.srow("ライブ変換", "打つそばから変換します。Enter で確定、Space で候補。",
-                                          st["live_conversion"], flip("live_conversion")),
-                                self.srow("かな入力", "キーボードのかなの刻印どおりに打ちます（JIS 配列）。オフならローマ字入力。",
-                                          st["kana_input"], kana), space])
+        y = self.card(x, y, w, [
+            self.srow("ライブ変換", "", st["live_conversion"], flip("live_conversion")),
+            self.srow("ライブ変換で長文の先頭を自動確定", "", st["live_auto_commit"], flip("live_auto_commit")),
+            self.srow("予測候補（Tab で補完）", "", st["suggest_enabled"], flip("suggest_enabled")),
+            self.srow("数式の計算（120*1.1= など）", "", st["calc_enabled"], flip("calc_enabled")),
+            self.srow("かな入力", "", st["kana_input"], kana),
+            self.seg_row("スペースの幅", "space_mode", SPACE_MODES),
+        ])
         y = self.label(x, y + 14, "表示")
-
-        def cand_size(cx, cy, cw):
-            def pick(key):
-                self.app.set_setting("candidate_size", key)
-                self.draw()
-            self.text(cx, cy + 14, "候補ウィンドウの大きさ", 13.5, anchor="w")
-            self.segmented(cx + cw, cy, [(k, name) for k, name, _ in CANDIDATE_SIZES], st["candidate_size"], pick)
-            return cy + 28
-        y = self.card(x, y, w, [cand_size])
-        y = self.label(x, y + 14, "学習")
+        y = self.card(x, y, w, [self.seg_row("候補ウィンドウの大きさ", "candidate_size",
+                                             [(k, name) for k, name, _ in CANDIDATE_SIZES])])
+        y = self.label(x, y + 14, "学習とプライバシー")
 
         def learned(cx, cy, cw):
             self.text(cx, cy + 15, "覚えた変換", 13.5, anchor="w")
             self.pill(cx + cw, cy, "消去…", self.clear_learned)
             return cy + 30
-        y = self.card(x, y, w, [learned])
+        y = self.card(x, y, w, [
+            self.srow("シークレットモード（学習を一時停止）", "", st["secret_mode"], flip("secret_mode")),
+            learned,
+        ])
         y = self.label(x, y + 14, "更新")
         app = self.app
 
@@ -966,6 +1010,82 @@ class SettingsWindow:
         y = self.card(x, y, w, [self.srow("更新を自動で確かめる",
                                           "1 日 1 回、新しいバージョンがあるかを確かめます。入力した文章・辞書・設定は送りません。",
                                           st["update_check"], flip("update_check")), status])
+
+    # ---- 入力とキー
+    def page_keys(self, x, y, w):
+        st = self.app.settings
+        y = self.heading(x, y, "入力とキー")
+
+        def flip(key):
+            def f():
+                self.app.set_setting(key, not st[key])
+                self.draw()
+            return f
+
+        y = self.label(x, y, "オン / オフの切り替え")
+        y = self.card(x, y, w, [
+            self.seg_row("Ctrl＋Space", "toggle_ctrl_space", CTRL_SPACE_MODES),
+            self.srow("Shift＋CapsLock・英数キーで切り替え", "", st["toggle_shift_caps"], flip("toggle_shift_caps")),
+            self.seg_row("変換・無変換", "henkan_muhenkan_mode", HENKAN_MODES),
+            self.seg_row("左右 Alt の単押し", "alt_tap_mode", ALT_TAP_MODES),
+        ])
+        y = self.label(x, y + 14, "キー操作")
+        y = self.card(x, y, w, [
+            self.seg_row("キー設定", "keymap_preset", KEYMAP_PRESETS),
+            self.srow("入力中の Ctrl ショートカット", "", st["ctrl_shortcuts"], flip("ctrl_shortcuts")),
+        ])
+        y = self.label(x, y + 14, "句読点と記号")
+        y = self.card(x, y, w, [
+            self.seg_row("句読点", "punct_mode", PUNCT_MODES),
+            self.seg_row("中黒・スラッシュ", "slash_mode", SLASH_MODES),
+            self.seg_row("括弧", "bracket_mode", BRACKET_MODES),
+            self.seg_row("波ダッシュ", "wave_mode", WAVE_MODES),
+        ])
+        y = self.label(x, y + 14, "文字の幅")
+        y = self.card(x, y, w, [
+            self.seg_row("英字", "alpha_width", ALPHA_WIDTHS),
+            self.seg_row("数字", "digit_width", DIGIT_WIDTHS),
+            self.seg_row("記号", "symbol_width", SYMBOL_WIDTHS),
+        ])
+        y = self.label(x, y + 14, "ローマ字表")
+
+        def romaji_row(cx, cy, cw):
+            custom = os.path.exists(ROMAJI_TABLE_PATH)
+            self.text(cx, cy + 15, f"ローマ字定義（{'カスタム' if custom else '標準'}）", 13.5, anchor="w")
+            rw = self.pill(cx + cw, cy, "読み込み…", self.import_romaji)
+            if custom:
+                self.pill(cx + cw - rw - 8, cy, "標準に戻す", self.reset_romaji)
+            return cy + 30
+        self.card(x, y, w, [romaji_row])
+
+    def import_romaji(self):
+        path = filedialog.askopenfilename(
+            parent=self.win, title="ローマ字表（TSV）を読み込む",
+            filetypes=[("ローマ字表 (TSV / TXT)", "*.tsv *.txt"), ("すべてのファイル", "*.*")],
+        )
+        if not path:
+            return
+        try:
+            n = romaji.import_romaji_table(path)
+        except (OSError, ValueError) as e:
+            msg = str(e) if isinstance(e, ValueError) else "ファイルを開けませんでした。"
+            self.ask("読み込めませんでした", msg, ok="閉じる", cancel=None)
+            return
+        with self.app.engine.lock:
+            if not self.app.engine.composing():
+                self.app.engine.reset()
+        self.draw()
+        self.notify(f"{n} 件のローマ字定義を読み込みました。")
+
+    def reset_romaji(self):
+        if not self.ask("標準のローマ字表に戻しますか？", ok="戻す"):
+            return
+        romaji.reset_romaji_table()
+        with self.app.engine.lock:
+            if not self.app.engine.composing():
+                self.app.engine.reset()
+        self.draw()
+        self.notify("標準のローマ字表に戻しました。")
 
     def clear_learned(self):
         if self.ask("覚えた変換をすべて消去しますか？", "消すと元に戻せません。", ok="消去する"):
@@ -1085,26 +1205,35 @@ class SettingsWindow:
         self.text(x + w, y + 14, "自動で登録", 12, self.SUB, anchor="e")
         self.toggle(x + w - 72, y + 3, st["user_words_auto"], auto, bg=self.BG)
         y += 46
-        # 追加の欄
+        # 追加の欄(読み・語・品詞・追加)
         self.rrect(x, y, w, 42, 8, "#ffffff", self.BG, "#d5d9de")
         entries = []
-        for i, hint in enumerate(("読み", "語")):
+        add_w = self.pill(x + w - 6, y + 6, "追加", lambda: self.add_word(*entries), primary=True)
+        pos_w = self.pill(x + w - 6 - add_w - 6, y + 6, f"{self.dict_pos} ▾", self.pos_menu)
+        fields_w = w - add_w - pos_w - 28
+        for i, hint in enumerate(("読み（ローマ字でも入力可）", "語")):
             e = tk.Entry(self.c, relief="flat", bd=0, bg="#ffffff", fg=INK, font=self.font(13.5),
                          insertbackground=INK, highlightthickness=0)
             self.placeholder(e, hint)
-            self.c.create_window(self.P(x + 14 + i * (w - 90) / 2), self.P(y + 21), anchor="w", window=e,
-                                 width=self.P((w - 90) / 2 - 18), height=self.P(26))
+            self.c.create_window(self.P(x + 14 + i * fields_w / 2), self.P(y + 21), anchor="w", window=e,
+                                 width=self.P(fields_w / 2 - 18), height=self.P(26))
             self.widgets.append(e)
             entries.append(e)
-        self.c.create_line(self.P(x + 6 + (w - 90) / 2), self.P(y + 10), self.P(x + 6 + (w - 90) / 2), self.P(y + 32),
+        self.c.create_line(self.P(x + 6 + fields_w / 2), self.P(y + 10), self.P(x + 6 + fields_w / 2), self.P(y + 32),
                            fill=self.ROW_LINE)
-        self.pill(x + w - 6, y + 6, "追加", lambda: self.add_word(*entries), primary=True)
+        self._attach_reading_romaji(entries[0], entries[1])
         entries[1].bind("<Return>", lambda e: self.add_word(*entries))
+        if self.prefill_word:
+            pw, self.prefill_word = self.prefill_word, ""
+            entries[1].delete(0, "end")
+            entries[1].config(fg=INK)
+            entries[1].insert(0, pw)
+            self.win.after(20, entries[0].focus_set)
         y += 54
         # 一覧
         list_h = self.H - y - 66
         self.rrect(x, y, w, list_h, 8, "#ffffff", self.BG, self.CARD_LINE)
-        cols = [(12, "読み"), (12 + (w - 24) * 0.33, "語"), (12 + (w - 24) * 0.66, "登録日")]
+        cols = [(12, "読み"), (12 + (w - 24) * 0.29, "語"), (12 + (w - 24) * 0.57, "品詞"), (12 + (w - 24) * 0.76, "登録日")]
         for cx, name in cols:
             self.text(x + cx, y + 9, name, 12, self.SUB)
         lc = tk.Canvas(self.c, bg="#ffffff", highlightthickness=0, bd=0)
@@ -1121,13 +1250,14 @@ class SettingsWindow:
             lc.create_rectangle(0, self.P(top), self.P(w), self.P(top + rh), fill="#eaf7f2" if sel else "#ffffff",
                                 outline="", tags=(tag,))
             lc.create_line(0, self.P(top), self.P(w), self.P(top), fill=self.ROW_LINE)
-            for (cx, _), val, size, bold in zip(cols, (r, wd, v.get("added", "")[5:].replace("-", "/")),
-                                                (13.5, 13.5, 12), (False, True, False)):
+            pos_label = v.get("pos") or "名詞"
+            for (cx, _), val, size, bold in zip(cols, (r, wd, pos_label, v.get("added", "")[5:].replace("-", "/")),
+                                                (13.5, 13.5, 11.5, 12), (False, True, False, False)):
                 lc.create_text(self.P(cx), self.P(top + rh / 2), text=val, anchor="w", fill=INK, tags=(tag,),
                                font=self.font(size, bold))
             manual = v.get("how") == "manual"
             chip = "手動" if manual else "自動"
-            lc.create_text(self.P(w - 30), self.P(top + rh / 2), text=chip, anchor="center", tags=(tag,),
+            lc.create_text(self.P(w - 26), self.P(top + rh / 2), text=chip, anchor="center", tags=(tag,),
                            fill=INK if manual else "#1f7e62", font=self.font(11.5))
             lc.tag_bind(tag, "<Button-1>", lambda e, k=key: self.pick(k, e))
         if not rows:
@@ -1140,6 +1270,16 @@ class SettingsWindow:
         self.text(x + 2, y + 15, f"{len(rows)} 語" + (f"（{n} 語を選択中）" if n else ""), 12, self.SUB, anchor="w")
         dw = self.pill(x + w, y, "選んだ語を消す", self.remove_words, bg=self.BG)
         self.pill(x + w - dw - 8, y, "読み込み・書き出し", self.dict_menu, bg=self.BG)
+
+    def pos_menu(self):
+        m = tk.Menu(self.win, tearoff=0, font=self.font(12.5))
+        for pos in dictio.POS_CHOICES:
+            m.add_command(label=pos, command=lambda p=pos: self._set_pos(p))
+        m.tk_popup(self.win.winfo_pointerx(), self.win.winfo_pointery())
+
+    def _set_pos(self, pos):
+        self.dict_pos = pos
+        self.draw()
 
     def dict_menu(self):
         """ほかの IME の辞書の読み込みと、書き出しを選ぶ小さなメニュー(処理は dictio.py)。"""
@@ -1199,7 +1339,52 @@ class SettingsWindow:
             self.selected = set() if self.selected == {key} else {key}
         self.draw()
 
+    def _flush_reading_entry(self, er):
+        if er.cget("fg") == "#9aa0a8":
+            return
+        cur = er.get()
+        if not cur:
+            return
+        new_text, new_idx = romaji.convert_reading_romaji(cur, cursor=None, flush=True)
+        if new_text != cur:
+            er.delete(0, "end")
+            er.insert(0, new_text)
+            er.icursor(min(new_idx, len(new_text)))
+
+    def _attach_reading_romaji(self, er, ew):
+        def on_key(event):
+            if event.keysym == "Return":
+                self._flush_reading_entry(er)
+                if not self.value(ew):
+                    ew.focus_set()
+                else:
+                    self.add_word(er, ew)
+                return "break"
+            if event.keysym == "Tab":
+                self._flush_reading_entry(er)
+                return None
+            if event.state & 0x20004:  # Control または Alt 押下中(Ctrl+V/C/A/Z 等)はそのまま通す
+                return None
+            ch = event.char
+            if len(ch) == 1 and (("a" <= ch.lower() <= "z") or ch == "-"):
+                if er.cget("fg") == "#9aa0a8":
+                    er.delete(0, "end")
+                    er.config(fg=INK)
+                if er.selection_present():
+                    er.delete("sel.first", "sel.last")
+                er.insert("insert", ch)
+                new_text, new_idx = romaji.convert_reading_romaji(er.get(), er.index("insert"), flush=False)
+                er.delete(0, "end")
+                er.insert(0, new_text)
+                er.icursor(new_idx)
+                return "break"
+            return None
+
+        er.bind("<KeyPress>", on_key)
+        er.bind("<FocusOut>", lambda e: self._flush_reading_entry(er), add="+")
+
     def add_word(self, er, ew):
+        self._flush_reading_entry(er)
         r, w = self.value(er), self.value(ew)
         if not r or not w:
             return
@@ -1207,7 +1392,7 @@ class SettingsWindow:
         if not r:
             self.notify(dictio.BAD_READING)
             return
-        self.app.engine.user_words.add(r, w, "manual", n=2)  # 手で足した語は初めから先頭に出す
+        self.app.engine.user_words.add(r, w, "manual", n=2, pos=self.dict_pos)  # 手で足した語は初めから先頭に出す
         self.draw()
 
     def remove_words(self):

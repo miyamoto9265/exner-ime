@@ -25,12 +25,15 @@ class DictIOTest(unittest.TestCase):
             f.write(data)
         return p
 
-    def test_google_utf8(self):
-        res = dictio.import_file(self.write("g.txt", GOOGLE.encode("utf-8")), self.words)
-        self.assertEqual((res.added, res.existing, res.skipped, res.broken), (2, 0, 1, 0))
+    def test_google_utf8_and_suppressed_words(self):
+        text = GOOGLE + "さじぇすと\t除外\tサジェストのみ\t\n"
+        res = dictio.import_file(self.write("g.txt", text.encode("utf-8")), self.words)
+        self.assertEqual((res.added, res.existing, res.skipped, res.broken), (3, 0, 1, 0))
         self.assertEqual(self.words.lookup("えくすなー"), [("Exner", 2)])
         self.assertEqual(self.words.how("てすと", "試験"), "manual")
-        self.assertEqual(self.words.lookup("だめ"), [])  # 抑制単語は入れない
+        self.assertEqual(self.words.lookup("だめ"), [])  # 抑制単語は変換候補の lookup には出さない
+        self.assertEqual(self.words.suppressed("だめ"), {"駄目"})  # 抑制単語集合として機能する
+        self.assertEqual(self.words.lookup("さじぇすと"), [])
 
     def test_msime_utf16_and_katakana_reading(self):
         res = dictio.import_file(self.write("m.txt", b"\xff\xfe" + MSIME.encode("utf-16-le")), self.words)
@@ -47,7 +50,7 @@ class DictIOTest(unittest.TestCase):
         self.words.add("てすと", "試験", "auto")
         text = GOOGLE + "えくすなー\tExner\t名詞\n"
         res = dictio.import_file(self.write("g.txt", text.encode("utf-8")), self.words)
-        self.assertEqual((res.added, res.existing), (1, 2))
+        self.assertEqual((res.added, res.existing), (2, 2))
         self.assertEqual(self.words.how("てすと", "試験"), "auto")  # 元の登録はそのまま
         self.assertEqual(self.words.lookup("てすと"), [("試験", 1)])
         self.assertIn("2 語は登録済み", res.message())
@@ -67,11 +70,14 @@ class DictIOTest(unittest.TestCase):
         with self.assertRaises(dictio.DictFormatError):
             dictio.import_file(self.write("e.txt", "# 空\n".encode("utf-8")), self.words)
 
-    def test_export_roundtrip(self):
+    def test_verb_conjugation_and_export_roundtrip(self):
         dictio.import_file(self.write("g.txt", (GOOGLE + MSIME).encode("utf-8")), self.words)
         self.words.add("じどう", "自動語", "auto")
+        self.words.add("ばぐる", "バグる", "manual", pos="五段動詞")
+        self.assertEqual(self.words.lookup("ばぐった"), [("バグった", 1)])
+        self.assertEqual(self.words.lookup("ばぐらない"), [("バグらない", 1)])
         out = os.path.join(self.d, "out.txt")
-        self.assertEqual(dictio.export_file(out, self.words), 5)
+        self.assertEqual(dictio.export_file(out, self.words), 7)
         with open(out, "rb") as f:
             raw = f.read()
         self.assertTrue(raw.startswith(b"\xff\xfe"))
@@ -80,12 +86,16 @@ class DictIOTest(unittest.TestCase):
         self.assertIn("とうきょう\t東京\t地名その他\r\n", text)
         self.assertIn("えくすなー\tExner\t固有名詞\r\n", text)
         self.assertIn("じどう\t自動語\t名詞\r\n", text)
+        self.assertIn("だめ\t駄目\t抑制単語\r\n", text)
+        self.assertIn("ばぐる\tバグる\t動詞ラ行五段\r\n", text)
         self.assertNotIn("\t2", text)  # 回数は書かない
-        # 書き出したものを別の辞書に読み込むと同じ語がそろう
+        # 書き出したものを別の辞書に読み込むと同じ語・品詞がそろう
         other = UserWords(os.path.join(self.d, "other.json"))
         res = dictio.import_file(out, other)
-        self.assertEqual(res.added, 5)
+        self.assertEqual(res.added, 7)
         self.assertEqual({(r, w) for r, w, _ in other.items()}, {(r, w) for r, w, _ in self.words.items()})
+        self.assertEqual(other.suppressed("だめ"), {"駄目"})
+        self.assertEqual(other.lookup("ばぐった"), [("バグった", 2)])
 
 
 if __name__ == "__main__":

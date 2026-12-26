@@ -181,6 +181,9 @@ class Converter:
 
     def segment(self, kana):
         """読みを文節に分ける。内容語の後ろに続くかな書きの助詞・語尾などは前の文節にくっつける。"""
+        from . import symbols as symbols_mod
+        if symbols_mod.is_atomic_special(kana):
+            return [kana]
         with self.lock:
             words, node = [], self.surface.parseToNode(kana)
             while node:
@@ -204,3 +207,112 @@ class Converter:
         if auto and len(readings) == 1:
             readings = self.segment(readings[0])
         return [(r, self.candidates(r)) for r in readings]
+
+    def estimate_reading(self, text, known=None):
+        """再変換用: 確定済みの文字列 text から読み(ひらがな)を推定する。
+        known は {表記: 読み} の辞書(直近の確定・ユーザー辞書・学習辞書)。"""
+        from . import symbols as symbols_mod
+        from .romaji import to_hiragana
+        if not text:
+            return ""
+        known = known or {}
+        if text in known:
+            return known[text]
+        if not _has_kanji(text):
+            return to_hiragana(text)
+
+        table = symbols_mod.kanji_readings()
+        voiced = dict(zip("かきくけこさしすせそたちつてとはひふへほ", "がぎぐげござじずぜぞだぢづでどばびぶべぼ"))
+        hvoiced = dict(zip("はひふへほ", "ぱぴぷぺぽ"))
+
+        def char_forms(ch, is_head):
+            rs = sorted(table.get(ch, ()), key=lambda x: (len(x), x))[:10]
+            if not rs:
+                return []
+            out = list(rs)
+            for r in rs:
+                if not is_head and r:
+                    for mp in (voiced, hvoiced):
+                        if r[0] in mp:
+                            v = mp[r[0]] + r[1:]
+                            if v not in out:
+                                out.append(v)
+                if len(r) >= 2 and r[-1] in "きくちつ":
+                    t = r[:-1] + "っ"
+                    if t not in out:
+                        out.append(t)
+            return out[:14]
+
+        def solve_kanji_span(span):
+            if span in known:
+                return known[span]
+            if span in _JUKUJIKUN:
+                return _JUKUJIKUN[span]
+            if len(span) == 1:
+                forms = char_forms(span, True)
+                for r in forms:
+                    if span in self.candidates(r, n=15):
+                        return r
+                return forms[0] if forms else span
+            if len(span) <= 3:
+                pools = [char_forms(ch, idx == 0) for idx, ch in enumerate(span)]
+                if all(pools):
+                    beams = [""]
+                    for p in pools:
+                        beams = [b + r for b in beams for r in p][:120]
+                    for cand_r in beams:
+                        if span in self.candidates(cand_r, n=10):
+                            return cand_r
+            # 長い漢字列は 2 字ずつ区切って推定する
+            out_r, k = [], 0
+            while k < len(span):
+                if k + 2 <= len(span):
+                    sub = span[k:k + 2]
+                    r2 = solve_kanji_span(sub) if len(span) > 2 else None
+                    if r2 and sub in self.candidates(r2, n=10):
+                        out_r.append(r2)
+                        k += 2
+                        continue
+                out_r.append(solve_kanji_span(span[k]))
+                k += 1
+            return "".join(out_r)
+
+        res, i, n = [], 0, len(text)
+        while i < n:
+            # まず known の最長一致を試す
+            matched = False
+            for L in range(min(12, n - i), 1, -1):
+                sub = text[i:i + L]
+                if sub in known:
+                    res.append(known[sub])
+                    i += L
+                    matched = True
+                    break
+                if sub in _JUKUJIKUN:
+                    res.append(_JUKUJIKUN[sub])
+                    i += L
+                    matched = True
+                    break
+            if matched:
+                continue
+            ch = text[i]
+            if _has_kanji(ch):
+                j = i + 1
+                while j < n and _has_kanji(text[j]):
+                    j += 1
+                res.append(solve_kanji_span(text[i:j]))
+                i = j
+            else:
+                res.append(to_hiragana(ch))
+                i += 1
+        return "".join(res)
+
+
+_JUKUJIKUN = {
+    "今日": "きょう", "明日": "あした", "昨日": "きのう", "一昨日": "おととい", "明後日": "あさって",
+    "今年": "ことし", "去年": "きょねん", "昨年": "さくねん", "来年": "らいねん", "今月": "こんげつ",
+    "先月": "せんげつ", "来月": "らいげつ", "今朝": "けさ", "今晩": "こんばん", "大人": "おとな",
+    "一人": "ひとり", "二人": "ふたり", "二十歳": "はたち", "一日": "ついたち", "二十日": "はつか",
+    "時計": "とけい", "眼鏡": "めがね", "部屋": "へや", "土産": "みやげ", "田舎": "いなか",
+    "梅雨": "つゆ", "紅葉": "もみじ", "為替": "かわせ", "相撲": "すもう", "素人": "しろうと",
+}

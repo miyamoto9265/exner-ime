@@ -1985,3 +1985,348 @@ class KanaTablesTest(unittest.TestCase):
         self.assertEqual(set(kana_input.MAC_KEYCODE_TO_VK.values()), set(kana_input.KANA_KEYS))
         self.assertEqual(set(kana_input.EVDEV_TO_VK.values()), set(kana_input.KANA_KEYS))
         self.assertEqual(len(kana_input.KANA_KEYS), 48)
+
+
+class Release150FeaturesTest(unittest.TestCase):
+    """1.5.0 新機能および利用者フィードバック修正の網羅テスト。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.converter = Converter()
+
+    def setUp(self):
+        self.saved = local_lm.rerank, local_lm.loading, engine_mod.key_char
+        local_lm.rerank = lambda ctx, segs: [None] * len(segs)
+        local_lm.loading = lambda: False
+        engine_mod.key_char = lambda vk, shift: JIS.get((vk, shift))
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        engine_mod.DICT_PATH = os.path.join(self.tmp.name, "user_dict.json")
+        engine_mod.USER_WORDS_PATH = os.path.join(self.tmp.name, "user_words.json")
+        self.events = []
+        settings = FakeSettings()
+        settings["ai_enabled"] = False
+        settings["live_conversion"] = False
+        self.e = engine_mod.Engine(self.converter, settings, lambda what: self.events.append(what), lambda c: None)
+        self.app = FakeApp(self.e)
+
+    def tearDown(self):
+        self.e.pool.shutdown(wait=True)
+        local_lm.rerank, local_lm.loading, engine_mod.key_char = self.saved
+
+    def test_missing_romaji_and_dead_consonant_typo_recovery(self):
+        # fyu -> ふゅ, xke -> ヶ, xka -> ヵ, wyi -> ゐ, wye -> ゑ, twa -> とぁ, vyu -> ゔゅ
+        for src, want in (("fyu", "ふゅ"), ("fya", "ふゃ"), ("fyo", "ふょ"), ("vyu", "ゔゅ"),
+                          ("xka", "ヵ"), ("lke", "ヶ"), ("wyi", "ゐ"), ("wye", "ゑ"), ("twa", "とぁ")):
+            self.assertEqual(kana(src), want, src)
+
+        # @haireriah 報告: cytto (ｃｙっと) -> BackSpace×2 -> otto -> ちょっと
+        r = Romaji()
+        for ch in "cytto":
+            r.feed(ch)
+        self.assertEqual(r.text(), "ｃｙっと")
+        r.backspace()
+        r.backspace()
+        self.assertEqual(r.text(), "ｃｙ")
+        for ch in "otto":
+            r.feed(ch)
+        self.assertEqual(r.text(), "ちょっと")
+
+        # カーソル左移動から o を挿入しても ちょっと に復帰する
+        r2 = Romaji()
+        for ch in "cytto":
+            r2.feed(ch)
+        r2.left()
+        r2.left()
+        r2.feed("o")
+        self.assertEqual(r2.text(), "ちょっと")
+
+        # Shift 大文字で始めた英単語 (Python) は壊さない
+        r3 = Romaji()
+        r3.add_letter("P")
+        r3.add_letter("y")
+        r3.feed("o")
+        self.assertEqual(r3.text(), "Pyお")
+
+    def test_reading_field_live_romaji_conversion(self):
+        from exner.romaji import convert_reading_romaji
+        s, cur = "", 0
+        for ch in "taisi":
+            s = s[:cur] + ch + s[cur:]
+            s, cur = convert_reading_romaji(s, cur + 1, flush=False)
+        self.assertEqual((s, cur), ("たいし", 3))
+
+        # 末尾の単独 n は flush=True で ん に確定
+        self.assertEqual(convert_reading_romaji("にほn", flush=True), ("にほん", 3))
+        self.assertEqual(convert_reading_romaji("merutaipu", flush=True), ("めるたいぷ", 5))
+
+        # 打ち間違い cyt -> BS -> cyo -> ちょ
+        s, cur = convert_reading_romaji("cyt", 3, flush=False)
+        self.assertEqual(s, "cyt")
+        s = s[:-1]  # BackSpace -> "cy"
+        s, cur = convert_reading_romaji(s + "o", 3, flush=False)
+        self.assertEqual(s, "ちょ")
+
+    def test_preedit_cursor_editing_and_key_ex(self):
+        # "aiueo" -> Home -> "k" + "a" -> "かあいうえお", End, Left, Delete, BackSpace
+        self.app.type("aiueo")
+        resp = self.e.handle("1:1", f"KEY_EX\t{engine_mod.VK_HOME}\t0\t")
+        parts = resp.split("\t")
+        self.assertEqual((parts[2], parts[3]), ("あいうえお", "0"))
+        self.e.handle("1:1", f"KEY_EX\t{ord('K')}\t0\t\tk")
+        resp = self.e.handle("1:1", f"KEY_EX\t{ord('A')}\t0\t\ta")
+        parts = resp.split("\t")
+        self.assertEqual((parts[2], parts[3]), ("かあいうえお", "1"))
+        # Delete でカーソル直後の「あ」を消す
+        resp = self.e.handle("1:1", f"KEY_EX\t{engine_mod.VK_DELETE}\t0\t")
+        self.assertEqual(resp.split("\t")[2], "かいうえお")
+        # End -> Left -> BackSpace で「え」を消す
+        self.e.handle("1:1", f"KEY_EX\t{engine_mod.VK_END}\t0\t")
+        self.e.handle("1:1", f"KEY_EX\t{engine_mod.VK_LEFT}\t0\t")
+        resp = self.e.handle("1:1", f"KEY_EX\t{engine_mod.VK_BACK}\t0\t")
+        self.assertEqual(resp.split("\t")[2], "かいうお")
+
+    def test_punctuation_symbol_widths_and_custom_romaji(self):
+        from exner import romaji as rom_mod
+        self.e.settings["punct_mode"] = "comma_period"
+        self.e.settings["slash_mode"] = "slash"
+        self.e.settings["bracket_mode"] = "square"
+        self.e.settings["wave_mode"] = "wave"
+        self.e.settings["symbol_width"] = "half"
+        self.e.settings["digit_width"] = "full"
+        self.e.reset()
+        self.app.type("a,b.1/2[x]~")
+        self.assertEqual(self.app.comp, "あ，ｂ．１/２[ｘ]~")
+        self.e.settings["symbol_width"] = "full"
+        self.e.reset()
+        self.app.type("~")
+        self.assertEqual(self.app.comp, "〜")
+        self.e.reset()
+
+        # カスタムローマ字表 TSV の読み込みとリセット
+        tsv = os.path.join(self.tmp.name, "custom.tsv")
+        dst = os.path.join(self.tmp.name, "romaji_table.tsv")
+        with open(tsv, "w", encoding="utf-8") as f:
+            f.write("# Mozc compatible TSV\nzq\tテスト語\n")
+        saved_path = rom_mod.ROMAJI_TABLE_PATH
+        rom_mod.ROMAJI_TABLE_PATH = dst
+        try:
+            self.assertGreater(rom_mod.import_romaji_table(tsv), len(rom_mod.ROMAJI))
+            self.assertEqual(kana("zq"), "テスト語")
+            rom_mod.reset_romaji_table()
+            self.assertNotEqual(kana("zq"), "テスト語")
+        finally:
+            rom_mod.reset_romaji_table(dst)
+            rom_mod.ROMAJI_TABLE_PATH = saved_path
+
+    def test_mode_switching_us_jis_alt_tap_and_per_app(self):
+        # @shirohebi_sub_ 報告: US 配列の Ctrl+Space および Alt+`
+        engine_mod.key_char = lambda vk, shift: "@" if (vk, shift) == (0x32, True) else None  # US 配列
+        self.assertTrue(self.e.enabled)
+        self.assertTrue(self.app.key(engine_mod.VK_SPACE, engine_mod.CTRL))
+        self.assertFalse(self.e.enabled)
+        # Alt + ` (VK_OEM_3 + ALT) でオンに戻る
+        self.assertTrue(self.app.key(engine_mod.VK_OEM_3, engine_mod.ALT))
+        self.assertTrue(self.e.enabled)
+
+        # JIS 配列 + toggle_ctrl_space="auto" では Ctrl+Space をアプリに譲る (補完ショートカット保護)
+        engine_mod.key_char = lambda vk, shift: '"' if (vk, shift) == (0x32, True) else None  # JIS 配列
+        self.assertFalse(self.app.key(engine_mod.VK_SPACE, engine_mod.CTRL))
+        self.assertTrue(self.e.enabled)
+        # toggle_ctrl_space="on" なら JIS でも切り替わる
+        self.e.settings["toggle_ctrl_space"] = "on"
+        self.assertTrue(self.app.key(engine_mod.VK_SPACE, engine_mod.CTRL))
+        self.assertFalse(self.e.enabled)
+
+        # 変換=オン / 無変換=オフ (Mac 風)
+        self.e.settings["henkan_muhenkan_mode"] = "mac"
+        self.assertTrue(self.app.key(engine_mod.VK_CONVERT))
+        self.assertTrue(self.e.enabled)
+        self.assertTrue(self.app.key(engine_mod.VK_NONCONVERT))
+        self.assertFalse(self.e.enabled)
+
+        # 左右 Alt 単押し (LAlt=英字 / RAlt=日本語)
+        self.e.settings["alt_tap_mode"] = "alt"
+        self.e.handle("1:1", f"TEST\t{engine_mod.VK_RALT}\t{engine_mod.ALT}")
+        self.e.handle("1:1", f"MOD_UP\t{engine_mod.VK_RALT}")
+        self.assertTrue(self.e.enabled)
+        self.e.handle("1:1", f"TEST\t{engine_mod.VK_LALT}\t{engine_mod.ALT}")
+        self.e.handle("1:1", f"MOD_UP\t{engine_mod.VK_LALT}")
+        self.assertFalse(self.e.enabled)
+
+        # アプリごとのモード記憶 (per_app_mode)
+        self.e.settings["per_app_mode"] = True
+        self.e.set_enabled(False)  # client 1:1 はオフ
+        self.e.handle("2:2", "TEST\t65\t0")  # 新規 client 2:2 は start_on=True でオン
+        self.assertTrue(self.e.enabled)
+        self.e.handle("1:1", "TEST\t65\t0")  # client 1:1 に戻るとオフを復元
+        self.assertFalse(self.e.enabled)
+
+    def test_ctrl_shortcuts_partial_commit_forget_and_undo_commit(self):
+        # Ctrl+I でカタカナ (F7)
+        self.app.type("tesuto")
+        self.app.key(ord("I"), engine_mod.CTRL)
+        self.assertEqual(self.app.comp, "テスト")
+        self.app.key(engine_mod.VK_RETURN)
+        self.assertEqual(self.app.doc, "テスト")
+
+        # Ctrl+BackSpace で確定の取り消し (del_back=3 が返り、入力状態に戻る)
+        resp = self.e.handle("1:1", f"KEY_EX\t{engine_mod.VK_BACK}\t{engine_mod.CTRL}\t")
+        parts = resp.split("\t")
+        self.assertEqual((parts[0], parts[2], parts[4]), ("1", "てすと", "3"))
+        self.e.reset()
+
+        # 部分確定 (Ctrl+Down): 「きょうはいいてんき」の先頭文節だけ確定し残りは変換継続
+        self.app.doc = ""
+        self.app.type("kyouhaiitenki ")
+        self.app.wait()
+        self.assertGreaterEqual(len(self.e.segments), 2)
+        first_seg = self.e.segments[0].text
+        resp = self.e.handle("1:1", f"KEY_EX\t{engine_mod.VK_DOWN}\t{engine_mod.CTRL}\t")
+        p = resp.split("\t")
+        self.assertEqual(p[1], first_seg)
+        self.assertTrue(p[2])  # 残り文節はまだ未確定
+        self.e.reset()
+
+        # 覚えた変換の 1 件削除 (Ctrl+Delete)
+        self.e.learned["かい"] = {"買": 3}
+        self.app.type("kai ")
+        self.app.wait()
+        idx = self.e.segments[0].cands.index("買")
+        self.e.segments[0].idx = idx
+        self.app.key(engine_mod.VK_DELETE, engine_mod.CTRL)
+        self.assertNotIn("買", self.e.learned.get("かい", {}))
+        self.e.reset()
+
+    def test_clause_split_focus_len_and_mouse_actions(self):
+        # @haireriah 報告: 「きょうの」-> Space -> Shift+← で「きょう｜の」に分割し、
+        # STATE_EX の (caret, focus_len) で注目文節位置と日付候補が出ることを検証
+        self.app.type("kyouno ")
+        self.app.wait()
+        self.app.key(engine_mod.VK_LEFT, engine_mod.SHIFT)
+        self.app.wait()
+        st = self.e.handle("1:1", "STATE_EX").split("\t")
+        self.assertEqual([s.reading for s in self.e.segments], ["きょう", "の"])
+        seg0_len = len(self.e.segments[0].text)
+        self.assertEqual((int(st[3]), int(st[5])), (0, seg0_len))
+        today_slash = datetime.date.today().strftime("%Y/%m/%d")
+        self.assertIn(today_slash, self.e.segments[0].cands)
+
+        # CLICK_SEG で 2 文節目に移動 -> caret=seg0_len, focus_len=1
+        self.assertEqual(self.e.handle("1:1", "CLICK_SEG\t1"), "1")
+        st2 = self.e.handle("1:1", "STATE_EX").split("\t")
+        self.assertEqual((int(st2[3]), int(st2[5])), (seg0_len, len(self.e.segments[1].text)))
+
+        # PAGE と CLICK_CAND
+        self.e.handle("1:1", "CLICK_SEG\t0")
+        if len(self.e.segments[0].cands) > engine_mod.PAGE_SIZE:
+            self.assertEqual(self.e.handle("1:1", "PAGE\t1"), "1")
+            self.assertEqual(self.e.segments[0].idx, engine_mod.PAGE_SIZE)
+        self.assertEqual(self.e.handle("1:1", "CLICK_CAND\t0"), "1")
+
+    def test_reconvert_and_special_candidates(self):
+        # 再変換: 漢字まじり文「東京都」から読みを推定して変換状態に入る
+        resp = self.e.handle("1:1", "RECONVERT\t東京都\t")
+        parts = resp.split("\t")
+        self.assertEqual(parts[0], "1")
+        self.app.wait()
+        self.assertIn("東京都", self.e.segments[0].cands)
+        self.e.reset()
+
+        # 郵便番号・数式計算・西暦⇔和暦・Unicode・かな英単語・Shift英語助詞分離・異体字注釈
+        self.assertTrue(any("千代田" in c for c, _ in symbols.zipcode_candidates("100-0001")))
+        self.assertEqual(symbols.calc_candidates("1280*1.1=")[0][0], "1408")
+        self.assertTrue(any("令和8年" == c for c, _ in symbols.era_candidates("2026ねん")))
+        self.assertTrue(any("2026年" == c for c, _ in symbols.era_candidates("れいわ8ねん")))
+        self.assertEqual(symbols.unicode_candidates("u+301c")[0][0], "〜")
+        self.assertTrue(any(c == "Python" for c, _ in symbols.english_candidates("ぱいそん")))
+        seg_en = engine_mod.Segment("Pythonwo", ["Pythonwo"])
+        self.assertEqual(seg_en.cands[0], "Pythonを")
+        seg_var = engine_mod.Segment("たかはし", ["高橋", "髙橋"])
+        self.assertIn("異体字", seg_var.note("髙橋"))
+
+    def test_manual_and_oov_user_word_ranking_and_pos_features(self):
+        # @haireriah 報告: 手動登録した未知語 (めるたいぷ -> Meltype) が末尾に落ちず 1 位に出ること、
+        # 文脈判定で控えめになる場面でも末尾ではなく 2 位に残り、使用回数 USER_FORCE_FREQ 以上で 1 位に昇格すること
+        self.e.user_words.add("めるたいぷ", "Meltype", "manual", n=2, pos="固有名詞")
+        seg = engine_mod.Segment("めるたいぷを", ["めるたいぷを", "メルタイプを"])
+        seg.has_context = True
+        self.e.apply_user_word(seg)
+        self.assertEqual(seg.cands[0], "Meltypeを")
+
+        # AI 確率で別候補が強く推される文脈でも末尾ではなく 2 位に踏みとどまり、n >= 4 で 1 位になる
+        seg2 = engine_mod.Segment("たいし", ["大使", "大志", "太子", "胎脂"])
+        seg2.has_context = True
+        seg2.ai_saw_user = True
+        seg2.probs = {"大使": 0.85, "胎脂": 0.05}
+        seg2.user = ("胎脂", 2, "たいし", "胎脂", "")
+        seg2.layout()
+        self.assertEqual(seg2.cands[:2], ["大使", "胎脂"])  # 末尾ではなく 2 位
+        seg2.user = ("胎脂", engine_mod.USER_FORCE_FREQ, "たいし", "胎脂", "")
+        seg2.layout()
+        self.assertEqual(seg2.cands[0], "胎脂")  # 繰り返し選んだら文脈ありでも 1 位
+
+        # 抑制単語で不要候補が消える
+        self.e.user_words.add("てすと", "手スト", "manual", n=2, pos="抑制単語")
+        sup = self.e.user_words.suppressed("てすと")
+        seg_sup = engine_mod.Segment("てすと", ["テスト", "手スト"], suppressed=sup)
+        self.assertNotIn("手スト", seg_sup.cands)
+
+        # 五段動詞の活用展開 (ばぐる -> バグる で登録すると「ばぐった」→「バグった」が出る)
+        self.e.user_words.add("ばぐる", "バグる", "manual", n=2, pos="五段動詞")
+        seg_v = engine_mod.Segment("ばぐった", ["ばぐった"])
+        self.e.apply_user_word(seg_v)
+        self.assertEqual(seg_v.cands[0], "バグった")
+
+    def test_ctrl_f7_tray_ipc_secret_mode_suggest_and_live_guard(self):
+        # Ctrl+F7: オン時は open_dict を発火し、変換中なら注目文節を prefill に入れる。オフ時は受け取らない
+        self.events.clear()
+        self.app.type("tesuto ")
+        self.app.wait()
+        self.assertTrue(self.app.key(engine_mod.VK_F7, engine_mod.CTRL))
+        self.assertIn("open_dict", self.events)
+        self.assertEqual(self.e.dict_prefill, self.e.segments[0].text)
+        self.e.reset()
+        self.e.set_enabled(False)
+        self.assertFalse(self.e.wants(engine_mod.VK_F7, engine_mod.CTRL))
+        self.e.set_enabled(True)
+
+        # タスクバー右クリック IPC (OPEN_DICT / OPEN_SETTINGS / TRAY_MENU / TOGGLE_SETTING)
+        self.events.clear()
+        self.e.handle("1:1", "OPEN_DICT\tMeltype")
+        self.assertEqual(self.e.dict_prefill, "Meltype")
+        self.assertIn("open_dict", self.events)
+        self.e.handle("1:1", "TRAY_MENU\t120\t340")
+        self.assertEqual(self.e.tray_menu_pos, (120, 340))
+        self.assertIn("tray_menu", self.events)
+
+        # 予測候補 (Tab で選択 -> Enter で確定)
+        self.e.settings["suggest_enabled"] = True
+        self.e.user_words.add("ぷろぐらみんぐ", "プログラミング", "manual", n=3)
+        self.app.doc = ""
+        self.app.type("puro")
+        self.assertTrue(any(w == "プログラミング" for w, _ in self.e.suggestions))
+        self.app.key(engine_mod.VK_TAB)
+        self.assertEqual(self.e.display_text(), self.e.suggestions[0][0])
+        self.app.key(engine_mod.VK_RETURN)
+        self.assertEqual(self.app.doc, "プログラミング")
+
+        # シークレットモード: 学習辞書を更新せず、自動登録語を隠して手動登録語だけ出す
+        self.e.user_words.add("ひみつご", "秘密自動語", "auto", n=3)
+        self.e.settings["secret_mode"] = True
+        seg_sec = engine_mod.Segment("ひみつご", ["ひみつご"])
+        self.e.apply_user_word(seg_sec)
+        self.assertNotIn("秘密自動語", seg_sec.cands)
+        before_learned = dict(self.e.learned)
+        self.app.type("tesuto ")
+        self.app.wait()
+        self.app.key(engine_mod.VK_RETURN)
+        self.assertEqual(self.e.learned, before_learned)
+        self.e.settings["secret_mode"] = False
+
+        # ライブ変換の途中自動確定ガード: 28 かな未満の通常文では勝手に先頭確定しない
+        self.e.settings["live_conversion"] = True
+        self.app.doc = ""
+        self.app.type("kyouhaiitenkidesune")
+        self.app.wait()
+        self.assertEqual(self.app.doc, "")  # まだ確定されていないこと

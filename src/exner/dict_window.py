@@ -20,6 +20,7 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk  # noqa: E402
 
 from . import APP_NAME  # noqa: E402
 from .config import LOCAL  # noqa: E402
+from .dictio import POS_CHOICES  # noqa: E402
 
 SOCKET_PATH = os.environ.get("EXNER_SOCKET") or os.path.join(LOCAL, "exner.sock")
 APP_ID = "jp.exner.ime.Dictionary"  # 2 つ目を開こうとしたら、開いている窓が前に出る(Gtk.Application)
@@ -101,12 +102,12 @@ def pill(label, fn, primary=False):
 
 
 class DictWindow(Gtk.ApplicationWindow):
-    COLS = (("読み", 0.33), ("語", 0.33), ("登録日", 0.25))
+    COLS = (("読み", 0.28), ("語", 0.29), ("品詞", 0.18), ("登録日", 0.17))
 
     def __init__(self, app, client):
         super().__init__(application=app, title=f"{APP_NAME} のユーザー辞書")
         self.client = client
-        self.set_default_size(700, 560)
+        self.set_default_size(740, 560)
         self.set_icon_name("exner-ime")
         self.get_style_context().add_class("exner")
         prov = Gtk.CssProvider()
@@ -114,6 +115,7 @@ class DictWindow(Gtk.ApplicationWindow):
         Gtk.StyleContext.add_provider_for_screen(Gdk.Screen.get_default(), prov,
                                                  Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
         self.rows = []  # 一覧の行ごとの (読み, 語)
+        self.dict_pos = "名詞"
         self.toast_id = None
 
         self.overlay = Gtk.Overlay()
@@ -138,7 +140,7 @@ class DictWindow(Gtk.ApplicationWindow):
         head.pack_end(self.auto, False, False, 0)
         box.pack_start(head, False, False, 0)
 
-        add = Gtk.Box(spacing=0, margin_top=16)
+        add = Gtk.Box(spacing=6, margin_top=16)
         add.get_style_context().add_class("addcard")
         self.reading = Gtk.Entry(placeholder_text="読み", hexpand=True)
         self.word = Gtk.Entry(placeholder_text="語", hexpand=True)
@@ -146,15 +148,18 @@ class DictWindow(Gtk.ApplicationWindow):
         self.word.connect("activate", lambda e: self.add_word())
         line = Gtk.Box()
         line.get_style_context().add_class("vline")
+        self.pos_btn = pill(f"{self.dict_pos} ▾", lambda: None)
+        self.pos_btn.connect("clicked", self.pos_menu)
         add.pack_start(self.reading, True, True, 0)
         add.pack_start(line, False, False, 0)
         add.pack_start(self.word, True, True, 0)
+        add.pack_start(self.pos_btn, False, False, 0)
         add.pack_start(pill("追加", self.add_word, primary=True), False, False, 0)
         box.pack_start(add, False, False, 0)
 
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, margin_top=12)
         card.get_style_context().add_class("card")
-        self.store = Gtk.ListStore(str, str, str, str, str)  # 読み・語・登録日・自動/手動・その色
+        self.store = Gtk.ListStore(str, str, str, str, str, str)  # 読み・語・品詞・登録日・自動/手動・その色
         self.tree = Gtk.TreeView(model=self.store, headers_visible=False, enable_grid_lines=Gtk.TreeViewGridLines.HORIZONTAL)
         self.heads = Gtk.Box()
         for i, (name, _) in enumerate(self.COLS + (("", 0),)):
@@ -162,15 +167,15 @@ class DictWindow(Gtk.ApplicationWindow):
             if i == 1:
                 r.set_property("weight", 700)
             col = Gtk.TreeViewColumn(name, r, text=i)
-            if i == 3:
+            if i == 4:
                 r.set_property("xalign", 1.0)
                 r.set_property("xpad", 18)
-                col.add_attribute(r, "foreground", 4)
-            col.set_expand(i < 3)
+                col.add_attribute(r, "foreground", 5)
+            col.set_expand(i < 4)
             self.tree.append_column(col)
             h = Gtk.Label(label=name, xalign=0)
             h.get_style_context().add_class("head")
-            self.heads.pack_start(h, i < 3, True, 0)
+            self.heads.pack_start(h, i < 4, True, 0)
         self.tree.connect("size-allocate", self.align_heads)
         self.tree.get_selection().set_mode(Gtk.SelectionMode.MULTIPLE)
         self.tree.get_selection().connect("changed", lambda s: self.show_count())
@@ -193,7 +198,7 @@ class DictWindow(Gtk.ApplicationWindow):
         self.count = Gtk.Label(xalign=0)
         self.count.get_style_context().add_class("count")
         bottom.pack_start(self.count, True, True, 0)
-        io = pill("読み込み・書き出し", lambda: None)
+        io = pill("辞書と学習の管理", lambda: None)
         io.connect("clicked", self.io_menu)
         bottom.pack_start(io, False, False, 0)
         bottom.pack_start(pill("選んだ語を消す", self.remove_words), False, False, 0)
@@ -287,11 +292,30 @@ class DictWindow(Gtk.ApplicationWindow):
         dim.show_all()
         okb.grab_focus()
 
-    def io_menu(self, button):
-        """ほかの IME の辞書の読み込みと、書き出しを選ぶ小さなメニュー(Windows と同じ)。"""
+    def pos_menu(self, button):
         m = Gtk.Menu()
-        for label, fn in (("ほかの IME の辞書を読み込む…", self.import_words),
-                          ("テキストファイルに書き出す…", self.export_words)):
+        for p in POS_CHOICES:
+            it = Gtk.MenuItem(label=p)
+            it.connect("activate", lambda _i, val=p: self._set_pos(val))
+            m.append(it)
+        m.show_all()
+        m.attach_to_widget(button, None)
+        m.popup_at_widget(button, Gdk.Gravity.SOUTH_WEST, Gdk.Gravity.NORTH_WEST, None)
+
+    def _set_pos(self, pos):
+        self.dict_pos = pos
+        self.pos_btn.set_label(f"{pos} ▾")
+
+    def io_menu(self, button):
+        """辞書の読み込み・書き出し、カスタムローマ字表、学習履歴の消去メニュー。"""
+        m = Gtk.Menu()
+        for label, fn in (
+            ("ほかの IME の辞書を読み込む…", self.import_words),
+            ("テキストファイルに書き出す…", self.export_words),
+            ("ローマ字表（TSV）を読み込む…", self.import_romaji),
+            ("標準のローマ字表に戻す", self.reset_romaji),
+            ("覚えた変換をすべて消去…", self.clear_learned),
+        ):
             it = Gtk.MenuItem(label=label)
             it.connect("activate", lambda _i, f=fn: f())
             m.append(it)
@@ -317,9 +341,11 @@ class DictWindow(Gtk.ApplicationWindow):
         sel = self.tree.get_selection()
         self.store.clear()
         self.rows = []
-        for r, w, added, how in res.get("items", []):
+        for item in res.get("items", []):
+            r, w, added, how = item[:4]
+            pos = item[4] if len(item) >= 5 else "名詞"
             manual = how == "manual"
-            it = self.store.append([r, w, added[5:].replace("-", "/") if added else "",
+            it = self.store.append([r, w, pos, added[5:].replace("-", "/") if added else "",
                                     "手動" if manual else "自動", "#16181d" if manual else "#1f7e62"])
             self.rows.append((r, w))
             if (r, w) in keep:
@@ -351,7 +377,7 @@ class DictWindow(Gtk.ApplicationWindow):
             return
         if any(c in s for s in (r, w) for c in "\t\r\n"):
             return
-        res = self.ask("WORDS_ADD", r, w)
+        res = self.ask("WORDS_ADD", r, w, self.dict_pos)
         if res is None:
             return
         if not res.get("ok"):
@@ -372,11 +398,12 @@ class DictWindow(Gtk.ApplicationWindow):
                 self.refresh()
         self.confirm(f"選んだ {len(picked)} 語を消しますか？", "消すと元に戻せません。", "消す", go)
 
-    def choose(self, title, action, name=None):
+    def choose(self, title, action, name=None, patterns=("*.txt",)):
         d = Gtk.FileChooserNative.new(title, self, action, None, None)
         f = Gtk.FileFilter()
-        f.set_name("テキストファイル")
-        f.add_pattern("*.txt")
+        f.set_name("テキスト / TSV ファイル")
+        for pat in patterns:
+            f.add_pattern(pat)
         d.add_filter(f)
         if action == Gtk.FileChooserAction.SAVE:
             d.set_current_name(name)
@@ -404,6 +431,27 @@ class DictWindow(Gtk.ApplicationWindow):
             res = self.ask("WORDS_EXPORT", path)
             if res is not None:
                 self.say(res.get("message", ""))
+
+    def import_romaji(self):
+        path = self.choose("ローマ字表（TSV）を読み込む", Gtk.FileChooserAction.OPEN, patterns=("*.tsv", "*.txt"))
+        if path:
+            res = self.ask("ROMAJI_IMPORT", path)
+            if res is not None:
+                self.say(res.get("message", ""))
+
+    def reset_romaji(self):
+        def go():
+            res = self.ask("ROMAJI_RESET")
+            if res is not None:
+                self.say(res.get("message", ""))
+        self.confirm("標準のローマ字表に戻しますか？", "", "戻す", go)
+
+    def clear_learned(self):
+        def go():
+            res = self.ask("CLEAR_LEARNED")
+            if res is not None:
+                self.say(res.get("message", ""))
+        self.confirm("覚えた変換をすべて消去しますか？", "消すと元に戻せません。", "消去する", go)
 
 
 class DictApp(Gtk.Application):

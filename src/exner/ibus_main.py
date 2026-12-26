@@ -18,7 +18,15 @@ gi.require_version("IBus", "1.0")
 from gi.repository import GLib, IBus  # noqa: E402
 
 from exner import APP_NAME, __version__  # noqa: E402
-from exner.config import CANDIDATE_SIZES, LOCAL, SPACE_MODES, candidate_zoom, setup_logging  # noqa: E402
+from exner.config import (  # noqa: E402
+    CANDIDATE_SIZES,
+    KEYMAP_PRESETS,
+    LOCAL,
+    PUNCT_MODES,
+    SPACE_MODES,
+    candidate_zoom,
+    setup_logging,
+)
 from exner.kana_input import EVDEV_TO_VK  # noqa: E402
 
 # Engine と同じ値(tests/test_ibus_engine.py で一致を確かめる)。
@@ -26,8 +34,14 @@ from exner.kana_input import EVDEV_TO_VK  # noqa: E402
 # Linux の配布版では、この IBus の窓口はシステムの Python(python3-gi)で動き、
 # 変換はパッケージに同梱した Python の常駐プロセス(exner.posix_ipc)が受け持つ。
 VK_BACK, VK_TAB, VK_RETURN, VK_ESCAPE, VK_SPACE = 0x08, 0x09, 0x0D, 0x1B, 0x20
-VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN, VK_F6, VK_F7, VK_F9 = 0x25, 0x26, 0x27, 0x28, 0x75, 0x76, 0x78
-VK_F8, VK_F10 = 0x77, 0x79
+VK_PRIOR, VK_NEXT, VK_END, VK_HOME = 0x21, 0x22, 0x23, 0x24
+VK_LEFT, VK_UP, VK_RIGHT, VK_DOWN = 0x25, 0x26, 0x27, 0x28
+VK_DELETE = 0x2E
+VK_F6, VK_F7, VK_F8, VK_F9, VK_F10 = 0x75, 0x76, 0x77, 0x78, 0x79
+VK_CAPITAL = 0x14
+VK_KANA, VK_CONVERT, VK_NONCONVERT = 0x15, 0x1C, 0x1D
+VK_LALT, VK_RALT = 0xA4, 0xA5
+VK_DBE_ALPHANUMERIC, VK_DBE_KATAKANA, VK_DBE_HIRAGANA = 0xF0, 0xF1, 0xF2
 VK_OEM_3 = 0xC0
 SHIFT, CTRL, ALT, WIN, CAPS = 1, 2, 4, 8, 16
 PAGE_SIZE = 9
@@ -65,6 +79,10 @@ _KEYVAL_TO_VK = {
     IBus.KEY_KP_Enter: VK_RETURN,
     IBus.KEY_Escape: VK_ESCAPE,
     IBus.KEY_space: VK_SPACE,
+    IBus.KEY_Page_Up: VK_PRIOR,
+    IBus.KEY_Page_Down: VK_NEXT,
+    IBus.KEY_End: VK_END,
+    IBus.KEY_Home: VK_HOME,
     IBus.KEY_Left: VK_LEFT,
     IBus.KEY_Up: VK_UP,
     IBus.KEY_Right: VK_RIGHT,
@@ -75,13 +93,22 @@ _KEYVAL_TO_VK = {
     IBus.KEY_F9: VK_F9,
     IBus.KEY_F10: VK_F10,
     IBus.KEY_Zenkaku_Hankaku: 0xF3,
-    IBus.KEY_Henkan_Mode: 0xF3,
-    IBus.KEY_Muhenkan: 0xF3,
-    IBus.KEY_Eisu_toggle: 0xF3,
-    IBus.KEY_Delete: 0x2E,
+    IBus.KEY_Henkan_Mode: VK_CONVERT,
+    IBus.KEY_Muhenkan: VK_NONCONVERT,
+    IBus.KEY_Hiragana_Katakana: VK_DBE_HIRAGANA,
+    IBus.KEY_Katakana: VK_DBE_KATAKANA,
+    IBus.KEY_Eisu_toggle: VK_DBE_ALPHANUMERIC,
+    IBus.KEY_Caps_Lock: VK_CAPITAL,
+    IBus.KEY_Delete: VK_DELETE,
     IBus.KEY_Shift_L: 0x10,  # Shift のタップ(英字の語の終わり)を見るため。アプリには渡す
     IBus.KEY_Shift_R: 0x10,
+    IBus.KEY_Alt_L: VK_LALT,
+    IBus.KEY_Alt_R: VK_RALT,
 }
+for _opt_name, _opt_vk in (("KEY_Henkan", VK_CONVERT), ("KEY_Romaji", VK_DBE_HIRAGANA), ("KEY_Kanji", 0x19)):
+    _opt_kv = getattr(IBus, _opt_name, None)
+    if _opt_kv is not None:
+        _KEYVAL_TO_VK[_opt_kv] = _opt_vk
 
 
 # テンキー(NumLock がオンのとき) → 仮想キー
@@ -106,9 +133,9 @@ def _map_key(keyval, state):
     if state & IBus.ModifierType.LOCK_MASK:
         mods |= CAPS
 
-    # Linux で一般的な Ctrl+Space や Alt+` もオン/オフ切り替えとして扱う
-    if (keyval == IBus.KEY_space and (mods & CTRL)) or (keyval in (IBus.KEY_grave, IBus.KEY_asciitilde) and (mods & ALT)):
-        return 0xF3, 0, ""
+    # US 配列の Alt+` は VK_OEM_3 + ALT として Engine へ渡す
+    if keyval in (IBus.KEY_grave, IBus.KEY_asciitilde) and (mods & ALT) and not (mods & (CTRL | WIN)):
+        return VK_OEM_3, mods, ""
 
     if keyval in _KEYVAL_TO_VK:
         return _KEYVAL_TO_VK[keyval], mods, ""
@@ -158,15 +185,37 @@ class LocalCore:
     def waiting(self):
         return self.engine.waiting
 
+    def _reset_if_idle(self):
+        with self.engine.lock:
+            if not self.engine.composing():
+                self.engine.reset()
+
     def request(self, client, line):
         if line == "VIEW":
             return json.dumps(self.engine.view(), ensure_ascii=False)
         if line == "INFO":
-            return json.dumps({"ai_enabled": bool(self.settings["ai_enabled"]),
-                               "live_conversion": bool(self.settings["live_conversion"]),
-                               "kana_input": bool(self.settings["kana_input"]),
-                               "candidate_size": self.settings["candidate_size"],
-                               "space_mode": self.settings["space_mode"]})
+            return json.dumps({
+                "ai_enabled": bool(self.settings["ai_enabled"]),
+                "live_conversion": bool(self.settings["live_conversion"]),
+                "kana_input": bool(self.settings["kana_input"]),
+                "secret_mode": bool(self.settings["secret_mode"]),
+                "suggest_enabled": bool(self.settings["suggest_enabled"]),
+                "candidate_size": self.settings["candidate_size"],
+                "space_mode": self.settings["space_mode"],
+                "punct_mode": self.settings["punct_mode"],
+                "keymap_preset": self.settings["keymap_preset"],
+            })
+        if line.startswith("SET_OPT\t"):
+            parts = line.split("\t", 2)
+            if len(parts) == 3:
+                k, v = parts[1], parts[2]
+                if isinstance(self.settings[k], bool):
+                    self.settings[k] = v in ("1", "true", "True")
+                else:
+                    self.settings[k] = v
+                self._reset_if_idle()
+                return "OK"
+            return "NG"
         if line.startswith("SET_SPACE\t"):
             self.settings["space_mode"] = line.split("\t", 1)[1]
             return "OK"
@@ -397,6 +446,24 @@ class ExnerIBusEngine(IBus.Engine):
         except ValueError:
             return None
 
+    def _make_radio_menu(self, prefix, title, desc, options, chosen):
+        plist = IBus.PropList()
+        mapping = {}
+        for key, name in options:
+            p = IBus.Property.new(
+                f"{prefix}.{key}", IBus.PropType.RADIO,
+                IBus.Text.new_from_string(name), None, IBus.Text.new_from_string(name), True, True,
+                IBus.PropState.CHECKED if key == chosen else IBus.PropState.UNCHECKED, None,
+            )
+            mapping[key] = p
+            plist.append(p)
+        menu = IBus.Property.new(
+            prefix, IBus.PropType.MENU,
+            IBus.Text.new_from_string(title), None, IBus.Text.new_from_string(desc),
+            True, True, IBus.PropState.UNCHECKED, plist,
+        )
+        return menu, mapping
+
     # ---- 入力メニューの項目
     def _init_props(self):
         info = self._info()
@@ -414,6 +481,13 @@ class ExnerIBusEngine(IBus.Engine):
             True, True,
             IBus.PropState.CHECKED if info.get("live_conversion") else IBus.PropState.UNCHECKED, None,
         )
+        self.prop_suggest = IBus.Property.new(
+            "exner.suggest", IBus.PropType.TOGGLE,
+            IBus.Text.new_from_string("予測候補（Tab で補完）"), None,
+            IBus.Text.new_from_string("入力中にユーザー辞書や覚えた変換から補完候補を出します"),
+            True, True,
+            IBus.PropState.CHECKED if info.get("suggest_enabled") else IBus.PropState.UNCHECKED, None,
+        )
         self.prop_kana = IBus.Property.new(
             "exner.kana", IBus.PropType.TOGGLE,
             IBus.Text.new_from_string("かな入力"), None,
@@ -421,41 +495,33 @@ class ExnerIBusEngine(IBus.Engine):
             True, True,
             IBus.PropState.CHECKED if info.get("kana_input") else IBus.PropState.UNCHECKED, None,
         )
-        # 候補ウィンドウの大きさ: 小・標準・大・特大の中から 1 つ(ラジオ)
-        size = info.get("candidate_size", "medium")
-        self.size_props = IBus.PropList()
-        self.prop_sizes = {}
-        for key, name, _ in CANDIDATE_SIZES:
-            p = IBus.Property.new(
-                "exner.size." + key, IBus.PropType.RADIO,
-                IBus.Text.new_from_string(name), None, IBus.Text.new_from_string(name), True, True,
-                IBus.PropState.CHECKED if key == size else IBus.PropState.UNCHECKED, None,
-            )
-            self.prop_sizes[key] = p
-            self.size_props.append(p)
-        self.prop_size = IBus.Property.new(
-            "exner.size", IBus.PropType.MENU,
-            IBus.Text.new_from_string("候補ウィンドウの大きさ"), None,
-            IBus.Text.new_from_string("IBus の候補の窓の文字の大きさ(GNOME では変わりません)"),
-            True, True, IBus.PropState.UNCHECKED, self.size_props,
+        self.prop_secret = IBus.Property.new(
+            "exner.secret", IBus.PropType.TOGGLE,
+            IBus.Text.new_from_string("シークレットモード（学習停止）"), None,
+            IBus.Text.new_from_string("学習履歴を出さず、新しい学習や自動登録も一時停止します"),
+            True, True,
+            IBus.PropState.CHECKED if info.get("secret_mode") else IBus.PropState.UNCHECKED, None,
         )
-        # スペースの幅: 自動・全角・半角(ラジオ)
-        width = info.get("space_mode", "auto")
-        self.space_props = IBus.PropList()
-        self.prop_spaces = {}
-        for key, name in SPACE_MODES:
-            p = IBus.Property.new(
-                "exner.space." + key, IBus.PropType.RADIO,
-                IBus.Text.new_from_string(name), None, IBus.Text.new_from_string(name), True, True,
-                IBus.PropState.CHECKED if key == width else IBus.PropState.UNCHECKED, None,
-            )
-            self.prop_spaces[key] = p
-            self.space_props.append(p)
-        self.prop_space = IBus.Property.new(
-            "exner.space", IBus.PropType.MENU,
-            IBus.Text.new_from_string("スペースの幅"), None,
-            IBus.Text.new_from_string("文字を入力していないときの Space。Shift を押すと逆の幅"),
-            True, True, IBus.PropState.UNCHECKED, self.space_props,
+        self.prop_size, self.prop_sizes = self._make_radio_menu(
+            "exner.size", "候補ウィンドウの大きさ",
+            "IBus の候補の窓の文字の大きさ(GNOME では変わりません)",
+            [(k, name) for k, name, _ in CANDIDATE_SIZES],
+            info.get("candidate_size", "medium"),
+        )
+        self.prop_space, self.prop_spaces = self._make_radio_menu(
+            "exner.space", "スペースの幅",
+            "文字を入力していないときの Space。Shift を押すと逆の幅",
+            SPACE_MODES, info.get("space_mode", "auto"),
+        )
+        self.prop_punct, self.prop_puncts = self._make_radio_menu(
+            "exner.punct", "句読点",
+            "ローマ字入力の句読点（、。 / ，． / 、． / ，。）",
+            PUNCT_MODES, info.get("punct_mode", "ten_maru"),
+        )
+        self.prop_keymap, self.prop_keymaps = self._make_radio_menu(
+            "exner.keymap", "キー設定",
+            "入力中・変換中のキー操作プリセット",
+            KEYMAP_PRESETS, info.get("keymap_preset", "google"),
         )
         self.prop_dict = IBus.Property.new(
             "exner.dict", IBus.PropType.NORMAL,
@@ -483,15 +549,10 @@ class ExnerIBusEngine(IBus.Engine):
             True, True,
             IBus.PropState.CHECKED if st.get("auto", True) else IBus.PropState.UNCHECKED, None,
         )
-        self.props.append(self.prop_ai)
-        self.props.append(self.prop_live)
-        self.props.append(self.prop_kana)
-        self.props.append(self.prop_space)
-        self.props.append(self.prop_size)
-        self.props.append(self.prop_dict)
-        self.props.append(self.prop_feedback)
-        self.props.append(self.prop_update)
-        self.props.append(self.prop_update_auto)
+        for p in (self.prop_ai, self.prop_live, self.prop_suggest, self.prop_kana, self.prop_secret,
+                  self.prop_space, self.prop_punct, self.prop_keymap, self.prop_size,
+                  self.prop_dict, self.prop_feedback, self.prop_update, self.prop_update_auto):
+            self.props.append(p)
 
     def _update_status(self, line="UPDATE_STATUS"):
         """常駐プロセスの更新の状態 {"auto","state","busy","version"}。つながらなければ空。"""
@@ -521,14 +582,19 @@ class ExnerIBusEngine(IBus.Engine):
 
     def _refresh_props(self):
         info = self._info()
-        self.prop_ai.set_state(IBus.PropState.CHECKED if info.get("ai_enabled", True) else IBus.PropState.UNCHECKED)
-        self.prop_live.set_state(IBus.PropState.CHECKED if info.get("live_conversion") else IBus.PropState.UNCHECKED)
-        self.update_property(self.prop_ai)
-        self.prop_kana.set_state(IBus.PropState.CHECKED if info.get("kana_input") else IBus.PropState.UNCHECKED)
-        self.update_property(self.prop_live)
-        self.update_property(self.prop_kana)
+        for prop, key, default in (
+            (self.prop_ai, "ai_enabled", True),
+            (self.prop_live, "live_conversion", False),
+            (self.prop_suggest, "suggest_enabled", False),
+            (self.prop_kana, "kana_input", False),
+            (self.prop_secret, "secret_mode", False),
+        ):
+            prop.set_state(IBus.PropState.CHECKED if info.get(key, default) else IBus.PropState.UNCHECKED)
+            self.update_property(prop)
         self._refresh_radio(self.prop_sizes, info.get("candidate_size", "medium"))
         self._refresh_radio(self.prop_spaces, info.get("space_mode", "auto"))
+        self._refresh_radio(self.prop_puncts, info.get("punct_mode", "ten_maru"))
+        self._refresh_radio(self.prop_keymaps, info.get("keymap_preset", "google"))
         self._refresh_update()
 
     def _refresh_radio(self, props, chosen):
@@ -554,6 +620,10 @@ class ExnerIBusEngine(IBus.Engine):
             self._ask(f"SET_LIVE\t{on}")
         elif prop_name == "exner.kana":
             self._ask(f"SET_KANA\t{on}")
+        elif prop_name == "exner.suggest":
+            self._ask(f"SET_OPT\tsuggest_enabled\t{on}")
+        elif prop_name == "exner.secret":
+            self._ask(f"SET_OPT\tsecret_mode\t{on}")
         elif prop_name.startswith("exner.size."):
             key = prop_name[len("exner.size."):]
             if prop_state != IBus.PropState.CHECKED:
@@ -570,6 +640,18 @@ class ExnerIBusEngine(IBus.Engine):
                 key = prop_name[len("exner.space."):]
                 self._ask(f"SET_SPACE\t{key}")
                 self._refresh_radio(self.prop_spaces, key)
+            return
+        elif prop_name.startswith("exner.punct."):
+            if prop_state == IBus.PropState.CHECKED:
+                key = prop_name[len("exner.punct."):]
+                self._ask(f"SET_OPT\tpunct_mode\t{key}")
+                self._refresh_radio(self.prop_puncts, key)
+            return
+        elif prop_name.startswith("exner.keymap."):
+            if prop_state == IBus.PropState.CHECKED:
+                key = prop_name[len("exner.keymap."):]
+                self._ask(f"SET_OPT\tkeymap_preset\t{key}")
+                self._refresh_radio(self.prop_keymaps, key)
             return
         elif prop_name == "exner.dict":
             open_dictionary(self.daemon_launcher)
@@ -606,30 +688,73 @@ class ExnerIBusEngine(IBus.Engine):
         self.hide_preedit_text()
         self.hide_lookup_table()
 
-    def _surrounding_context(self):
+    def do_candidate_clicked(self, index, button, state):
+        if self._ask(f"CLICK_CAND\t{int(index)}") == "1":
+            self._pull_async_state()
+
+    def do_page_up(self):
+        if self._ask("PAGE\t-1") == "1":
+            self._pull_async_state()
+
+    def do_page_down(self):
+        if self._ask("PAGE\t1") == "1":
+            self._pull_async_state()
+
+    def _surrounding_selection_and_context(self):
         try:
-            text_obj, cursor_pos, _ = self.get_surrounding_text()
+            text_obj, cursor_pos, anchor_pos = self.get_surrounding_text()
             if text_obj:
                 s = text_obj.get_text()
                 if s:
-                    return s[:cursor_pos][-200:]
+                    lo, hi = min(cursor_pos, anchor_pos), max(cursor_pos, anchor_pos)
+                    sel = s[lo:hi] if hi > lo else ""
+                    return sel, s[:lo][-200:], cursor_pos, lo, hi
         except Exception:
             pass
-        return ""
+        return "", "", 0, 0, 0
+
+    def _surrounding_context(self):
+        return self._surrounding_selection_and_context()[1]
 
     # ---- キー
     def do_process_key_event(self, keyval, keycode, state):
-        if self.password or state & IBus.ModifierType.RELEASE_MASK:
+        if self.password:
+            return False
+        if state & IBus.ModifierType.RELEASE_MASK:
+            if keyval in (IBus.KEY_Alt_L, IBus.KEY_Alt_R):
+                vk_up = VK_LALT if keyval == IBus.KEY_Alt_L else VK_RALT
+                self.core.request(self.client_id, f"MOD_UP\t{vk_up}")
             return False
         vk, mods, ch = _map_key(keyval, state)
+        if vk in (VK_LALT, VK_RALT):
+            self.core.request(self.client_id, f"TEST\t{vk}\t{mods}")
+            return False
         # キーの場所(JIS 配列の VK)。かな入力はこれで決める(Shift+0 のように文字にならないキーもある)
         pos = EVDEV_TO_VK.get(keycode) if vk not in _KEYVAL_TO_VK.values() else None
         if vk == 0 and not ch:
             if pos is None:
                 return False
             vk = pos
+        if vk == VK_F7 and mods == CTRL:
+            if self._ask("MODE", "0") == "1":
+                open_dictionary(self.daemon_launcher)
+                return True
+            return False
+        if vk == VK_CONVERT and not (mods & (CTRL | ALT | WIN)):
+            sel, before, cur, lo, hi = self._surrounding_selection_and_context()
+            if sel and len(sel) <= 64 and self._view() is None:
+                resp = self.core.request(self.client_id, f"RECONVERT\t{escape(sel)}\t{escape(before)}")
+                if resp and resp.startswith("1\t"):
+                    try:
+                        self.delete_surrounding_text(lo - cur, hi - lo)
+                    except Exception:
+                        pass
+                    eat = self._apply(resp)
+                    if self.core.polls:
+                        self._start_poll()
+                    return eat
         doc = escape(self._surrounding_context())
-        resp = self.core.request(self.client_id, f"KEY\t{vk}\t{mods}\t{doc}\t{escape(ch)}\t{pos or ''}")
+        resp = self.core.request(self.client_id, f"KEY_EX\t{vk}\t{mods}\t{doc}\t{escape(ch)}\t{pos or ''}")
         if resp is None:  # 常駐プロセスが動かない: キーはアプリにそのまま渡す
             return False
         if vk == 0x10:
@@ -640,12 +765,19 @@ class ExnerIBusEngine(IBus.Engine):
         return eat
 
     def _apply(self, resp):
-        eat_s, commit_s, disp_s = (resp.split("\t") + ["", "", ""])[:3]
+        eat_s, commit_s, disp_s, caret_s, del_s = (resp.split("\t") + ["", "", "", "-1", "0"])[:5]
         commit = unescape(commit_s)
         disp = unescape(disp_s)
+        del_back = int(del_s) if del_s.lstrip("-").isdigit() else 0
+        caret = int(caret_s) if caret_s.lstrip("-").isdigit() else -1
+        if del_back > 0:
+            try:
+                self.delete_surrounding_text(-del_back, del_back)
+            except Exception:
+                pass
         if commit:
             self.commit_text(IBus.Text.new_from_string(commit))
-        self._sync_ui(disp)
+        self._sync_ui(disp, caret)
         return eat_s == "1"
 
     def _start_poll(self):
@@ -673,12 +805,12 @@ class ExnerIBusEngine(IBus.Engine):
             GLib.idle_add(self._pull_async_state)
 
     def _pull_async_state(self):
-        resp = self.core.request(self.client_id, "STATE")
+        resp = self.core.request(self.client_id, "STATE_EX")
         if resp is not None:
             self._apply(resp)
         return False
 
-    def _sync_ui(self, disp):
+    def _sync_ui(self, disp, caret=-1):
         if not disp:
             self.hide_preedit_text()
             self.hide_lookup_table()
@@ -699,7 +831,8 @@ class ExnerIBusEngine(IBus.Engine):
         else:
             attrs.append(IBus.Attribute.new(IBus.AttrType.UNDERLINE, IBus.AttrUnderline.SINGLE, 0, len(disp)))
         ib_text.set_attributes(attrs)
-        self.update_preedit_text_with_mode(ib_text, len(disp), True, IBus.PreeditFocusMode.COMMIT)
+        cursor_pos = caret if 0 <= caret <= len(disp) else len(disp)
+        self.update_preedit_text_with_mode(ib_text, cursor_pos, True, IBus.PreeditFocusMode.COMMIT)
 
         if view and view["cands"]:
             self.lookup.clear()

@@ -17,7 +17,9 @@ from .ui import CandidateWindow, ModeFlash, SettingsWindow, WordFlash
 
 log = logging.getLogger(__name__)
 MUTEX_NAME = "ExnerIMESingleInstance"
-CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_UPDATE, CMD_LIVE, CMD_FEEDBACK, CMD_DICT, CMD_KANA, CMD_QUIT = 1, 2, 3, 4, 5, 6, 7, 8, 9
+CMD_TOGGLE, CMD_AI, CMD_SETTINGS, CMD_UPDATE, CMD_LIVE, CMD_FEEDBACK, CMD_DICT, CMD_KANA, CMD_QUIT, CMD_SECRET = (
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10
+)
 UPDATE_EVERY = 20 * 3600  # 新しい版を確かめる間隔(秒)。起動のたびではなく 1 日 1 回くらい
 POLL_MS = 1000  # 念のための見回りの間隔。ふだんは WakeQueue が知らせた時だけ動く
 
@@ -47,8 +49,14 @@ class App:
         self.settings_window = None
         self.update_info, self.update_state = None, ""  # 新しい版、更新の進み具合(設定の画面に出す)
         ctypes.windll.ole32.CoInitialize(None)  # MSAA でキャレット位置を聞くため
-        self.candidates = CandidateWindow(self.root, on_settings=self.open_settings,
-                                          size=lambda: candidate_zoom(self.settings["candidate_size"]))
+        self.candidates = CandidateWindow(
+            self.root,
+            on_settings=self.open_settings,
+            size=lambda: candidate_zoom(self.settings["candidate_size"]),
+            on_pick=self.pick_candidate,
+            on_seg=self.pick_segment,
+            on_page=self.turn_page,
+        )
         self.flash = ModeFlash(self.root)
         self.word_flash = WordFlash(self.root)  # 自動ユーザー辞書登録で語を覚えたときの知らせ
         self.tray = win32.TrayIcon(
@@ -57,6 +65,18 @@ class App:
 
     def handle(self, client, line):
         return self.engine.handle(client, line)
+
+    def pick_candidate(self, page_idx):
+        self.engine.handle(self.engine.client or "ui", f"CLICK_CAND\t{page_idx}")
+        self.candidates.render(self.engine.view())
+
+    def pick_segment(self, seg_idx):
+        self.engine.handle(self.engine.client or "ui", f"CLICK_SEG\t{seg_idx}")
+        self.candidates.render(self.engine.view())
+
+    def turn_page(self, delta):
+        self.engine.handle(self.engine.client or "ui", f"PAGE\t{delta}")
+        self.candidates.render(self.engine.view())
 
     # ---- 起動
     def run(self):
@@ -120,6 +140,14 @@ class App:
                     self.refresh_settings()
                 elif msg[0] == "dict":
                     self.refresh_settings()
+                elif msg[0] == "open_settings":
+                    self.open_settings()
+                elif msg[0] == "open_dict":
+                    prefill, self.engine.dict_prefill = self.engine.dict_prefill, ""
+                    self.open_settings(page="dict", prefill=prefill)
+                elif msg[0] == "tray_menu":
+                    pos, self.engine.tray_menu_pos = self.engine.tray_menu_pos, None
+                    self.tray.show_menu(*(pos or ()))
                 elif msg[0] == "word":
                     try:
                         self.word_flash.show(msg[2], msg[1], self.engine.rect)
@@ -140,6 +168,9 @@ class App:
             self.set_setting("live_conversion", not self.engine.live_enabled)
         elif cid == CMD_KANA:
             self.set_kana_input(not self.engine.kana_mode)
+        elif cid == CMD_SECRET:
+            self.set_setting("secret_mode", not self.engine.secret_mode)
+            self.refresh_settings()
         elif cid == CMD_SETTINGS:
             self.open_settings()
         elif cid == CMD_DICT:
@@ -156,9 +187,10 @@ class App:
                 (CMD_AI, "AI で変換", self.engine.ai_enabled),
                 (CMD_LIVE, "ライブ変換", self.engine.live_enabled),
                 (CMD_KANA, "かな入力", self.engine.kana_mode),
+                (CMD_SECRET, "シークレットモード（学習停止）", self.engine.secret_mode),
                 None,
                 (CMD_SETTINGS, "設定…", False),
-                (CMD_DICT, "ユーザー辞書…", False),
+                (CMD_DICT, "ユーザー辞書（単語登録）…", False),
                 (CMD_FEEDBACK, "ご意見・不具合の報告…", False),
                 *([(CMD_UPDATE, f"{APP_NAME} {self.update_info['version']} に更新", False)] if self.update_info else []),
                 None,
@@ -166,10 +198,14 @@ class App:
 
     def update_tray(self):
         on = self.engine.enabled
-        self.tray.update("on" if on else "off", f"{APP_NAME} — {'日本語' if on else '英字'}")
+        sec = "（シークレット）" if self.engine.secret_mode else ""
+        self.tray.update("on" if on else "off", f"{APP_NAME} — {'日本語' if on else '英字'}{sec}")
 
     def set_setting(self, key, value):
         self.settings[key] = value
+        with self.engine.lock:
+            if not self.engine.composing():
+                self.engine.reset()
         self.update_tray()
 
     def set_kana_input(self, on):
@@ -181,14 +217,16 @@ class App:
                     self.engine.push(self.engine.client)
         self.set_setting("kana_input", on)
 
-    def open_settings(self, welcome=False, page="general"):
+    def open_settings(self, welcome=False, page="general", prefill=""):
         if self.settings_window and self.settings_window.win.winfo_exists():
-            if page != "general" and self.settings_window.page != page:
+            if prefill:
+                self.settings_window.prefill_word = prefill
+            if (page != "general" and self.settings_window.page != page) or prefill:
                 self.settings_window.go(page)
             self.settings_window.win.lift()
             self.settings_window.win.focus_force()
             return
-        self.settings_window = SettingsWindow(self.root, self, welcome, page)
+        self.settings_window = SettingsWindow(self.root, self, welcome, page, prefill=prefill)
 
     # ---- 更新(通信は updater.py だけ)
     def maybe_check_update(self, force=False):

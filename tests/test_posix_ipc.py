@@ -171,9 +171,10 @@ class PosixIPCTest(unittest.TestCase):
         self.assertFalse(ask("WORDS_ADD", "abc", "語")["ok"])          # 読みはひらがなだけ
         self.assertFalse(ask("WORDS_ADD", "", "語")["ok"])
         self.assertTrue(ask("WORDS_ADD", "サイコウ", "再校")["ok"])     # カタカナの読みはひらがなにする
-        self.assertTrue(ask("WORDS_ADD", "しよう", "視葉")["ok"])
+        self.assertTrue(ask("WORDS_ADD", "しよう", "視葉", "固有名詞")["ok"])
         items = ask("WORDS")["items"]
-        self.assertEqual({(r, w, how) for r, w, _, how in items}, {("さいこう", "再校", "manual"), ("しよう", "視葉", "manual")})
+        self.assertEqual({(r, w, how, pos) for r, w, _, how, pos in items},
+                         {("さいこう", "再校", "manual", "名詞"), ("しよう", "視葉", "manual", "固有名詞")})
         self.assertEqual(self.daemon.engine.user_words.lookup("さいこう")[0][0], "再校")
 
         self.assertEqual(ask("WORDS_DEL", "さいこう", "再校", "しよう", "視葉")["removed"], 2)
